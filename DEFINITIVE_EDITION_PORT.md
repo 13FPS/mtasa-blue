@@ -21,6 +21,29 @@ lookup and `InitLocalPlayer`.
 The retail camera transition source and world-sound playback and cancellation
 are also outstanding. [Game service test](Tests/definitive/GameCameraAudioDETests.cpp)
 
+DE Core now reports an unavailable world projection until the renderer supplies
+its view and viewport. The cursor still reports screen coordinates. Nametags,
+raycasts and click packets that need a world point wait for one. The packaged
+Lua hosts passed 25 projection checks on x64 and 29 on Win32, including a
+viewport resize. [Projection tests](Tests/definitive/test_camera_projection.py)
+
+The DE file-audio service now checks that a selected loose SFX archive contains
+an indexed, readable PCM sample before reporting it available. An x64 test
+decoded a footstep and a police-radio stream from the installed Classic
+archives with BASS. Both Windows Lua runtimes also returned zero peaks for
+silence, a false result at end of stream, and the 50 available samples from a
+25-frame stereo clip followed by a silent tail.
+[Archive tests](Tests/definitive/test_game_file_audio_de.py) · [Lua audio tests](Tests/definitive/test_lua_sound_fft.py)
+
+Deathmatch completes local-player setup before firing the stream-in event.
+A refusal during setup releases the client’s claim so creation can retry.
+Local controls follow the current pad, and a held enter-vehicle key survives a
+missing input frame without firing twice. Demo playback can restore vehicle
+movement and health while the pad is unavailable. Win32, x64 Windows and
+Ubuntu each passed 72 player-startup cases and 26 controller cases with
+controlled game services.
+[Player startup tests](Tests/definitive/test_local_player_startup.py) · [Controller tests](Tests/definitive/test_ped_controller.py) · [Demo tests](Tests/definitive/test_packet_recorder_pad.py)
+
 The Release Deathmatch DLLs passed 61 module-loader checks on each Windows
 architecture. In a separate process for each DLL, two calls to the exported
 `InitClient` factory returned the same non-null client. Four pre-session

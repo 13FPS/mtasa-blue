@@ -101,7 +101,9 @@ CMainMenu::CMainMenu(CGUI* pManager, SettingsCreation settingsCreation, const Fr
     m_pManager = pManager;
     m_bIsVisible = true;
     m_bIsFullyVisible = false;
-    m_bIsIngame = true;
+    // The standalone frontend already builds the out-of-game layout. Starting
+    // an in-game transition here would clear its hover target on every frame.
+    m_bIsIngame = !m_FrontendOnly;
     //    m_bIsInSubWindow = false;
     m_fFader = 0;
     m_ucFade = FADE_INVISIBLE;

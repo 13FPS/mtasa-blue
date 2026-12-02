@@ -4,6 +4,7 @@
  * PURPOSE: Forward raw oxygen and named ducking intent without substitutions
  ****************************************************************************/
 #include "CPedStateDE.h"
+#include "PedVoiceNames.h"
 #include <game/CPedSound.h>
 #include <stdexcept>
 #include <string>
@@ -38,6 +39,16 @@ namespace mta::game_de
 
         sound->SetVoiceTypeID(voiceType);
         sound->SetVoiceID(voiceID);
+    }
+
+    void CPedStateDE::GetVoice(const char** typeName, const char** voiceName) const
+    {
+        PedVoiceNames::Get(*this, typeName, voiceName);
+    }
+
+    void CPedStateDE::SetVoice(const char* typeName, const char* voiceName)
+    {
+        PedVoiceNames::Set(*this, typeName, voiceName);
     }
 
     void CPedStateDE::Require(ClockResult result, const char* operation)

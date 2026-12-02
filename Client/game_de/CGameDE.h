@@ -14,9 +14,12 @@
 #include "NativeDataFileNamesReader.h"
 #include <CJetpackWeaponPolicy.h>
 #include "WeaponFireHandlerAccess.h"
+#include <memory>
+#include <vector>
 
 namespace mta::game_de
 {
+    class CModelInfoRequestDE;
     // Keep the actual SDK object graph in the backend. The clock remains the
     // engine callback owner's existing instance, so a future complete CGame
     // cannot accidentally create a second native clock or cleanup owner.
@@ -27,6 +30,7 @@ namespace mta::game_de
         eGameVersion        GetGameVersion() override;
         CClock*             GetClock() noexcept override;
         CPlayerInfo*        GetPlayerInfo() override;
+        CModelInfo*         GetModelInfo(DWORD model, bool canBeInvalid = false) override;
         CRopes*             GetRopes() override;
         CStats*             GetStats() override;
         CWeaponStatManager* GetWeaponStatManager() override;
@@ -70,6 +74,12 @@ namespace mta::game_de
         CGameDE& operator=(const CGameDE&) = delete;
 
     protected:
+        using ModelInfoStore = std::vector<std::shared_ptr<CModelInfoRequestDE>>;
+        // Model wrappers refer back to this game, so the session supplies the
+        // complete directory after constructing both. Returned SDK pointers
+        // remain valid throughout the game's lifetime.
+        void BindModelInfoStore(ModelInfoStore models);
+
         CWeaponInfo* ResolveWeaponInfoSlot(std::size_t slot) override;
         // Later startup services share this game's captured constructor graph.
         // A current native callback alone cannot renew an older game binding.
@@ -117,6 +127,7 @@ namespace mta::game_de
         const NativeStreamingFileIdsReader&                                                streaming;
         const NativeGameStateReader&                                                       gameState;
         NativeDataFileNamesReader                                                          dataFileNames;
+        ModelInfoStore                                                                     modelInfo;
         int                                                                                checkStatus = 0;
         CPed*                                                                              pedContext = nullptr;
         PreWeaponFireHandler*                                                              preWeaponFireHandler = nullptr;

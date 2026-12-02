@@ -4,6 +4,7 @@
  * PURPOSE: Preserve actual SDK predicate results and explicit borrowed-owner refusals
  ****************************************************************************/
 #include "CModelInfoDE.h"
+#include "PedVoiceNames.h"
 #include <game/CVehicleUpgradeComponentNames.h>
 #include <stdexcept>
 #include <cstring>
@@ -12,6 +13,27 @@
 #include <vector>
 namespace mta::game_de
 {
+    float CModelInfoDE::GetDistanceFromCentreOfMassToBaseOfModel()
+    {
+        const auto* bounds = GetBoundingBox();
+        return bounds ? -bounds->vecBoundMin.fZ : 0.0f;
+    }
+
+    bool CModelInfoDE::IsAlphaTransparencyEnabled()
+    {
+        return GetIdeFlag(eModelIdeFlag::DRAW_LAST);
+    }
+
+    void CModelInfoDE::GetVoice(const char** typeName, const char** voiceName)
+    {
+        PedVoiceNames::Get(*this, typeName, voiceName);
+    }
+
+    void CModelInfoDE::SetVoice(const char* typeName, const char* voiceName)
+    {
+        PedVoiceNames::Set(*this, typeName, voiceName);
+    }
+
     SVehicleSupportedUpgrades CModelInfoDE::ReadVehicleSupportedUpgrades(RpClump* clump)
     {
         // The SDK pointer is opaque in DE. The owner must confirm it belongs

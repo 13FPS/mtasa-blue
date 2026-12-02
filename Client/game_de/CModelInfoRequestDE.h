@@ -33,6 +33,11 @@ namespace mta::game_de
         CModelInfoRequestDE(const CModelInfoRequestDE&) = delete;
         CModelInfoRequestDE& operator=(const CModelInfoRequestDE&) = delete;
 
+        bool BelongsToModelSlot(const CGame& session, const NativeModelClassificationAccess& owner, std::size_t slot) const noexcept
+        {
+            return &session == &game && NativeModelIndex() == slot && HasClassificationOwner(owner);
+        }
+
     protected:
         // The actual game and classification owner must outlive the facade.
         // Construction performs no native query, request or reference effect.

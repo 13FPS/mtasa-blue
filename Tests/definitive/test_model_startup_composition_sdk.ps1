@@ -132,9 +132,9 @@ try {
     . (Join-Path $PSScriptRoot 'Write-ModelStartupCompositionFixture.ps1')
     $generated = Join-Path $scratchRoot 'ModelStartupCompositionFixture.generated.h'
     $record.generatedFixture = Write-ModelStartupCompositionFixture $taskRoot $generated
-    # A fixture rejector must never mask one of the 55 inherited production
+    # A fixture rejector must never mask one of the inherited production
     # methods, particularly the model identity shared with request/reference.
-    if ($record.generatedFixture['inheritedModelMethods'] -ne 55 -or $record.generatedFixture['rejectingModelMethods'] -ne 37 -or
+    if ($record.generatedFixture['inheritedModelMethods'] -ne 59 -or $record.generatedFixture['rejectingModelMethods'] -ne 33 -or
         $record.generatedFixture['inheritedStreamingMethods'] -ne 12 -or 'GetModel' -notin $record.generatedFixture['modelInheritedNames'] -or
         'IsDynamic' -notin $record.generatedFixture['modelInheritedNames'] -or
         'GetVehicleSupportedUpgrades' -notin $record.generatedFixture['modelInheritedNames'] -or
@@ -181,7 +181,7 @@ try {
     $summary = [regex]::Match($stdout.TrimEnd(), '(?:^|\r?\n)Passed (\d+) model startup composition SDK checks \((\d+)-bit; CPU provider doubles only\)$')
     if ($summary.Success) { $result.checks = [int]$summary.Groups[1].Value; $result.pointerBits = [int]$summary.Groups[2].Value }
     $result.actualModelStartupCompositionSdkTested = [regex]::Matches($stdout, '(?m)^Production model startup composition SDK fixture completed\r?$').Count -eq 1
-    if ($result.test.exitCode -ne 0 -or $result.test.timedOut -or $result.checks -ne 81 -or $result.pointerBits -ne 64 -or -not $result.actualModelStartupCompositionSdkTested -or
+    if ($result.test.exitCode -ne 0 -or $result.test.timedOut -or $result.checks -ne 93 -or $result.pointerBits -ne 64 -or -not $result.actualModelStartupCompositionSdkTested -or
         [regex]::Matches($stdout, '(?m)^Production model supported-upgrade cache SDK fixture completed\r?$').Count -ne 1 -or
         [regex]::Matches($stdout, '(?m)^Production model supported-upgrade discovery SDK fixture completed\r?$').Count -ne 1) {
         throw 'Composed model SDK checks, x64 summary or exact-once completion marker failed'

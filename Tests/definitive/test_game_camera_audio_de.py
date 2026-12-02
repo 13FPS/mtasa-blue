@@ -89,7 +89,7 @@ def main():
             proc = subprocess.run(args, cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
             (output / (name + ".log")).write_bytes(proc.stdout)
             if check and proc.returncode:
-                raise RuntimeError(f"{name} failed: {output / (name + '.log')}")
+                raise RuntimeError(f"{name} failed ({proc.returncode:#x}): {output / (name + '.log')}")
             return proc.stdout.decode(errors="replace")
 
         includes = [work, ROOT / "Shared/sdk", ROOT / "Client/sdk", ROOT / "Client/game_de",
@@ -97,10 +97,13 @@ def main():
         options = ["/nologo", "/std:c++20", "/EHsc", "/MT", "/Gy", "/O2", "/DWIN32", "/DNOMINMAX",
                    "/DMTA_RELEASE", "/D_CRT_SECURE_NO_WARNINGS", "/D_SCL_SECURE_NO_WARNINGS", *["/I" + str(path) for path in includes]]
         types = {"Game": "mta::game_de::CGameClientServicesDE", "Settings": "mta::game_de::CGameSettingsDE", "Audio": "mta::game_de::CAudioEngineDE",
-                 "Camera": "mta::game_de::CCameraTransitionDE", "Pools": "mta::game_de::CPoolsDE"}
-        required_methods = {"Game": {"GetCamera", "GetAudioEngine", "GetAESoundManager", "GetSettings", "GetPools"},
+                 "Camera": "mta::game_de::CCameraTransitionDE", "Pools": "mta::game_de::CPoolsDE",
+                 "Model": "mta::game_de::CModelInfoRequestDE"}
+        required_methods = {"Game": {"GetCamera", "GetAudioEngine", "GetAESoundManager", "GetSettings", "GetPools", "InitLocalPlayer", "GetModelInfo"},
+                            "Model": {"IsValid", "GetInterface", "GetModel", "GetRefCount"},
                             "Settings": {"GetVolumetricShadowsEnabledByVideoSetting", "IsDynamicPedShadowsEnabledByVideoSetting",
-                                         "ResetVolumetricShadows", "ResetDynamicPedShadows", "UpdateFieldOfViewFromSettings"},
+                                         "ResetVolumetricShadows", "ResetDynamicPedShadows", "UpdateFieldOfViewFromSettings", "GetNumVideoModes",
+                                         "GetVideoModeInfo", "IsUnsafeResolution"},
                             "Audio": {"SetWorldSoundEnabled", "SetWorldSoundHandler"},
                             "Camera": {"GetTransitionState", "GetTransitionFOV", "GetTransitionMatrix", "IsInTransition"}}
         outstanding = {}
@@ -109,7 +112,7 @@ def main():
         for label, typename in types.items():
             probe = work / "probe.cpp"
             probe.write_text('#include "CGameClientServicesDE.h"\n#include "CGameSettingsDE.h"\n#include "CAudioEngineDE.h"\n'
-                             '#include "CCameraTransitionDE.h"\n#include "CPoolsDE.h"\n'
+                             '#include "CCameraTransitionDE.h"\n#include "CPoolsDE.h"\n#include "CModelInfoRequestDE.h"\n'
                              + f"struct Receiver : {typename} {{}};\nvoid CheckAbstract(Receiver) {{}}\n")
             methods = missing_methods(run("inspect-" + label, ["cl", *options, "/Zs", probe], check=False))
             outstanding[label] = [name for name, _ in methods]
@@ -136,7 +139,9 @@ def main():
         sources = [HOST, Path(__file__), ROOT / "Client/game_de/CGameCameraAudioDE.h", ROOT / "Client/game_de/CGameCameraAudioDE.cpp",
                    ROOT / "Client/game_de/CGameClientServicesDE.h", ROOT / "Client/game_de/CGameClientServicesDE.cpp",
                    ROOT / "Client/game_de/CCameraCamsDE.h", ROOT / "Client/game_de/CGameDE.h", ROOT / "Client/game_de/CGameDE.cpp",
-                   ROOT / "Client/game_de/CGameSettingsDE.h", ROOT / "Client/sdk/game/CGameSettingsProfile.h", ROOT / "Client/sdk/core/CCVarsInterface.h",
+                   ROOT / "Client/game_de/CModelInfoRequestDE.h", ROOT / "Client/game_de/CModelInfoRequestDE.cpp", ROOT / "Client/game_de/CModelInfoDE.h",
+                   ROOT / "Client/game_de/CGameSettingsDE.h", ROOT / "Client/game_de/CGameDisplaySettingsDE.h",
+                   ROOT / "Client/sdk/game/CGameSettingsProfile.h", ROOT / "Client/sdk/core/CCVarsInterface.h",
                    ROOT / "Client/game_de/CAudioEngineDE.h", ROOT / "Client/sdk/game/CAudioEngineSoundPolicy.h",
                    ROOT / "Client/game_de/GameSdkStrings.cpp", ROOT / "Shared/sdk/SString.hpp", ROOT / "Client/game_de/CCameraTransitionDE.h",
                    ROOT / "Client/game_de/CCameraTransitionDE.cpp", ROOT / "Client/game_de/CCameraSphereVisibleDE.cpp",

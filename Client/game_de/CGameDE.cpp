@@ -4,6 +4,7 @@
  * PURPOSE: Reuse completed SDK services in the future complete DE game object
  *****************************************************************************/
 #include "CGameDE.h"
+#include "CModelInfoRequestDE.h"
 
 // Pool SDK headers use the shared vector constants normally supplied by the
 // classic PCH; the DE backend must provide that dependency explicitly.
@@ -16,6 +17,38 @@
 
 namespace mta::game_de
 {
+    void CGameDE::BindModelInfoStore(ModelInfoStore models)
+    {
+        RequirePreparedServiceBinding("BindModelInfoStore");
+        if (!modelInfo.empty())
+            throw std::logic_error("DE model directory is already bound");
+        if (models.empty() || models.size() != GetCountOfAllFileIDs())
+            throw std::invalid_argument("DE model directory must cover every streaming file ID");
+        for (std::size_t slot = 0; slot < models.size(); ++slot)
+        {
+            if (!models[slot] || !models[slot]->BelongsToModelSlot(*this, NativeWrites(), slot))
+                throw std::invalid_argument("DE model directory has an absent, foreign or misindexed wrapper");
+        }
+        RequirePreparedServiceBinding("BindModelInfoStore");
+        modelInfo = std::move(models);
+    }
+
+    CModelInfo* CGameDE::GetModelInfo(DWORD model, bool canBeInvalid)
+    {
+        RequirePreparedServiceBinding("GetModelInfo");
+        const auto count = GetCountOfAllFileIDs();
+        RequirePreparedServiceBinding("GetModelInfo");
+        if (model >= count)
+            return nullptr;
+        if (modelInfo.size() != count)
+            throw std::runtime_error("DE GetModelInfo requires the current session's complete model directory");
+
+        auto*      selected = modelInfo[model].get();
+        const bool valid = selected->IsValid();
+        RequirePreparedServiceBinding("GetModelInfo");
+        return valid || canBeInvalid ? selected : nullptr;
+    }
+
     CGameDE::CGameDE(const NativeGameTimingReader& reader, CClockDE& nativeClock, NativeGameTimingAccess& timingWriter,
                      const NativeStreamingFileIdsReader& streamingReader, const NativeGameStateReader& stateReader) noexcept
         : CGameWeaponInfoDE(reader, timingWriter), clock(nativeClock), streaming(streamingReader), gameState(stateReader)

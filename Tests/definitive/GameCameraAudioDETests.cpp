@@ -4,6 +4,7 @@
 #include "../../Client/game_de/CAudioEngineDE.h"
 #include "../../Client/game_de/CCameraTransitionDE.h"
 #include "../../Client/game_de/CPoolsDE.h"
+#include "../../Client/game_de/CModelInfoRequestDE.h"
 #include <CMatrix.h>
 #include <array>
 #include <cstdio>
@@ -88,6 +89,14 @@ namespace
             return supplied.Same(current) ? ClockResult::Ok : ClockResult::OwnerConflict;
         }
         ClockResult CheckPedPoolAccess() noexcept override { return ClockResult::Ok; }
+        ClockResult ReadModelInterface(std::uint32_t slot, std::uintptr_t& out) noexcept override
+        {
+            ++modelReads;
+            out = slot == 1 ? 0 : 1;
+            if (retireDuringModelRead)
+                ++current.generation;
+            return modelStatus;
+        }
         ClockResult ProbePedPoolHandle(std::uint32_t handle, bool& present, NativePedPoolReader::Value&) noexcept override
         {
             if (handle != 1)
@@ -102,6 +111,9 @@ namespace
         NativeGameConstructorServices current;
         unsigned                      localPedLookups = 0;
         bool                          retireDuringLookup = false;
+        bool                          retireDuringModelRead = false;
+        unsigned                      modelReads = 0;
+        ClockResult                   modelStatus = ClockResult::Ok;
     };
 
     class Profile final : public CCVarsInterface
@@ -144,7 +156,7 @@ namespace
     class Settings final : public CGameSettingsDE
     {
     public:
-        explicit Settings(CCVarsInterface& profile) : CGameSettingsDE(profile) {}
+        explicit Settings(CCVarsInterface& profile, HWND window = nullptr) : CGameSettingsDE(profile, window) {}
 
         void                 SetVolumetricShadowsEnabled(bool value) override { volumetric = value; }
         void                 SetDynamicPedShadowsEnabled(bool value) override { dynamicPeds = value; }
@@ -171,7 +183,17 @@ namespace
         Game(Args&&... args) : CGameClientServicesDE(std::forward<Args>(args)...)
         {
         }
+        using CGameDE::BindModelInfoStore;
+        std::uint32_t fileCount = 2;
+        std::uint32_t GetCountOfAllFileIDs() override { return fileCount; }
+        std::uint32_t GetBaseIDforTXD() override { return 2; }
 #include "Game.generated.inl"
+    };
+
+    struct Model final : CModelInfoRequestDE
+    {
+        Model(std::uint32_t slot, Access& owner, CGame& game) : CModelInfoRequestDE(slot, owner, game) {}
+#include "Model.generated.inl"
     };
 
     bool Veto(const SWorldSoundEvent&)
@@ -192,6 +214,91 @@ namespace
         }
         return false;
     }
+
+    void CheckModelDirectory(Game& selected, Game& foreign, Access& owner)
+    {
+        CGame& game = selected;
+        Check(game.GetModelInfo(2) == nullptr && game.GetModelInfo(0xffffffff, true) == nullptr && Refused([&] { game.GetModelInfo(0, true); }) &&
+                  owner.modelReads == 0,
+              "unknown in-range directory and out-of-range model were confused");
+        auto   first = std::make_shared<Model>(0, owner, game);
+        auto   last = std::make_shared<Model>(1, owner, game);
+        Access otherOwner;
+        using Rows = std::vector<std::shared_ptr<CModelInfoRequestDE>>;
+        for (const Rows& rows : {Rows{first}, Rows{first, nullptr}, Rows{last, first}, Rows{first, std::make_shared<Model>(1, otherOwner, game)},
+                                 Rows{first, std::make_shared<Model>(1, owner, foreign)}})
+        {
+            bool rejected = false;
+            try
+            {
+                selected.BindModelInfoStore(rows);
+            }
+            catch (const std::invalid_argument&)
+            {
+                rejected = true;
+            }
+            Check(rejected && Refused([&] { game.GetModelInfo(1); }), "invalid publication changed the model directory");
+        }
+        selected.BindModelInfoStore({first, last});
+        std::weak_ptr<Model> retained = first;
+        first.reset();
+        Check(game.GetModelInfo(0) == retained.lock().get() && game.GetModelInfo(0)->GetRefCount() == 0, "registered wrapper lost identity or ownership");
+        Check(game.GetModelInfo(1) == nullptr && game.GetModelInfo(1, true) == last.get() && owner.modelReads == 4,
+              "allow-invalid bypassed the selected model's actual validity check");
+        owner.modelStatus = ClockResult::ReadFailure;
+        Check(Refused([&] { game.GetModelInfo(0, true); }), "allow-invalid swallowed a model provider refusal");
+        owner.modelStatus = ClockResult::Ok;
+        ++selected.fileCount;
+        Check(Refused([&] { game.GetModelInfo(0); }), "changed streaming layout reused the old directory");
+        --selected.fileCount;
+        bool replaced = false;
+        try
+        {
+            selected.BindModelInfoStore({last, last});
+        }
+        catch (const std::logic_error&)
+        {
+            replaced = true;
+        }
+        Check(replaced && game.GetModelInfo(0) == retained.lock().get(), "a second binding replaced an SDK pointer retained by clients");
+    }
+
+    void CheckDisplayModes(CCVarsInterface& profile)
+    {
+        HWND window = CreateWindowExW(0, L"STATIC", L"MTA DE display modes test", WS_POPUP, 8, 8, 32, 32, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        Check(window != nullptr, "could not create the hidden display-selection window");
+        Settings       receiver(profile, window);
+        CGameSettings& sdk = receiver;
+        MONITORINFOEXW monitor{};
+        monitor.cbSize = sizeof(monitor);
+        DEVMODEW desktop{};
+        desktop.dmSize = sizeof(desktop);
+        Check(GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONULL), &monitor) &&
+                  EnumDisplaySettingsW(monitor.szDevice, ENUM_CURRENT_SETTINGS, &desktop),
+              "Windows did not report the monitor containing the test window");
+        const auto count = sdk.GetNumVideoModes();
+        VideoMode  row{};
+        Check(count > 1 && sdk.GetVideoModeInfo(&row, 0) == &row && row.width == static_cast<int>(desktop.dmPelsWidth) &&
+                  row.height == static_cast<int>(desktop.dmPelsHeight) && row.depth == static_cast<int>(desktop.dmBitsPerPel) &&
+                  !(row.flags & rwVIDEOMODEEXCLUSIVE),
+              "desktop mode does not match the selected display");
+        Check(!sdk.IsUnsafeResolution(row.width, row.height) && sdk.IsUnsafeResolution(row.width + 1, row.height) &&
+                  sdk.IsUnsafeResolution(row.width, row.height + 1),
+              "desktop limits did not match the actual monitor");
+        unsigned int unique = 0;
+        for (unsigned int index = 1; index < count; ++index)
+        {
+            Check(sdk.GetVideoModeInfo(&row, index) && (row.flags & rwVIDEOMODEEXCLUSIVE) && row.width > 0 && row.height > 0 && row.depth == 32,
+                  "invalid fullscreen mode");
+            ++unique;
+        }
+        std::printf("Selected display desktop %lux%lu, %u fullscreen modes\n", desktop.dmPelsWidth, desktop.dmPelsHeight, unique);
+        row.width = -17;
+        Check(!sdk.GetVideoModeInfo(&row, count) && !sdk.GetVideoModeInfo(nullptr, 0) && row.width == -17, "invalid mode published output");
+        Check(DestroyWindow(window) && sdk.GetNumVideoModes() == 0 && !sdk.GetVideoModeInfo(&row, 0) && sdk.IsUnsafeResolution(801, 600) &&
+                  !sdk.IsUnsafeResolution(800, 600),
+              "a destroyed game window published its previous monitor's modes");
+    }
 }
 
 int main()
@@ -209,9 +316,10 @@ int main()
         SoundManager                       manager, otherManager;
         Audio                              audio(manager), otherAudio(otherManager);
         Profile                            profile(true, false, 83.5f);
-        Settings                           settings(profile);
-        Game                               first(settings, camera, audio, timing, clock, owner, streaming, state);
-        CGame&                             game = first;
+        CheckDisplayModes(profile);
+        Settings settings(profile);
+        Game     first(settings, camera, audio, timing, clock, owner, streaming, state);
+        CGame&   game = first;
 
         Check(game.GetCamera() == &camera && game.GetAudioEngine() == &audio && game.GetAESoundManager() == &manager, "wrong initial provider");
         Check(game.GetClock() == &clock && game.GetGameVersion() == VERSION_DE, "wrong underlying game");
@@ -307,6 +415,7 @@ int main()
 
         Game   prepared(settings, camera, audio, timing, clock, owner, streaming, state, services);
         CGame& bound = prepared;
+        CheckModelDirectory(prepared, first, owner);
         Check(bound.GetPools() == &pools, "prepared game lost its pools");
         Check(bound.GetPedContext() == nullptr && owner.localPedLookups == 1, "local player fallback missed the camera's pool");
         auto* ped = static_cast<CPed*>(identity);
@@ -315,15 +424,26 @@ int main()
         Check(bound.GetCamera() == &camera && bound.GetAudioEngine() == &audio && bound.GetAESoundManager() == &manager && bound.GetSettings() == &settings,
               "prepared lookup lost provider");
         ++services.generation;
+        Check(Refused([&] { bound.GetModelInfo(0, true); }), "an expired session published a model");
         Check(bound.GetPools() == nullptr, "expired game still published the pool registry");
+        auto*      client = static_cast<CClientEntity*>(identity);
+        const auto lookups = owner.localPedLookups;
+        Check(!bound.InitLocalPlayer(client) && owner.localPedLookups == lookups, "expired game attempted local player binding");
+        Check(!game.InitLocalPlayer(nullptr) && owner.localPedLookups == lookups, "null client performed a local player lookup");
+        Check(!game.InitLocalPlayer(client) && owner.localPedLookups == lookups + 1, "an empty registry claimed a local player");
         Check(Refused([&] { bound.GetPedContext(); }) && Refused([&] { bound.OnPedContextChange(ped); }), "expired game accepted a cached ped context");
         bound.OnPedContextChange(nullptr);
         Check(Refused([&] { bound.GetCamera(); }) && Refused([&] { bound.GetAudioEngine(); }) && Refused([&] { bound.GetAESoundManager(); }) &&
                   Refused([&] { bound.GetSettings(); }),
               "expired generation accepted");
         Game renewed(settings, camera, audio, timing, clock, owner, streaming, state, services);
+        renewed.BindModelInfoStore({std::make_shared<Model>(0, owner, renewed), std::make_shared<Model>(1, owner, renewed)});
         owner.retireDuringLookup = true;
-        Check(Refused([&] { renewed.GetPedContext(); }) && owner.localPedLookups == 2, "ped lookup crossed game generations");
+        Check(Refused([&] { renewed.GetPedContext(); }) && owner.localPedLookups == lookups + 2, "ped lookup crossed game generations");
+        Game modelSession(settings, camera, audio, timing, clock, owner, streaming, state, services);
+        modelSession.BindModelInfoStore({std::make_shared<Model>(0, owner, modelSession), std::make_shared<Model>(1, owner, modelSession)});
+        owner.retireDuringModelRead = true;
+        Check(Refused([&] { modelSession.GetModelInfo(0, true); }), "model validity lookup crossed game generations");
         std::puts("CGame DE camera, audio, settings and pool dispatch, profile FOV, ped context and stale generation passed");
         return 0;
     }

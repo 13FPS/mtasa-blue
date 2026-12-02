@@ -16,6 +16,7 @@ namespace mta::game_de
     public:
         CGameSettings* GetSettings() override;
         CPools*        GetPools() const noexcept override;
+        bool           InitLocalPlayer(CClientEntity* client) override;
 
     protected:
         // Core and Deathmatch retain the settings pointer. The session owner

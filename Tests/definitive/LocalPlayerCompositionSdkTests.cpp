@@ -25,6 +25,10 @@
 #include <utility>
 #include "LocalPlayerCompositionFixture.generated.h"
 
+class CClientEntity
+{
+};
+
 namespace
 {
     using namespace mta::game_de;
@@ -207,8 +211,43 @@ namespace
     struct Game final : local_player_composition_fixture::Game
     {
         CProjectileInfo* projectiles = nullptr;
+        CPools*          pools = nullptr;
+        mutable bool     invalidateOnLookup = false;
         CProjectileInfo* GetProjectileInfo() override { return projectiles; }
+        CPools*          GetPools() const noexcept override
+        {
+            if (std::exchange(invalidateOnLookup, false))
+                pools->InvalidateLocalPlayerClientEntity();
+            return pools;
+        }
     };
+
+    void CheckLocalPlayerBinding(Game& game, CPoolsDE& pools, Owner& owner, CPed& ped)
+    {
+        CClientEntity first, second;
+        game.pools = &pools;
+        Check(!pools.AssociateLocalPlayer(game, nullptr) && !pools.GetPedClientEntity(&ped), "a null client cannot claim the registered player");
+        Check(pools.AssociateLocalPlayer(game, &first) && pools.GetPedClientEntity(&ped) == &first, "local player binding publishes the client through CPools");
+        auto* row = pools.GetPed(std::size_t{0});
+        Check(row && row->pEntity == &ped && row->pClientEntity == &first && pools.GetPedCount() == 1, "binding preserves the factory-owned wrapper and count");
+        Check(pools.AssociateLocalPlayer(game, &first) && !pools.AssociateLocalPlayer(game, &second) && row->pClientEntity == &first,
+              "the owning client can retry while a different client cannot claim its row");
+        game.invalidateOnLookup = true;
+        Check(!pools.AssociateLocalPlayer(game, &first) && !pools.GetPedClientEntity(&ped), "invalidation during session revalidation wins");
+        game.pools = nullptr;
+        Check(!pools.AssociateLocalPlayer(game, &second) && !pools.GetPedClientEntity(&ped), "a retired game cannot claim the row");
+        game.pools = &pools;
+        row->pClientEntity = &first;
+        Check(!pools.AssociateLocalPlayer(game, &second) && row->pClientEntity == &first, "a foreign row edit cannot be overwritten");
+        row->pClientEntity = nullptr;
+        owner.status = ClockResult::Stopped;
+        Check(!pools.AssociateLocalPlayer(game, &second) && !row->pClientEntity, "retired native ownership cannot publish a client");
+        owner.status = ClockResult::Ok;
+        Check(pools.AssociateLocalPlayer(game, &second) && pools.GetPedClientEntity(&ped) == &second && row->pClientEntity == &second,
+              "a fresh client can retry the same player after invalidation");
+        pools.InvalidateLocalPlayerClientEntity();
+        Check(!pools.GetPedClientEntity(&ped) && row->pEntity == &ped && pools.GetPedCount() == 1, "invalidation preserves factory registration");
+    }
 
     struct SlotWeapon final : local_player_composition_fixture::WeaponBase
     {
@@ -286,7 +325,7 @@ namespace
         short       typeID = -1;
         short       voiceID = -1;
         std::string calls;
-        short GetVoiceTypeID() override
+        short       GetVoiceTypeID() override
         {
             calls += 't';
             return typeID;
@@ -341,7 +380,26 @@ namespace
 
         readable.GetVoice(&id, &id);
         Check(id == sound.voiceID && sound.calls == "tv", "aliased output receives the voice ID last");
+
+        const char* typeName = nullptr;
+        const char* voiceName = nullptr;
+        ped.SetVoice("PED_TYPE_PLAYER", "VOICE_PLY_CR");
+        Check(sound.typeID == 2 && sound.voiceID == 10, "the local player constructor selects CJ's numeric voice through the sound provider");
+        readable.GetVoice(&typeName, &voiceName);
+        Check(std::string(typeName) == "PED_TYPE_PLAYER" && std::string(voiceName) == "VOICE_PLY_CR", "the player sound round trips public names");
+        sound.calls.clear();
+        ped.SetVoice("PED_TYPE_GEN", "VOICE_PLY_CR");
+        ped.SetVoice("PED_TYPE_SPC", "VOICE_GEN_MALE01");
+        Check(sound.calls.empty(), "unknown or mismatched named voices never modify the sound provider");
+        ped.SetVoice("PED_TYPE_GEN", "VOICE_GEN_WMYVA");
+        Check(sound.typeID == 0 && sound.voiceID == 208, "the last generic voice retains its retail ID");
+        ped.SetVoice("PED_TYPE_EMG", "VOICE_EMG_SWAT6");
+        Check(sound.typeID == 1 && sound.voiceID == 45, "the last emergency voice retains its retail ID");
+        ped.SetVoice("PED_TYPE_GFD", "VOICE_GFD_WMYPIZZ");
+        Check(sound.typeID == 4 && sound.voiceID == 17, "the last girlfriend voice retains its retail ID");
         implementation.sound = nullptr;
+        readable.GetVoice(&typeName, &voiceName);
+        Check(!typeName && !voiceName, "a missing sound provider supplies no named voice");
     }
 
     struct Wanted final : CWanted
@@ -405,6 +463,7 @@ int main()
               "existing typed owner acquires once and registers the actual composed CPU wrapper");
         CPed* ped = nullptr;
         Check(factory.Read(ped) == ClockResult::Ok && ped, "existing registry publishes the complete strict fixture only after current owner checks");
+        CheckLocalPlayerBinding(game, pools, owner, *ped);
         auto* player = dynamic_cast<CPlayerPed*>(ped);
         auto* implementation = dynamic_cast<Player*>(ped);
         Check(player && implementation && static_cast<CPed*>(player) == ped, "actual dynamic player conversion shares the same virtual CPed object");
@@ -455,8 +514,8 @@ int main()
         Check(factory.Retire() == ClockResult::Ok && destroyed == 1 && owner.releases == 1 && !wantedDestroyed,
               "completed typed retirement is idempotent and does not destroy the borrowed wanted view");
         Check(std::is_abstract_v<CPlayerPedCompositionDE>, "production composition remains abstract despite the strict test-only complete receiver");
-        Check(!std::is_abstract_v<Player>, "exact 93 SDK and two backend strict declarations close only the fixture");
-        std::puts("All 93 local player SDK methods and two backend hooks remain abstract");
+        Check(!std::is_abstract_v<Player>, "exact 91 SDK and two backend strict declarations close only the fixture");
+        std::puts("All 91 local player SDK methods and two backend hooks remain abstract");
         std::puts("Actual local player composition SDK fixture completed");
         std::printf("Passed %u local player composition SDK checks (%zu-bit; no native engine code executed)\n", checks, sizeof(void*) * 8);
         return 0;

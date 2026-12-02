@@ -179,7 +179,9 @@ public:
     virtual void Reset() = 0;
     virtual void Terminate() = 0;
 
-    virtual bool InitLocalPlayer(class CClientPed* pClientPed) = 0;
+    // The client owns the inheritance conversion. Pool rows retain the common
+    // client entity even when the player has other base classes.
+    virtual bool InitLocalPlayer(class CClientEntity* client) = 0;
 
     virtual float GetGravity() = 0;
     virtual void  SetGravity(float fGravity) = 0;

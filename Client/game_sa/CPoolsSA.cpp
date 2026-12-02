@@ -413,7 +413,7 @@ void CPoolsSA::ResetDetachedCarPartsRefModel(std::uint16_t usModelID) noexcept
 //////////////////////////////////////////////////////////////////////////////////////////
 //                                       PEDS POOL                                      //
 //////////////////////////////////////////////////////////////////////////////////////////
-inline bool CPoolsSA::AddPedToPool(CClientPed* pClientPed, CPedSA* pPed)
+inline bool CPoolsSA::AddPedToPool(CClientEntity* client, CPedSA* pPed)
 {
     // Grab the ped interface
     CPedSAInterface* pInterface = pPed->GetPedInterface();
@@ -428,8 +428,7 @@ inline bool CPoolsSA::AddPedToPool(CClientPed* pClientPed, CPedSA* pPed)
         return false;
     }
 
-    return MtaGame::CPedRegistryPolicy::Register<CPed>(m_pedPool.arrayOfClientEntities, m_pedPool.ulCount, dwElementIndexInPool, pPed,
-                                                       (CClientEntity*)pClientPed);
+    return MtaGame::CPedRegistryPolicy::Register<CPed>(m_pedPool.arrayOfClientEntities, m_pedPool.ulCount, dwElementIndexInPool, pPed, client);
 }
 
 CPed* CPoolsSA::AddPed(CClientPed* pClientPed, unsigned int nModelIndex)
@@ -438,7 +437,7 @@ CPed* CPoolsSA::AddPed(CClientPed* pClientPed, unsigned int nModelIndex)
     if (MtaGame::CPedRegistryPolicy::MayCreate(m_pedPool.ulCount, MAX_PEDS))
     {
         pPed = new CPlayerPedSA(nModelIndex);
-        if (!AddPedToPool(pClientPed, pPed))
+        if (!AddPedToPool((CClientEntity*)pClientPed, pPed))
         {
             delete pPed;
             pPed = NULL;
@@ -448,6 +447,11 @@ CPed* CPoolsSA::AddPed(CClientPed* pClientPed, unsigned int nModelIndex)
 }
 
 CPed* CPoolsSA::AddPed(CClientPed* pClientPed, DWORD* pGameInterface)
+{
+    return AddExistingPed((CClientEntity*)pClientPed, pGameInterface);
+}
+
+CPed* CPoolsSA::AddExistingPed(CClientEntity* client, DWORD* pGameInterface)
 {
     CPedSA* pPed = NULL;
 
@@ -463,11 +467,11 @@ CPed* CPoolsSA::AddPed(CClientPed* pClientPed, DWORD* pGameInterface)
             {
                 // Preserve the existing nullptr return for reassociation;
                 // only the native-construction branch returns a new ped.
-                if (!MtaGame::CPedRegistryPolicy::AssociateIfPresent(m_pedPool.arrayOfClientEntities, dwElementIndexInPool, (CClientEntity*)pClientPed))
+                if (!MtaGame::CPedRegistryPolicy::AssociateIfPresent(m_pedPool.arrayOfClientEntities, dwElementIndexInPool, client))
                 {
                     // Create it
                     pPed = new CPlayerPedSA(pInterface);
-                    if (!AddPedToPool(pClientPed, pPed))
+                    if (!AddPedToPool(client, pPed))
                     {
                         delete pPed;
                         pPed = NULL;

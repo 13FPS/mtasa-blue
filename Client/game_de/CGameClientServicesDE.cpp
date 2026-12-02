@@ -26,4 +26,9 @@ namespace mta::game_de
     {
         return PreparedServiceBindingStatus() == ClockResult::Ok ? &pools : nullptr;
     }
+
+    bool CGameClientServicesDE::InitLocalPlayer(CClientEntity* client)
+    {
+        return client && GetPools() == &pools && pools.AssociateLocalPlayer(*this, client);
+    }
 }

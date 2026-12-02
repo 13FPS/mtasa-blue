@@ -361,7 +361,7 @@ SystemState::Enum CGameSA::GetSystemState()
  * This adds the local player to the ped pool, nothing else
  * @return BOOL TRUE if success, FALSE otherwise
  */
-bool CGameSA::InitLocalPlayer(CClientPed* pClientPed)
+bool CGameSA::InitLocalPlayer(CClientEntity* client)
 {
     CPoolsSA* pools = (CPoolsSA*)GetPools();
     if (pools)
@@ -372,7 +372,7 @@ bool CGameSA::InitLocalPlayer(CClientPed* pClientPed)
         if (pInterface)
         {
             pools->ResetPedPoolCount();
-            pools->AddPed(pClientPed, (DWORD*)pInterface);
+            pools->AddExistingPed(client, (DWORD*)pInterface);
             return TRUE;
         }
 

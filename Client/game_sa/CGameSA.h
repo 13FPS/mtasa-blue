@@ -220,7 +220,7 @@ public:
     float GetTimeScale();
     void  SetTimeScale(float fTimeScale);
 
-    bool InitLocalPlayer(class CClientPed* pClientPed);
+    bool InitLocalPlayer(CClientEntity* client) override;
 
     float GetGravity();
     void  SetGravity(float fGravity);

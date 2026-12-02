@@ -398,7 +398,29 @@ namespace
         {
         }
         // Seeding even the unused vent flag exercises every cache reset field.
-        void SeedSupportedUpgrades(const SVehicleSupportedUpgrades& value) { supportedUpgrades = value; }
+        void          SeedSupportedUpgrades(const SVehicleSupportedUpgrades& value) { supportedUpgrades = value; }
+        short         typeID = -1, voiceID = -1;
+        CBoundingBox* bounds = nullptr;
+        bool          drawLast = false;
+        void          GetVoice(short* type, short* id) override
+        {
+            if (type)
+                *type = typeID;
+            if (id)
+                *id = voiceID;
+        }
+        void SetVoice(short type, short id) override
+        {
+            typeID = type;
+            voiceID = id;
+        }
+        CBoundingBox* GetBoundingBox() override { return bounds; }
+        bool          GetIdeFlag(eModelIdeFlag flag) override
+        {
+            if (flag != eModelIdeFlag::DRAW_LAST)
+                model_startup_fixture::Unqualified();
+            return drawLast;
+        }
     };
     static_assert(std::is_abstract_v<CModelInfoStartupDE> && !std::is_abstract_v<Model> && std::is_convertible_v<Model*, CModelInfoDE*>);
     static_assert(std::is_same_v<decltype(&Model::ModelAddRef), decltype(&CModelInfoRequestDE::ModelAddRef)> &&
@@ -423,6 +445,44 @@ namespace
             owner.positions[0] = {1.0f, 2.0f, 3.0f};
         }
     };
+    void ModelVoiceBoundsAndAlpha()
+    {
+        Scenario    scenario;
+        CModelInfo& sdk = scenario.model;
+        const char* type = nullptr;
+        const char* voice = nullptr;
+        sdk.SetVoice("PED_TYPE_PLAYER", "VOICE_PLY_CR");
+        Check(scenario.model.typeID == 2 && scenario.model.voiceID == 10, "CJ's voice names select his numeric model voice");
+        sdk.SetVoice("PED_TYPE_EMG", "VOICE_PLY_CR");
+        sdk.SetVoice(nullptr, "VOICE_PLY_CR");
+        sdk.SetVoice("PED_TYPE_PLAYER", nullptr);
+        Check(scenario.model.typeID == 2 && scenario.model.voiceID == 10, "invalid and mismatched names preserve the selected model voice");
+        sdk.GetVoice(&type, &voice);
+        Check(std::strcmp(type, "PED_TYPE_PLAYER") == 0 && std::strcmp(voice, "VOICE_PLY_CR") == 0, "model voice names round trip");
+        sdk.SetVoice(3, 51);
+        sdk.GetVoice(nullptr, &voice);
+        Check(std::strcmp(voice, "VOICE_GNG_WOOZIE") == 0, "a numeric write is visible to the next named read");
+        sdk.GetVoice(&voice, &voice);
+        Check(std::strcmp(voice, "VOICE_GNG_WOOZIE") == 0, "aliased output receives the voice name last");
+        sdk.SetVoice(3, 52);
+        sdk.GetVoice(&type, &voice);
+        Check(type && !voice, "an unknown voice keeps its known type");
+        sdk.SetVoice(-1, -1);
+        sdk.GetVoice(&type, &voice);
+        Check(!type && !voice, "unknown numeric type has neither name");
+
+        Check(sdk.GetDistanceFromCentreOfMassToBaseOfModel() == 0.0f, "a model without collision has zero base distance");
+        CBoundingBox box{};
+        box.vecBoundMin.fZ = -2.75f;
+        scenario.model.bounds = &box;
+        Check(sdk.GetDistanceFromCentreOfMassToBaseOfModel() == 2.75f, "model base distance uses the current lower Z");
+        box.vecBoundMin.fZ = 1.25f;
+        Check(sdk.GetDistanceFromCentreOfMassToBaseOfModel() == -1.25f, "a positive lower Z keeps its signed base distance");
+        Check(!sdk.IsAlphaTransparencyEnabled(), "the model starts with draw-last disabled");
+        scenario.model.drawLast = true;
+        Check(sdk.IsAlphaTransparencyEnabled(), "alpha observes changes to the current draw-last flag");
+    }
+
     void SupportedUpgradeCache()
     {
         // Name every SDK member instead of comparing object padding or asking
@@ -681,6 +741,7 @@ int main()
         ConstructorAndReplacementRefusals();
         SupportedUpgradeCache();
         SupportedUpgradeDiscovery();
+        ModelVoiceBoundsAndAlpha();
         std::puts("Production model startup composition SDK fixture completed");
         std::printf("Passed %u model startup composition SDK checks (%u-bit; CPU provider doubles only)\n", checks,
                     static_cast<unsigned>(sizeof(std::uintptr_t) * 8));

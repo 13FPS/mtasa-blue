@@ -20,14 +20,14 @@ function Write-ModelStartupCompositionFixture([string]$taskRoot,[string]$OutputP
         'GetVehicleWheelSize','SetVehicleWheelSize','ResetVehicleWheelSizes','GetObjectPropertiesGroup','SetObjectPropertiesGroup','RestoreObjectPropertiesGroup',
         'GetVehicleExhaustFumesPosition','SetVehicleExhaustFumesPosition','GetVehicleDummyDefaultPosition','GetVehicleDummyPosition','GetVehicleDummyPositions',
         'SetVehicleDummyPosition','ResetVehicleDummies','SetTime','GetLODDistance','GetOriginalLODDistance','SetLODDistance',
-        'GetVehicleSupportedUpgrades','ResetSupportedUpgrades','InitialiseSupportedUpgrades')
+        'GetVehicleSupportedUpgrades','ResetSupportedUpgrades','InitialiseSupportedUpgrades','IsAlphaTransparencyEnabled','GetDistanceFromCentreOfMassToBaseOfModel')
     $streamingProvided=@('RequestSpecialModel','LoadSceneCollision','GetModelStreamingFlags','RequestModel','RemoveModel','HasModelLoaded',
         'LoadAllRequestedModels','LoadScene','GetNumPedsLoaded','IsModelInLoadedPedGroup','GetNumLoadedVehicles','IsModelInLoadedVehicleGroup')
     $modelAll=@(Methods 'Client/sdk/game/CModelInfo.h')
-    $modelInherited=@($modelAll|Where-Object{$_.name -in $modelProvided})
-    $modelMethods=@($modelAll|Where-Object{$_.name -notin $modelProvided})
-    if($modelProvided.Count -ne 55 -or $modelInherited.Count -ne 55 -or $modelMethods.Count -ne 37 -or
-        @($modelProvided|Where-Object{$_ -notin $modelInherited.name}).Count){throw 'Actual startup model SDK partition changed; expected55 inherited/37 rejecting'}
+    $modelInherited=@($modelAll|Where-Object{$_.name -in $modelProvided -or $_.signature -match '^void (GetVoice|SetVoice)\(const char'})
+    $modelMethods=@($modelAll|Where-Object{$_.signature -notin $modelInherited.signature})
+    if($modelInherited.Count -ne 59 -or $modelMethods.Count -ne 33 -or
+        @($modelProvided|Where-Object{$_ -notin $modelInherited.name}).Count){throw 'Expected 59 inherited and 33 remaining startup model SDK methods'}
     $streamingAll=@(Methods 'Client/sdk/game/CStreaming.h')
     $streamingMethods=@($streamingAll|Where-Object{$_.name -notin $streamingProvided})
     $gameMethods=@(Methods 'Client/sdk/game/CGame.h'|Where-Object{$_.name -notin @('GetStreaming','GetBaseIDforTXD','GetBaseIDforIFP','GetModelInfo','IsASyncLoadingEnabled')})
@@ -48,6 +48,6 @@ function Write-ModelStartupCompositionFixture([string]$taskRoot,[string]$OutputP
     [ordered]@{path=$OutputPath;sha256=(Get-FileHash -LiteralPath $OutputPath -Algorithm SHA256).Hash.ToLowerInvariant();
         inheritedModelMethods=$modelInherited.Count;rejectingModelMethods=$modelMethods.Count;modelInterfaceMethods=$modelAll.Count;
         inheritedStreamingMethods=$streamingProvided.Count;rejectingStreamingMethods=$streamingMethods.Count;streamingInterfaceMethods=$streamingAll.Count;
-        rejectingGameMethods=$gameMethods.Count;rejectingCoreMethods=$coreMethods.Count;modelInheritedNames=$modelProvided;
+        rejectingGameMethods=$gameMethods.Count;rejectingCoreMethods=$coreMethods.Count;modelInheritedNames=$modelInherited.name;
         productionFactoryPublished=$false;reportingMethodsMasked=$false;requestReferenceMethodsMasked=$false}
 }

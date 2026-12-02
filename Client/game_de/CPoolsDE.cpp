@@ -5,6 +5,8 @@
  ****************************************************************************/
 #include "CPoolsDE.h"
 #include "CPedVitalsDE.h"
+#include <game/CGame.h>
+#include <game/CPlayerPed.h>
 #include "NativeGameTimingAccess.h"
 #include <exception>
 #include <limits>
@@ -430,5 +432,25 @@ namespace mta::game_de
         MtaGame::CPedRegistryPolicy::InvalidateLocalClient(pedLinks);
         if (ownPair)
             pedControls[0].expectedClient = nullptr;
+    }
+
+    bool CPoolsDE::AssociateLocalPlayer(CGame& game, CClientEntity* client)
+    {
+        // The player factory owns the wrapper, its token and the registration
+        // count. A new Deathmatch session only claims the existing local row.
+        const auto  version = pedControls[0].version;
+        auto* const previous = pedControls[0].expectedClient;
+        CPed*       player = nullptr;
+        if (!client || (previous && previous != client) || ReadPedFromRef(1, player) != ClockResult::Ok || !player)
+            return false;
+        // Both provider calls can retire or replace a row, including a new
+        // wrapper at the same address. Recheck the version before using it.
+        if (game.GetPools() != this || !Matches(0) || pedControls[0].version != version || pedControls[0].expectedPed != player ||
+            pedControls[0].expectedClient != previous || !dynamic_cast<CPlayerPed*>(player))
+            return false;
+        if (!MtaGame::CPedRegistryPolicy::AssociateIfPresent(pedLinks, 0, client))
+            return false;
+        pedControls[0].expectedClient = client;
+        return true;
     }
 }

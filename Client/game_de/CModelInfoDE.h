@@ -40,12 +40,19 @@ namespace mta::game_de
         bool                       IsFakePlane() override;
         bool                       IsTowableBy(CModelInfo* towingModel) override;
         bool                       GetTime(char& hourOn, char& hourOff) override;
+        float                      GetDistanceFromCentreOfMassToBaseOfModel() override;
+        bool                       IsAlphaTransparencyEnabled() override;
+        using CModelInfo::GetVoice;
+        using CModelInfo::SetVoice;
+        void GetVoice(const char** typeName, const char** voiceName) override;
+        void SetVoice(const char* typeName, const char* voiceName) override;
 
     protected:
         // The SDK's public GetModel is nonconst and may be overridden. Const
         // native reads need the same constructor key without casting away
         // constness or trusting a derived facade's public model identity.
         std::uint32_t NativeModelIndex() const noexcept { return model; }
+        bool          HasClassificationOwner(const NativeModelClassificationAccess& owner) const noexcept { return &access == &owner; }
 
         // Request dependencies consume the native getter's EAX result. Keep
         // that observation in this same owner rather than dereferencing an

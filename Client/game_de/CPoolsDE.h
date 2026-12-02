@@ -17,6 +17,8 @@
 #include <cstdint>
 #include <type_traits>
 
+class CGame;
+
 namespace mta::game_de
 {
     class CPedVitalsDE;
@@ -70,6 +72,7 @@ namespace mta::game_de
         unsigned long GetPedCount() override { return pedRegistrationCount; }
         void          ResetPedPoolCount() override;
         void          InvalidateLocalPlayerClientEntity() override;
+        bool          AssociateLocalPlayer(CGame& game, CClientEntity* client);
 
         // Status-bearing internal counterparts preserve outputs on refusal.
         // Successful null means a qualified absent native/registered identity;

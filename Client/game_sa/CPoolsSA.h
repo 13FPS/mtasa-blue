@@ -68,9 +68,10 @@ public:
     // Peds pool
     CPed* AddPed(CClientPed* pClientPed, unsigned int nModelIndex);
     CPed* AddPed(CClientPed* pClientPed, DWORD* pGameInterface);
+    CPed* AddExistingPed(CClientEntity* client, DWORD* gameInterface);
 
 private:
-    bool AddPedToPool(CClientPed* pClientPed, CPedSA* pPed);
+    bool AddPedToPool(CClientEntity* client, CPedSA* pPed);
 
 public:
     void                 RemovePed(CPed* ped, bool bDelete = true);

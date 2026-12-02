@@ -14,12 +14,33 @@ The DE session class `CGameClientServicesDE` supplies the camera, audio
 engine, sound manager, settings and the camera's player pools. An x64 host
 linked the production services from the Release build and constructed two
 sessions with different providers. It verified that each session used its own
-services and refused a cached player after its owner expired. The x64 compiler
-still reports 73 unimplemented public `CGame` methods and seven backend
-lifecycle methods on this class. Local-player creation still needs model
-lookup and `InitLocalPlayer`.
-The retail camera transition source and world-sound playback and cancellation
-are also outstanding. [Game service test](Tests/definitive/GameCameraAudioDETests.cpp)
+services and refused a cached player after its owner expired. `GetModelInfo`
+now looks up the current session’s typed model directory, and `InitLocalPlayer`
+associates the client with the registered local player at reference 1. The
+retail session still needs to supply that directory and player. The x64
+compiler reports 71 unimplemented public `CGame` methods and seven backend
+lifecycle methods on this class. The retail camera transition source and
+world-sound playback and cancellation are also outstanding. The installed
+mission scripting API can read the current camera position, point-at and FOV.
+It lacks the transition state and up vector needed to publish a complete sample
+from one camera update.
+[Game service test](Tests/definitive/GameCameraAudioDETests.cpp)
+
+Camera focus now follows a player through vehicle changes, delayed streaming
+and Lua callbacks that change focus during the frame. Lua orbit targeting
+resolves the target and writes the direction on the same camera row. The
+matrix and shake bindings also report failure when their camera is unavailable.
+The Windows x86 and x64 tests exercise these behaviours through Deathmatch code.
+[Camera focus tests](Tests/definitive/test_client_camera_focus.py)
+
+Both Lua `setCameraMatrix` bindings now derive the world-space look-at point
+from the Matrix position and its forward axis. Translated and scaled matrices
+keep their heading, and an unusable direction returns false before dispatch.
+Roll and FOV retain their optional numeric arguments. The client Lua FOV
+getter and setter return false when the session's settings have expired.
+The packaged Lua client passed 464 checks across 86 scripts on each Windows
+architecture. The packaged Lua server passed 42 checks on each architecture.
+[Client Lua tests](Tests/definitive/test_lua_camera_bindings.py) · [Server Lua tests](Tests/definitive/test_server_lua_camera_matrix.py)
 
 DE Core now reports an unavailable world projection until the renderer supplies
 its view and viewport. The cursor still reports screen coordinates. Nametags,
@@ -27,10 +48,22 @@ raycasts and click packets that need a world point wait for one. The packaged
 Lua hosts passed 25 projection checks on x64 and 29 on Win32, including a
 viewport resize. [Projection tests](Tests/definitive/test_camera_projection.py)
 
-The DE file-audio service now checks that a selected loose SFX archive contains
-an indexed, readable PCM sample before reporting it available. An x64 test
-decoded a footstep and a police-radio stream from the installed Classic
-archives with BASS. Both Windows Lua runtimes also returned zero peaks for
+The standalone menu accepts the first click on About as soon as its buttons
+are ready. A redundant 600 ms transition previously cleared the hovered item
+before the click handler ran. The rebuilt x64 Core passed all ten scenarios
+in the WARP frontend host, with 6,831 checks across menu interaction,
+settings, persistence and teardown.
+[Frontend startup tests](Tests/definitive/test_core_frontend_startup_host.ps1)
+
+The DE file-audio service reads authored SFX and radio indices from extracted
+retail packages, including Vorbis streams split across a bulk file. An x64
+host linked the Release reader objects and checked all 63,916 authored slots
+in the two installed Steam PAKs. BASS decoded 63,724 Vorbis streams and 58
+rendered PCM cues through the final frame. One null slot and 133 missing
+radio references returned unavailable at their original indices. Independent
+PCM comparisons covered all 47 procedural cues and all 11 horn envelopes.
+These checks use the installed assets outside GTA. The service also supports
+compatible Classic archives. Both Windows Lua runtimes returned zero peaks for
 silence, a false result at end of stream, and the 50 available samples from a
 25-frame stereo clip followed by a silent tail.
 [Archive tests](Tests/definitive/test_game_file_audio_de.py) · [Lua audio tests](Tests/definitive/test_lua_sound_fft.py)
@@ -48,7 +81,9 @@ The Release Deathmatch DLLs passed 61 module-loader checks on each Windows
 architecture. In a separate process for each DLL, two calls to the exported
 `InitClient` factory returned the same non-null client. Four pre-session
 frame callbacks returned and the DLL unloaded. Starting a session with
-`ClientInitialize` still requires Core and the game services above.
+`ClientInitialize` still requires Core and the game services above. The
+Windows x64 server Deathmatch DLL also built and passed 20 checks through
+two `InitServer` / `ReleaseServer` lifetimes before network startup.
 
 Lua `getCameraMatrix` now returns the DE pose and field of view from the
 same client pulse and preserves roll when looking straight up. During a
@@ -208,8 +243,8 @@ headers present. Core, Deathmatch and Game DE linked with the corrected
 projects and the workspace's x64 import libraries.
 
 An x64 compiler check of the DE game class `CGameModelLodResetDE` identified
-78 `CGame` SDK methods that are still abstract on that class. They include
-`GetControllerConfigManager`, `GetSettings` and `GetModelInfo`. Core needs the
+78 `CGame` SDK methods that were abstract before the session and model-directory
+work. They included `GetControllerConfigManager`, `GetSettings` and `GetModelInfo`. Core needs the
 first two to apply mouse controls, shadows and aspect ratio during startup.
 The DE controller snapshot exposes observed pad state. Applying mouse
 inversion and volumetric shadows still requires writable DE services for

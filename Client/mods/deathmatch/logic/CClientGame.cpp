@@ -887,7 +887,7 @@ void CClientGame::DoPulsePostFrame()
 #ifdef DEBUG_KEYSTATES
     // Get the controller state
     CControllerState cs;
-    g_pGame->GetPad()->GetCurrentControllerState(&cs);
+    CClientPad::ReadLocalState(cs);
 
     SString strBuffer;
     strBuffer = SString::Printf(
@@ -1757,41 +1757,26 @@ void CClientGame::SetMimic(unsigned int uiMimicCount)
 
 void CClientGame::DoVehicleInKeyCheck()
 {
-    // Grab the controller state
     CControllerState cs;
-    g_pGame->GetPad()->GetCurrentControllerState(&cs);
-    static bool bButtonTriangleWasDown = false;
-    if (cs.ButtonTriangle)
-    {
-        if (!bButtonTriangleWasDown)
-        {
-            bButtonTriangleWasDown = true;
+    CClientPlayer*   player = m_pLocalPlayer;
+    if (!player || !CClientPad::ReadLocalState(cs) || player != m_pLocalPlayer)
+        return;
+    const bool down = cs.ButtonTriangle != 0;
+    // Keep the last observed edge across a missing frame so a held key cannot
+    // enter and immediately exit when the controller becomes available again.
+    const bool pressed = down && !m_vehicleEnterKeyDown;
+    m_vehicleEnterKeyDown = down;
+    if (!pressed)
+        return;
 
-            // Process the hit
-            // If we are already in a vehicle
-            CClientVehicle* pVehicle = m_pLocalPlayer->GetOccupiedVehicle();
-            if (pVehicle)
-            {
-                // Exit
-                m_pLocalPlayer->ExitVehicle();
-            }
-            else
-            {
-                // Enter
-                // Are we holding the aim_weapon key?
-                SBindableGTAControl* pBind = g_pCore->GetKeyBinds()->GetBindableFromControl("aim_weapon");
-                if (pBind && pBind->bState)
-                {
-                    // Stop because the player is probably doing special attack
-                    return;
-                }
-                m_pLocalPlayer->EnterVehicle(nullptr, false);
-            }
-        }
-    }
+    if (player->GetOccupiedVehicle())
+        player->ExitVehicle();
     else
     {
-        bButtonTriangleWasDown = false;
+        // Aiming uses this key for a special attack.
+        SBindableGTAControl* bind = g_pCore->GetKeyBinds()->GetBindableFromControl("aim_weapon");
+        if ((!bind || !bind->bState) && player == m_pLocalPlayer)
+            player->EnterVehicle(nullptr, false);
     }
 }
 

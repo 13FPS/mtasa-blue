@@ -15,10 +15,15 @@
 
 class CClientPed;
 class CControllerState;
+class CPad;
 
 class CClientPad
 {
 public:
+    static CPad* GetLocalPad() noexcept;
+    static CPad* ReadLocalState(CControllerState& state, bool previous = false) noexcept;
+    static bool  WriteLocalState(CPad* expected, const CControllerState& state, bool previous = false) noexcept;
+
     static bool        GetControlIndex(const char* szName, unsigned int& uiIndex);
     static const char* GetControlName(unsigned int uiIndex);
 

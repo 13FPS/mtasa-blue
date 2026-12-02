@@ -116,7 +116,6 @@ void CClientPed::Init(CClientManager* pManager, unsigned long ulModelID, bool bI
     m_pModelInfo = g_pGame->GetModelInfo(ulModelID);
 
     m_bIsLocalPlayer = bIsLocalPlayer;
-    m_pPad = g_pGame->GetPad();
 
     m_pRequester = pManager->GetModelRequestManager();
 
@@ -912,51 +911,56 @@ void CClientPed::SetTurnSpeed(const CVector& vecTurnSpeed)
 
 void CClientPed::GetControllerState(CControllerState& ControllerState)
 {
-    // Local player
-    if (m_bIsLocalPlayer)
-    {
-        m_pPad->GetCurrentControllerState(&ControllerState);
+    ReadControllerState(ControllerState);
+}
 
-        // Fix for GTA bug allowing to drive bikes and boats with engine off (3437)
-        CClientVehicle* pVehicle = GetRealOccupiedVehicle();
-        if (pVehicle && !pVehicle->IsEngineOn())
-        {
-            ControllerState.ButtonCross = 0;
-        }
-        // Fix for GTA bug allowing vehicles to be controlled while dead.
-        if (pVehicle && IsDying())
-        {
-            // camera
-            ControllerState.LeftStickX = 0;
-            ControllerState.LeftStickY = 0;
-            ControllerState.RightStickX = 0;
-            ControllerState.RightStickY = 0;
-            // brake
-            ControllerState.ButtonSquare = 0;
-            // enter/exit
-            ControllerState.ButtonTriangle = 0;
-            // nos/fire
-            ControllerState.ButtonCircle = 0;
-            // accelerate
-            ControllerState.ButtonCross = 0;
-            // handbrake/missiles
-            ControllerState.RightShoulder1 = 0;
-            if (pVehicle && pVehicle->GetVehicleType() == CLIENTVEHICLE_PLANE)
-            {
-                // rudders
-                ControllerState.RightShoulder2 = 0;
-                ControllerState.LeftShoulder2 = 0;
-            }
-            // Horn/sirens/police spotlight/hover
-            ControllerState.ShockButtonL = 0;
-            // raise/lower landing gear
-            ControllerState.ShockButtonR = 0;
-        }
-    }
-    else
+CPad* CClientPed::ReadControllerState(CControllerState& ControllerState)
+{
+    if (!m_bIsLocalPlayer)
     {
         ControllerState = *m_currentControllerState;
+        return nullptr;
     }
+    auto* pad = CClientPad::ReadLocalState(ControllerState);
+    if (!pad)
+        return nullptr;
+
+    // Fix for GTA bug allowing to drive bikes and boats with engine off (3437)
+    CClientVehicle* pVehicle = GetRealOccupiedVehicle();
+    if (pVehicle && !pVehicle->IsEngineOn())
+    {
+        ControllerState.ButtonCross = 0;
+    }
+    // Fix for GTA bug allowing vehicles to be controlled while dead.
+    if (pVehicle && IsDying())
+    {
+        // camera
+        ControllerState.LeftStickX = 0;
+        ControllerState.LeftStickY = 0;
+        ControllerState.RightStickX = 0;
+        ControllerState.RightStickY = 0;
+        // brake
+        ControllerState.ButtonSquare = 0;
+        // enter/exit
+        ControllerState.ButtonTriangle = 0;
+        // nos/fire
+        ControllerState.ButtonCircle = 0;
+        // accelerate
+        ControllerState.ButtonCross = 0;
+        // handbrake/missiles
+        ControllerState.RightShoulder1 = 0;
+        if (pVehicle && pVehicle->GetVehicleType() == CLIENTVEHICLE_PLANE)
+        {
+            // rudders
+            ControllerState.RightShoulder2 = 0;
+            ControllerState.LeftShoulder2 = 0;
+        }
+        // Horn/sirens/police spotlight/hover
+        ControllerState.ShockButtonL = 0;
+        // raise/lower landing gear
+        ControllerState.ShockButtonR = 0;
+    }
+    return pad;
 }
 
 void CClientPed::GetLastControllerState(CControllerState& ControllerState)
@@ -964,7 +968,7 @@ void CClientPed::GetLastControllerState(CControllerState& ControllerState)
     // Local player
     if (m_bIsLocalPlayer)
     {
-        m_pPad->GetLastControllerState(&ControllerState);
+        CClientPad::ReadLocalState(ControllerState, true);
     }
     else
     {
@@ -977,13 +981,11 @@ void CClientPed::SetControllerState(const CControllerState& ControllerState)
     // Local player
     if (m_bIsLocalPlayer)
     {
-        // Put the current keystate in the old keystate
-        CControllerState csOld;
-        m_pPad->GetCurrentControllerState(&csOld);
-        m_pPad->SetLastControllerState(&csOld);
-
-        // Set the new current keystate
-        m_pPad->SetCurrentControllerState(const_cast<CControllerState*>(&ControllerState));
+        CControllerState previous;
+        auto*            pad = CClientPad::ReadLocalState(previous);
+        // Keep both input samples on the same device if the provider changes.
+        if (CClientPad::WriteLocalState(pad, previous, true))
+            CClientPad::WriteLocalState(pad, ControllerState);
     }
     else
     {
@@ -2804,19 +2806,7 @@ void CClientPed::StreamedInPulse(bool bDoStandardPulses)
     if (!bDoStandardPulses)
     {
         if (bDoControllerStateFixPulse)
-        {
-            // ControllerState checks and fixes only
-            CControllerState Current;
-            GetControllerState(Current);
-            m_rawControllerState = Current;
-
-            ApplyControllerStateFixes(Current);
-
-            if (m_bIsLocalPlayer)
-                m_pPad->SetCurrentControllerState(&Current);
-            else
-                memcpy(m_currentControllerState, &Current, sizeof(CControllerState));
-        }
+            PulseControllerState(true);
         return;
     }
 
@@ -2858,25 +2848,7 @@ void CClientPed::StreamedInPulse(bool bDoStandardPulses)
                 primaryTask->MakeAbortable(m_pPlayerPed, ABORT_PRIORITY_URGENT, NULL);
         }
 
-        CControllerState Current;
-        GetControllerState(Current);
-        m_rawControllerState = Current;
-
-        if (bDoControllerStateFixPulse)
-            ApplyControllerStateFixes(Current);
-
-        // Set the controller state we might've changed something in
-        // We can't use SetControllerState as it will update the previous
-        // controller state aswell and that will screw up with impulse buttons
-        // like weapon switching.
-        if (m_bIsLocalPlayer)
-        {
-            m_pPad->SetCurrentControllerState(&Current);
-        }
-        else
-        {
-            memcpy(m_currentControllerState, &Current, sizeof(CControllerState));
-        }
+        PulseControllerState(bDoControllerStateFixPulse);
 
         // Are we frozen and not in a vehicle
         if (IsFrozen() && !pVehicle)
@@ -3056,6 +3028,22 @@ void CClientPed::StreamedInPulse(bool bDoStandardPulses)
 
         ValidateRemoteWeapons();
     }
+}
+
+void CClientPed::PulseControllerState(bool applyFixes)
+{
+    CControllerState current;
+    auto*            pad = ReadControllerState(current);
+    m_rawControllerState = current;
+    if (applyFixes)
+        ApplyControllerStateFixes(current);
+
+    // Updating history here would consume one-frame button edges. Corrections
+    // calculated from an old device must also leave its replacement untouched.
+    if (m_bIsLocalPlayer)
+        CClientPad::WriteLocalState(pad, current);
+    else
+        *m_currentControllerState = current;
 }
 
 //

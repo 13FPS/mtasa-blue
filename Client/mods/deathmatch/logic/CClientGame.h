@@ -787,6 +787,7 @@ private:
     CVoiceRecorder* m_pVoiceRecorder;
 
     CClientPlayer* m_pLocalPlayer;
+    bool           m_vehicleEnterKeyDown = false;
     ElementID      m_LocalID;
     SString        m_strLocalNick;
 
@@ -813,8 +814,8 @@ private:
         Failed
     };
     IngameStartup m_ingameStartup = IngameStartup::Waiting;
-    bool m_bTriggeredIngameAndConnected;
-    bool m_bGracefulDisconnect;
+    bool          m_bTriggeredIngameAndConnected;
+    bool          m_bGracefulDisconnect;
 
     CEntity*       m_pTargetedGameEntity;
     CClientEntity* m_pTargetedEntity;

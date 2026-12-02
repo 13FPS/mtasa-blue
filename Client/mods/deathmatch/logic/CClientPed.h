@@ -587,9 +587,11 @@ protected:
 
     void Init(CClientManager* pManager, unsigned long ulModelID, bool bIsLocalPlayer);
 
-    void StreamedInPulse(bool bDoStandardPulses);
-    void UpdateAlphaAndVisibility();
-    void ApplyControllerStateFixes(CControllerState& Current);
+    void  StreamedInPulse(bool bDoStandardPulses);
+    void  UpdateAlphaAndVisibility();
+    CPad* ReadControllerState(CControllerState& state);
+    void  PulseControllerState(bool applyFixes);
+    void  ApplyControllerStateFixes(CControllerState& Current);
 
     void Interpolate();
     void UpdateKeysync(bool bCleanup = false);
@@ -651,7 +653,6 @@ public:
     CClientModelRequestManager* m_pRequester;
     CPlayerPed*                 m_pPlayerPed;
     CTaskManager*               m_pTaskManager;
-    CPad*                       m_pPad;
     bool                        m_bIsLocalPlayer;
     int                         m_pRespawnState;
     unsigned long               m_ulModel;

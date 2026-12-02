@@ -14,8 +14,65 @@
 #include <StdInc.h>
 #include <game/CTaskManager.h>
 #include <game/Task.h>
+#include <exception>
 
 #define CS_NAN -32768
+
+CPad* CClientPad::GetLocalPad() noexcept
+{
+    try
+    {
+        return g_pGame ? g_pGame->GetPad() : nullptr;
+    }
+    catch (const std::exception&)
+    {
+        return nullptr;
+    }
+}
+
+CPad* CClientPad::ReadLocalState(CControllerState& state, bool previous) noexcept
+{
+    // A provider can refuse a frame or be retired during a callback. Only
+    // publish a complete sample from the pad that still owns local input.
+    CControllerState sample;
+    if (CPad* pad = GetLocalPad())
+    {
+        try
+        {
+            if ((previous ? pad->GetLastControllerState(&sample) : pad->GetCurrentControllerState(&sample)) && GetLocalPad() == pad)
+            {
+                state = sample;
+                return pad;
+            }
+        }
+        catch (const std::exception&)
+        {
+            // A refused SDK read has no input for this frame.
+        }
+    }
+    state = {};
+    return nullptr;
+}
+
+bool CClientPad::WriteLocalState(CPad* expected, const CControllerState& state, bool previous) noexcept
+{
+    // A previous/current pair belongs to one pad, even if a callback replaces it.
+    if (!expected || expected != GetLocalPad())
+        return false;
+    try
+    {
+        CControllerState value = state;
+        if (previous)
+            expected->SetLastControllerState(&value);
+        else
+            expected->SetCurrentControllerState(&value);
+        return expected == GetLocalPad();
+    }
+    catch (const std::exception&)
+    {
+        return false;
+    }
+}
 
 SFixedArray<short, MAX_GTA_CONTROLS>       CClientPad::m_sScriptedStates;
 SFixedArray<bool, MAX_GTA_ANALOG_CONTROLS> CClientPad::m_bScriptedStatesNextFrameOverride;

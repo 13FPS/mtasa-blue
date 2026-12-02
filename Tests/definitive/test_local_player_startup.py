@@ -128,7 +128,7 @@ def main():
         returns = event.split(" ", 1)[0]
         (work / "declaration.inl").write_text(f"{returns} Event_OnIngame();\n", encoding="utf-8")
         if "enum class IngameStartup" in game_header:
-            state = between(game_header, "    enum class IngameStartup", "    bool m_bTriggeredIngameAndConnected")
+            state = between(game_header, "    enum class IngameStartup", "m_bTriggeredIngameAndConnected").rsplit("\n", 1)[0]
         else:
             state = "bool m_bGameLoaded = false;\n"
         (work / "startup-state.inl").write_text(state, encoding="utf-8")

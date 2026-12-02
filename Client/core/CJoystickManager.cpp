@@ -10,11 +10,13 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include "GamePad.h"
 #include <game/CPad.h>
 #include <game/CSettings.h>
 #include "XInput.h"
 #include <dinputd.h>
 #include <atomic>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -297,6 +299,7 @@ private:
     bool      IsTriggerSourceAxis(int iAxisIndex) const;
     void      ApplyAxisResponse(float& fResult, int iSaturation);
     void      ApplyVibration();
+    WORD      GetVibrationSpeed(int elapsedMs);
     void      StopVibration();
     bool      SyncGtaVibrationPref();
     void      ReleaseDirectInputDevice();
@@ -326,7 +329,7 @@ private:
     bool                                 m_bLoggedNoJoystick;
     string                               m_strSelectedControllerId;
     bool                                 m_bVibrationEnabled;
-    bool                                 m_bVibrationWasActive;
+    bool                                 m_bVibrationWasActive = false;
     CElapsedTime                         m_VibrationTimer;
     bool                                 m_bPreferredInstanceValid;
     GUID                                 m_PreferredInstanceGuid;
@@ -1985,56 +1988,63 @@ void CJoystickManager::StopVibration()
 
 bool CJoystickManager::SyncGtaVibrationPref()
 {
-    // Core must not write a classic frontend address when another engine owns
-    // the game. Refusal also keeps its unqualified pad shake fields untouched.
-    auto* const pGame = g_pCore->GetGame();
-    auto* const pSettings = pGame ? pGame->GetSettings() : nullptr;
-    return pSettings && pSettings->SetVibrationEnabled(m_bVibrationEnabled);
+    try
+    {
+        auto* game = g_pCore ? g_pCore->GetGame() : nullptr;
+        auto* settings = game ? game->GetSettings() : nullptr;
+        return settings && g_pCore->GetGame() == game && settings->SetVibrationEnabled(m_bVibrationEnabled) && g_pCore->GetGame() == game;
+    }
+    catch (const std::runtime_error&)
+    {
+        return false;
+    }
+}
+
+WORD CJoystickManager::GetVibrationSpeed(int elapsedMs)
+{
+    CGame* game = g_pCore ? g_pCore->GetGame() : nullptr;
+    if (!game || game->GetSystemState() != SystemState::GS_PLAYING_GAME || g_pCore->GetGame() != game || !SyncGtaVibrationPref() || !m_bVibrationEnabled ||
+        !m_bXInputDeviceAttached || !IsJoypadConnected() || g_pCore->GetGame() != game)
+        return 0;
+
+    CPad* pad = GetCurrentPad(*g_pCore, game);
+    if (!pad)
+        return 0;
+    auto        ownsPad = [&] { return GetCurrentPad(*g_pCore, game) == pad; };
+    const short duration = pad->GetShakeDur();
+    if (duration <= 0 || !ownsPad())
+        return 0;
+    const auto frequency = pad->GetShakeFreq();
+    if (!ownsPad())
+        return 0;
+    const auto remaining = static_cast<short>(std::max(0, duration - std::max(elapsedMs, 1)));
+    pad->SetShakeDur(remaining);
+    return remaining && ownsPad() ? static_cast<WORD>(frequency * 257) : 0;
 }
 
 void CJoystickManager::ApplyVibration()
 {
-    // Get() is time since the last Reset, not a one-shot delta. Always tick it or a later
-    // XInput switch inherits minutes of idle time and eats the whole ShakeDur in one frame.
-    const int iElapsedMs = static_cast<int>(std::min<unsigned long long>(m_VibrationTimer.Get(), 50));
+    // Reset each pulse so switching back to XInput cannot consume minutes of shake time.
+    const int elapsedMs = static_cast<int>(std::min<unsigned long long>(m_VibrationTimer.Get(), 50));
     m_VibrationTimer.Reset();
-
-    if (!m_bUseXInput)
-        return;
-
-    XINPUT_VIBRATION vibration{};
-    bool             bShouldRumble = false;
-
-    CGame* const pGame = g_pCore->GetGame();
-    const bool   bBackendVibrationReady = pGame && pGame->GetSystemState() == SystemState::GS_PLAYING_GAME && SyncGtaVibrationPref();
-
-    // Preserve the existing XInput stop below when a backend refuses support;
-    // neither native pad reads nor duration writes are valid in that case.
-    if (bBackendVibrationReady && m_bVibrationEnabled && m_bXInputDeviceAttached && IsJoypadConnected())
+    WORD speed = 0;
+    if (m_bUseXInput)
     {
-        if (CPad* pPad = pGame->GetPad())
+        try
         {
-            short         iShakeDur = pPad->GetShakeDur();
-            unsigned char ucShakeFreq = pPad->GetShakeFreq();
-            if (iShakeDur > 0)
-            {
-                short iRemaining = static_cast<short>(std::max(0, static_cast<int>(iShakeDur) - std::max(iElapsedMs, 1)));
-                pPad->SetShakeDur(iRemaining);
-                if (iRemaining > 0 && ucShakeFreq > 0)
-                {
-                    WORD wSpeed = static_cast<WORD>(ucShakeFreq * 257);
-                    vibration.wLeftMotorSpeed = wSpeed;
-                    vibration.wRightMotorSpeed = wSpeed;
-                    bShouldRumble = true;
-                }
-            }
+            speed = GetVibrationSpeed(elapsedMs);
+        }
+        catch (const std::runtime_error&)
+        {
+            // An unready game or pad must also stop the last published motor command.
         }
     }
-
-    if (bShouldRumble || m_bVibrationWasActive)
+    if (speed || m_bVibrationWasActive)
+    {
+        XINPUT_VIBRATION vibration{speed, speed};
         XInputSetState(m_iXInputUserIndex, &vibration);
-
-    m_bVibrationWasActive = bShouldRumble;
+    }
+    m_bVibrationWasActive = speed != 0;
 }
 
 void CJoystickManager::ReleaseDirectInputDevice()

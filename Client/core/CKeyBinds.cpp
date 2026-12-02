@@ -10,6 +10,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include "GamePad.h"
 #include <game/CGame.h>
 #include <game/CPed.h>
 #include <game/CPedIntelligence.h>
@@ -2091,14 +2092,22 @@ unsigned int CKeyBinds::Count(KeyBindType bindType)
 
 void CKeyBinds::DoPreFramePulse()
 {
-    CControllerState cs;
-    m_pCore->GetGame()->GetPad()->GetCurrentControllerState(&cs);
-    m_pCore->GetGame()->GetPad()->SetLastControllerState(&cs);
-
-    // A fatal fault dialog is pumping messages; bind handlers reach CEGUI, so
-    // leave queued binds alone until the dialog ends the process.
-    if (CLocalGUI::IsFaultDialogOpen())
+    if (!m_pCore || CLocalGUI::IsFaultDialogOpen())
         return;
+
+    // A frontend frame can deliver queued key binds before pad zero exists.
+    try
+    {
+        CGame*           game = m_pCore->GetGame();
+        CPad*            pad = GetCurrentPad(*m_pCore, game);
+        CControllerState current;
+        if (pad && pad->GetCurrentControllerState(&current) == &current && GetCurrentPad(*m_pCore, game) == pad)
+            pad->SetLastControllerState(&current);
+    }
+    catch (const std::runtime_error&)
+    {
+        // A refused native sample leaves the queue available to the frontend.
+    }
 
     // HACK: chatbox binds
     if (m_pChatBoxBind)
@@ -2154,7 +2163,18 @@ void CKeyBinds::DoPostFramePulse()
     CGame* game = m_pCore ? m_pCore->GetGame() : nullptr;
     if (!game)
         return;
-    SystemState::Enum systemState = game->GetSystemState();
+    SystemState::Enum systemState;
+    try
+    {
+        systemState = game->GetSystemState();
+    }
+    catch (const std::runtime_error&)
+    {
+        // The DE backend can be present before it recognizes the startup state.
+        return;
+    }
+    if (m_pCore->GetGame() != game)
+        return;
 
     if (m_bWaitingToLoadDefaults &&
         (systemState == SystemState::GS_FRONTEND || systemState == SystemState::GS_PLAYING_GAME))  // Are GTA controls actually initialized?
@@ -2165,53 +2185,60 @@ void CKeyBinds::DoPostFramePulse()
     if (systemState != SystemState::GS_PLAYING_GAME)
         return;
 
-    bool  bInVehicle = false, bHasDetonator = false, bIsDead = false, bAimingWeapon = false, bEnteringVehicle = false;
-    CPed* pPed = m_pCore->GetGame()->GetPools()->GetPedFromRef((DWORD)1);
-    // Don't set any controller states if the local player isnt alive
-    if (!pPed)
+    CPad*             pad = nullptr;
+    MtaInput::Context context;
+    auto              currentPad = [&] { return GetCurrentPad(*m_pCore, game) == pad; };
+    try
+    {
+        pad = GetCurrentPad(*m_pCore, game);
+        if (!pad)
+            return;
+        auto* pools = game->GetPools();
+        CPed* ped = pools && currentPad() ? pools->GetPedFromRef(1) : nullptr;
+        auto* intelligence = ped && currentPad() ? ped->GetPedIntelligence() : nullptr;
+        auto* tasks = intelligence && currentPad() ? intelligence->GetTaskManager() : nullptr;
+        if (!tasks || !currentPad())
+            return;
+        context.inVehicle = ped->GetVehicle() != nullptr;
+        context.hasDetonator = ped->GetCurrentWeaponSlot() == 12;  // Detonator
+        if (auto* primary = tasks->GetTask(TASK_PRIORITY_PRIMARY))
+        {
+            const auto type = primary->GetTaskType();
+            context.enteringVehicle = type == TASK_COMPLEX_ENTER_CAR_AS_DRIVER || type == TASK_COMPLEX_ENTER_CAR_AS_PASSENGER;
+        }
+        if (auto* event = tasks->GetTask(TASK_PRIORITY_EVENT_RESPONSE_NONTEMP))
+            context.isDead = event->GetTaskType() == TASK_SIMPLE_DEAD;
+        if (auto* attack = tasks->GetTaskSecondary(TASK_SECONDARY_ATTACK))
+            context.aimingWeapon = attack->GetTaskType() == TASK_SIMPLE_USE_GUN && g_bcControls[39].bState;
+        if (!currentPad())
+            return;
+    }
+    catch (const std::runtime_error&)
+    {
         return;
-
-    if (pPed->GetVehicle())
-        bInVehicle = true;
-    if (pPed->GetCurrentWeaponSlot() == 12 /*Detonator*/)
-        bHasDetonator = true;
-
-    CTaskManager* pTaskManager = pPed->GetPedIntelligence()->GetTaskManager();
-    CTask*        pTask = pTaskManager->GetTask(TASK_PRIORITY_PRIMARY);
-    if (pTask)
-    {
-        if (pTask->GetTaskType() == TASK_COMPLEX_ENTER_CAR_AS_DRIVER || pTask->GetTaskType() == TASK_COMPLEX_ENTER_CAR_AS_PASSENGER)
-        {
-            bEnteringVehicle = true;
-        }
-    }
-    pTask = pTaskManager->GetTask(TASK_PRIORITY_EVENT_RESPONSE_NONTEMP);
-    if (pTask && pTask->GetTaskType() == TASK_SIMPLE_DEAD)
-        bIsDead = true;
-
-    pTask = pTaskManager->GetTaskSecondary(TASK_SECONDARY_ATTACK);
-    if (pTask && pTask->GetTaskType() == TASK_SIMPLE_USE_GUN)
-        bAimingWeapon = g_bcControls[39].bState;
-
-    const MtaInput::Context context{bInVehicle, bHasDetonator, bIsDead, bAimingWeapon, bEnteringVehicle};
-    const auto              frame = BuildConfiguredControlFrame(context);
-    CControllerState        cs = frame.controller;
-    if (!bIsDead)
-    {
-        bool disableGameplayControls = m_pCore->IsCursorForcedVisible() && m_pCore->IsCursorControlsToggled();
-
-        if (!disableGameplayControls)
-        {
-            GetJoystickManager()->ApplyAxes(cs, bInVehicle);
-        }
-
-        // m_pCore->GetMouseControl()->ApplyAxes ( cs );
     }
 
-    m_pCore->GetGame()->GetPad()->SetCurrentControllerState(&cs);
+    const auto       frame = BuildConfiguredControlFrame(context);
+    CControllerState cs = frame.controller;
+    if (!context.isDead && !(m_pCore->IsCursorForcedVisible() && m_pCore->IsCursorControlsToggled()))
+        GetJoystickManager()->ApplyAxes(cs, context.inVehicle);
 
-    // Sirens
-    m_pCore->GetGame()->GetPad()->SetHornHistoryValue((cs.ShockButtonL == 255));
+    bool wroteControls = false;
+    try
+    {
+        if (!currentPad())
+            return;
+        pad->SetCurrentControllerState(&cs);
+        wroteControls = true;
+        if (currentPad())
+            pad->SetHornHistoryValue(cs.ShockButtonL == 255);
+    }
+    catch (const std::runtime_error&)
+    {
+        // Consume one-shot controls if their write succeeded before a refused horn update.
+        if (!wroteControls)
+            return;
+    }
     FinishConfiguredControlFrame();
 }
 

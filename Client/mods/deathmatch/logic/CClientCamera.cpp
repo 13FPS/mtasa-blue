@@ -11,6 +11,7 @@
 #include <StdInc.h>
 #include <game/CCam.h>
 #include <game/CCameraTransitionFOV.h>
+#include <game/CCameraTransitionView.h>
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -960,11 +961,15 @@ bool CClientCamera::ProcessFixedCamera(CCam* pCam)
 //
 // Return matrix being used by GTA right now
 //
-bool CClientCamera::GetGtaMatrix(CMatrix& matrix) const
+bool CClientCamera::GetGtaMatrix(CMatrix& matrix, float& fov) const
 {
-    // The matrix query observes the transition and pose together. If there is
-    // no usable transition pose, use the current camera row for this frame.
-    if (m_pCamera && m_pCamera->GetTransitionMatrix(matrix))
+    const auto* view = dynamic_cast<const CCameraTransitionView*>(m_pCamera);
+    if (view)
+    {
+        if (view->TryGetTransitionView(matrix, fov))
+            return true;
+    }
+    else if (m_pCamera && m_pCamera->GetTransitionMatrix(matrix))
         return true;
 
     CCam* pCam = m_pCamera ? m_pCamera->GetCam(m_pCamera->GetActiveCam()) : nullptr;
@@ -972,7 +977,8 @@ bool CClientCamera::GetGtaMatrix(CMatrix& matrix) const
     {
 #if !defined(_WIN64)
         // Classic also repairs invalid camera state while reading its global matrix.
-        m_pCamera->GetMatrix(&matrix);
+        if (!view)
+            m_pCamera->GetMatrix(&matrix);
 #endif
         const CVector* front = pCam->GetFront();
         const CVector* up = pCam->GetUp();
@@ -983,11 +989,17 @@ bool CClientCamera::GetGtaMatrix(CMatrix& matrix) const
             matrix.vUp = *up;
             matrix.vPos = *source;
             matrix.OrthoNormalize(CMatrix::AXIS_FRONT, CMatrix::AXIS_UP);
-            return true;
+            // Read the same selected row on this pulse, before the next game update.
+            if (!view)
+                return true;
+            fov = pCam->GetFOV();
+            if (std::isfinite(fov))
+                return true;
         }
     }
     // Some camera getters return a value even before the game has a pose.
     matrix = CMatrix();
+    fov = DEFAULT_FOV;
     return false;
 }
 
@@ -1074,7 +1086,7 @@ void CClientCamera::UpdateCenterOfWorldFromFixedMatrix()
 const CMatrix& CClientCamera::AcquirePulseMatrix() const
 {
     if (!m_pulseMatrixAvailable.has_value())
-        m_pulseMatrixAvailable = GetGtaMatrix(m_cachedPulseMatrix);
+        m_pulseMatrixAvailable = GetGtaMatrix(m_cachedPulseMatrix, m_cachedPulseFOV);
     return m_cachedPulseMatrix;
 }
 
@@ -1119,6 +1131,13 @@ float CClientCamera::GetAccurateFOV() const
 {
     if (!m_pCamera)
         return DEFAULT_FOV;
+
+    if (!m_bFixed && dynamic_cast<const CCameraTransitionView*>(m_pCamera))
+    {
+        // Other consumers may already have sampled the matrix during this pulse.
+        AcquirePulseMatrix();
+        return m_cachedPulseFOV;
+    }
 
     // A transition may finish between separate state and FOV observations.
     if (const auto* transition = dynamic_cast<const CCameraTransitionFOV*>(m_pCamera))

@@ -49,6 +49,44 @@ def msvc_environment(arch):
     return env
 
 
+def prepare_matrix_fixture(work, arch, record):
+    """Prepare Lua's real tuple writer and the DE sample consumers for the shared camera host."""
+    record["matrixInputs"] = {}
+
+    def current(path):
+        record["matrixInputs"][path] = sha(ROOT / path)
+        return (ROOT / path).read_text(encoding="utf-8-sig")
+
+    current("Tests/definitive/LuaCameraMatrixChecks.h")
+    current("Tests/definitive/test_lua_camera_bindings.py")
+    for path in ("game/CCameraTransitionView.h", "game/CCameraTransitionPose.h"):
+        current("Client/sdk/" + path)
+    lua = "Shared/mods/deathmatch/logic/lua/"
+    current(lua + "CLuaMultiReturn.h")
+    parser = current(lua + "CLuaFunctionParser.h")
+    basic = current(lua + "LuaBasic.h")
+    (work / "TuplePush.inl").write_text("template <typename... Ts>\n" +
+                                        definition(parser, "int PushResult(lua_State* L, const CLuaMultiReturn<Ts...>& result)"))
+    (work / "FloatPush.inl").write_text(definition(basic, "inline void Push(lua_State* L, float value)"))
+    header = current("Client/game_de/CCameraTransitionDE.h")
+    (work / "TransitionSample.inl").write_text(definition(header, "struct CameraTransitionSample\n") + ";")
+    source = current("Client/game_de/CCameraTransitionDE.cpp")
+    methods = ["GetTransitionMatrix", "TryGetActiveTransitionFOV", "TryGetTransitionView"]
+    (work / "TransitionView.inl").write_text("\n".join(definition(source, "bool CCameraTransitionDE::" + name + "(") for name in methods))
+
+    for name in ("lua.h", "luaconf.h", "lauxlib.h"):
+        current("vendor/lua/src/" + name)
+    package = ROOT / "Bin/mods/deathmatch" / ("x64" if arch == "x64" else "")
+    dll, lib = package / "lua5.1c.dll", package / "lua5.1c.lib"
+    shutil.copyfile(dll, work / dll.name)
+    if sha(work / dll.name) != sha(dll):
+        raise ValueError("Staged Lua differs from its package")
+    record["packagedLua"] = {"dll": str(dll), "sha256": sha(dll), "libSha256": sha(lib)}
+    record["scope"] = ("Packaged Lua invokes the real matrix getter, tuple writer, camera pulse/cache and DE transition method bodies. "
+                       "The test supplies changing transition samples and a steady camera row. GTA and the network are not started.")
+    return lib
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", choices=("x64", "x86"), default="x64")

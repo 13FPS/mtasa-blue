@@ -105,7 +105,7 @@ private:
     static bool StaticProcessFixedCamera(CCam* pCam);
     bool        ProcessFixedCamera(CCam* pCam);
     void        SetFocus(CVector* vecTarget, bool bSmoothTransition);
-    bool        GetGtaMatrix(CMatrix& matrix) const;
+    bool        GetGtaMatrix(CMatrix& matrix, float& fov) const;
     void        SetGtaMatrix(const CMatrix& matInNew, CCam* pCam = NULL) const;
 
     void           SetFocusToLocalPlayerImpl();
@@ -136,6 +136,7 @@ private:
     CMatrix              m_matFixedMatrix;
 
     mutable CMatrix m_cachedPulseMatrix;
+    mutable float   m_cachedPulseFOV = DEFAULT_FOV;
     mutable CVector m_cachedPulseEuler;
     // A disengaged value means this pulse has yet to sample the camera.
     mutable std::optional<bool> m_pulseMatrixAvailable;

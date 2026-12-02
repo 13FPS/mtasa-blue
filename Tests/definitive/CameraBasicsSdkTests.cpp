@@ -1882,6 +1882,23 @@ namespace
         source.sample.state = 0;
         source.sample.fov = 22;
         Check(!sampled->TryGetActiveTransitionFOV(fov) && fov == 78.75f && source.reads == 8, "inactive FOV consumed a later sample or changed output");
+        const auto* view = dynamic_cast<const CCameraTransitionView*>(&sdk);
+        CMatrix     pose(CVector(2, 1, 0));
+        float       viewFOV = -1;
+        const auto  originalPose = pose.To4x4Array();
+        Check(view && !view->TryGetTransitionView(pose, viewFOV) && pose.To4x4Array() == originalPose && viewFOV == -1 && source.reads == 9,
+              "inactive transition changed the view");
+        source.sample = {3, 82.25f, CVector(1, 2, 3), CVector(1, 4, 3), CVector(1, 0, 0)};
+        Check(view->TryGetTransitionView(pose, viewFOV) && pose.vPos == source.sample.source && pose.vFront == CVector(0, 1, 0) &&
+                  pose.vUp == source.sample.up && viewFOV == 82.25f && source.reads == 10,
+              "transition view did not publish the same observation's pose and FOV");
+        const auto acceptedPose = pose.To4x4Array();
+        source.sample = {1, 113, CVector(4, 5, 6), CVector(2, 3, 2), CVector(NAN, 1, 0)};
+        Check(!view->TryGetTransitionView(pose, viewFOV) && viewFOV == 82.25f && pose.To4x4Array() == acceptedPose && source.reads == 11,
+              "invalid transition pose published a new FOV");
+        source.sample = {1, NAN, CVector(4, 5, 6), CVector(2, 3, 2), CVector(0, 0, 1)};
+        Check(!view->TryGetTransitionView(pose, viewFOV) && viewFOV == 82.25f && pose.To4x4Array() == acceptedPose && source.reads == 12,
+              "nonfinite transition FOV published a new pose");
         CheckCameraTransitionPoses(
             [&](CVector from, CVector at, CVector up, CMatrix& matrix)
             {
@@ -1899,7 +1916,9 @@ namespace
         Refuses([&] { sdk.GetTransitionFOV(); }, "ReadCameraTransition", source.status);
         Refuses([&] { sampled->TryGetActiveTransitionFOV(fov); }, "ReadCameraTransition", source.status);
         Refuses([&] { sdk.GetTransitionMatrix(output); }, "ReadCameraTransition", source.status);
-        Check(source.reads == reads + 5 && fov == 78.75f && output.To4x4Array() == before, "refused reads do not retry or publish partial output");
+        Refuses([&] { view->TryGetTransitionView(pose, viewFOV); }, "ReadCameraTransition", source.status);
+        Check(source.reads == reads + 6 && fov == 78.75f && output.To4x4Array() == before && viewFOV == 82.25f && pose.To4x4Array() == acceptedPose,
+              "refused reads do not retry or publish partial output");
         std::puts("Actual DE camera transition sampling and pose checks completed");
     }
 

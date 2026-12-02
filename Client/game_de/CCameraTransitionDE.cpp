@@ -5,6 +5,7 @@
  ****************************************************************************/
 #include "CCameraTransitionDE.h"
 #include <game/CCameraTransitionPose.h>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 
@@ -42,5 +43,14 @@ namespace mta::game_de
     {
         const auto sample = ReadSample();
         return sample.state != 0 && MtaGame::BuildCameraTransitionMatrix(sample.source, sample.target, sample.up, matrix);
+    }
+
+    bool CCameraTransitionDE::TryGetTransitionView(CMatrix& matrix, float& fov) const
+    {
+        const auto sample = ReadSample();
+        if (!sample.state || !std::isfinite(sample.fov) || !MtaGame::BuildCameraTransitionMatrix(sample.source, sample.target, sample.up, matrix))
+            return false;
+        fov = sample.fov;
+        return true;
     }
 }

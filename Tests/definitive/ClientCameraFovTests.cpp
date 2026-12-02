@@ -18,6 +18,7 @@ enum eBone
 #include <game/CCam.h>
 #include <game/CCamera.h>
 #include <game/CCameraTransitionFOV.h>
+#include <game/CCameraTransitionView.h>
 #include <CLuaMultiReturn.h>
 #include "CameraTransitionPoseChecks.h"
 #include "FixedCameraMath.inl"
@@ -245,8 +246,46 @@ enum class EFixedCameraMode
     MATRIX
 };
 
+#ifdef TEST_PACKAGED_LUA_CAMERA_MATRIX
+// The frame test runs the real camera pulse with no focused game entity.
+// Any call into a focus or vehicle service in that state is unexpected.
+enum eClientEntityType
+{
+    CCLIENTVEHICLE,
+    CCLIENTPED,
+    CCLIENTPLAYER
+};
+struct CClientEntity
+{
+    eClientEntityType GetType() { std::abort(); }
+    CVector*          GetPosition() { std::abort(); }
+};
+struct CClientVehicle : CClientEntity
+{
+    void GetRotationRadians(CVector&) { std::abort(); }
+};
+struct CClientPed : CClientEntity
+{
+    float           GetCurrentRotation() { std::abort(); }
+    CClientVehicle* GetOccupiedVehicle() { std::abort(); }
+};
+#endif
+
 struct CClientCamera
 {
+#ifdef TEST_PACKAGED_LUA_CAMERA_MATRIX
+    void           DoPulse();
+    bool           m_bInvalidated = false;
+    CClientPed*    m_pFocusedPlayer = nullptr;
+    CClientEntity* m_pFocusedEntity = nullptr;
+    CClientEntity* m_pFocusedGameEntity = nullptr;
+    void           SetFocus(CClientPed*, eCamMode) { std::abort(); }
+    void           SetCenterOfWorldCached(CVector* position, float)
+    {
+        if (position)
+            std::abort();
+    }
+#endif
     void     FadeIn(float time);
     void     FadeOut(float time, BYTE red, BYTE green, BYTE blue);
     bool     ApplyFade(bool fadeIn, float time, BYTE red, BYTE green, BYTE blue);
@@ -261,10 +300,12 @@ struct CClientCamera
     ePedCamMode                 GetCameraPedViewMode();
     CMatrix                     GetGtaMatrix() const;
     bool                        GetGtaMatrix(CMatrix&) const;
+    bool                        GetGtaMatrix(CMatrix&, float&) const;
     const CMatrix&              AcquirePulseMatrix() const;
     void                        InvalidateCachedTransforms() const;
     mutable std::optional<bool> m_pulseMatrixAvailable;
     mutable CMatrix             m_cachedPulseMatrix;
+    mutable float               m_cachedPulseFOV = DEFAULT_FOV;
     mutable bool                m_hasCachedPulseEuler = false;
     mutable bool                m_hasCachedPulseMatrix = false;  // Historical sources use a single cache flag.
     bool                        m_bFixed = false;
@@ -390,6 +431,90 @@ static void Check(float value, const std::string& expectedCalls)
     ++checks;
 }
 
+static void CheckPulseView()
+{
+    struct ChangingCamera : SampledCamera, CCameraTransitionView
+    {
+        mutable unsigned sample = 0;
+        bool             ReadView(CMatrix& matrix, float& fov) const
+        {
+            ++sample;
+            if (!transition || !transitionPoseAvailable)
+                return false;
+            matrix = CMatrix(CVector(static_cast<float>(sample), 2, 4));
+            fov = 60.0f + sample;
+            return true;
+        }
+        bool TryGetTransitionView(CMatrix& matrix, float& fov) const override
+        {
+            Call('V');
+            return ReadView(matrix, fov);
+        }
+        bool GetTransitionMatrix(CMatrix& matrix) const override
+        {
+            Call('B');
+            float fov;
+            return ReadView(matrix, fov);
+        }
+        bool TryGetActiveTransitionFOV(float& fov) const override
+        {
+            Call('Q');
+            CMatrix matrix;
+            return ReadView(matrix, fov);
+        }
+    } camera;
+    CClientCamera client;
+    client.m_pCamera = &camera;
+    CStaticFunctionDefinitions::m_pCamera = &client;
+    camera.transition = true;
+    auto pulse = [&](float x, float fov, const std::string& expected)
+    {
+        calls.clear();
+        const auto tuple = CLuaCameraDefs::GetCameraMatrix().values;
+        if (std::get<0>(tuple) != x || std::get<7>(tuple) != fov || calls != expected)
+            throw std::runtime_error("Lua mixed pulse views: x=" + std::to_string(std::get<0>(tuple)) + " FOV=" + std::to_string(std::get<7>(tuple)) +
+                                     " calls=" + calls);
+    };
+    CMatrix matrix;
+    // Audio and streaming can acquire a matrix first. Lua must see its FOV
+    // even after the transition has ended and another row has become active.
+    if (!client.GetMatrix(matrix) || matrix.vPos != CVector(1, 2, 4))
+        throw std::runtime_error("camera failed to acquire the first full transition view");
+    camera.transition = false;
+    pulse(1, 61, "");
+    client.InvalidateCachedTransforms();
+    camera.selector = 1;
+    camera.rows[1].source.fX = 21;
+    camera.rows[1].value = 87;
+    pulse(21, 87, "VACDUSF");
+    camera.selector = 2;
+    camera.rows[2].source.fX = 12;
+    camera.rows[2].value = 48;
+    camera.transition = true;
+    pulse(21, 87, "");
+    client.InvalidateCachedTransforms();
+    pulse(3, 63, "V");
+    camera.transitionPoseAvailable = false;
+    client.InvalidateCachedTransforms();
+    pulse(12, 48, "VACDUSF");
+    camera.rows[2].suppliesFront = false;
+    client.InvalidateCachedTransforms();
+    pulse(0, DEFAULT_FOV, "VACDUS");
+    camera.rows[2].suppliesFront = true;
+    pulse(0, DEFAULT_FOV, "");
+    camera.rows[2].value = std::numeric_limits<float>::quiet_NaN();
+    client.InvalidateCachedTransforms();
+    pulse(0, DEFAULT_FOV, "VACDUSF");
+    client.InvalidateCachedTransforms();
+    camera.transitionPoseAvailable = true;
+    // A caller may ask for FOV before any matrix read on this pulse.
+    if (client.GetAccurateFOV() != 67)
+        throw std::runtime_error("FOV-first camera query did not acquire the new view");
+    pulse(7, 67, "");
+    CStaticFunctionDefinitions::m_pCamera = nullptr;
+    std::puts("Passed coherent transition and steady-row views across pulse boundaries");
+}
+
 static void CheckStartupAndPose()
 {
     Game          game;
@@ -507,11 +632,15 @@ static void CheckStartupAndPose()
     std::puts("Passed late camera publication, view persistence and active/transition pose checks");
 }
 
+#ifdef TEST_PACKAGED_LUA_CAMERA_MATRIX
+    #include "LuaCameraMatrixChecks.h"
+#else
 int main()
 {
     try
     {
         CheckStartupAndPose();
+        CheckPulseView();
         classic_transition::Check();
         CClientCamera client;
         CStaticFunctionDefinitions::m_pCamera = nullptr;
@@ -527,7 +656,7 @@ int main()
         camera.transition = true;
         Check(32.5f, "IT");
         camera.transition = false;
-#if defined(_WIN64)
+    #if defined(_WIN64)
         for (BYTE i = 0; i < 3; ++i)
         {
             camera.selector = i;
@@ -538,10 +667,10 @@ int main()
         Check(DEFAULT_FOV, "IAC");
         camera.selector = 0;
         const std::string failureCalls = "IACFT";
-#else
+    #else
         Check(classicFov, "I");
         const std::string failureCalls = "IT";
-#endif
+    #endif
         for (char op : failureCalls)
         {
             refuse = op;
@@ -567,12 +696,12 @@ int main()
         sampled.transition = true;
         Check(43.75f, "Q");
         sampled.transition = false;
-#if defined(_WIN64)
+    #if defined(_WIN64)
         sampled.rows[0].value = 68.25f;
         Check(68.25f, "QACF");
-#else
+    #else
         Check(classicFov, "Q");
-#endif
+    #endif
         refuse = 'Q';
         calls.clear();
         try
@@ -596,3 +725,4 @@ int main()
         return 1;
     }
 }
+#endif

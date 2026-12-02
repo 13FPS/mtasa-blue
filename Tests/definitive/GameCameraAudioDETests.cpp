@@ -12,7 +12,8 @@
 
 using namespace mta::game_de;
 
-extern "C" __declspec(dllimport) const CCameraTransitionFOV* FindFovService(const CCamera* camera);
+extern "C" __declspec(dllimport) const CCameraTransitionFOV*  FindFovService(const CCamera* camera);
+extern "C" __declspec(dllimport) const CCameraTransitionView* FindViewService(const CCamera* camera);
 
 namespace
 {
@@ -280,9 +281,13 @@ int main()
         float       fov = 0;
         Check(sampled && sampled->TryGetActiveTransitionFOV(fov) && fov == 47.5f && transition.reads == 2,
               "client DLL did not find the first game's transition FOV");
+        const auto* view = FindViewService(game.GetCamera());
+        transition.sample = {1, 91.25f, CVector(4, 2, 3), CVector(4, 6, 3), CVector(0, 0, 1)};
+        Check(view && view->TryGetTransitionView(pose, fov) && pose.vPos == transition.sample.source && fov == 91.25f && transition.reads == 3,
+              "client DLL did not obtain the first game's complete view in one read");
         transition.status = ClockResult::Stopped;
         const auto before = pose.To4x4Array();
-        Check(Refused([&] { game.GetCamera()->GetTransitionMatrix(pose); }) && pose.To4x4Array() == before && transition.reads == 3,
+        Check(Refused([&] { game.GetCamera()->GetTransitionMatrix(pose); }) && pose.To4x4Array() == before && transition.reads == 4,
               "refused transition published a pose");
         game.GetAudioEngine()->SetWorldSoundHandler(nullptr);
         Check(audio.CanPlayWorldSound(event), "cleared handler still active");

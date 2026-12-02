@@ -11,7 +11,7 @@
 
 #pragma once
 
-#include <CVector.h>
+#include <CMatrix.h>
 #include <cmath>
 
 namespace CameraScriptShared
@@ -23,6 +23,25 @@ namespace CameraScriptShared
     inline bool IsFiniteVector(const CVector& vec) noexcept
     {
         return std::isfinite(vec.fX) && std::isfinite(vec.fY) && std::isfinite(vec.fZ);
+    }
+
+    inline bool GetCameraMatrixLookAt(const CMatrix& matrix, CVector& position, CVector& lookAt) noexcept
+    {
+        if (!IsFiniteVector(matrix.vPos) || !IsFiniteVector(matrix.vFront))
+            return false;
+        // A Lua Matrix may include scale. Normalize in double so even a
+        // finite axis too large or small to square in float keeps its heading.
+        const double x = matrix.vFront.fX, y = matrix.vFront.fY, z = matrix.vFront.fZ;
+        const double length = std::sqrt(x * x + y * y + z * z);
+        if (length == 0)
+            return false;
+        const CVector target(static_cast<float>(matrix.vPos.fX + x / length), static_cast<float>(matrix.vPos.fY + y / length),
+                             static_cast<float>(matrix.vPos.fZ + z / length));
+        if (!IsFiniteVector(target) || target == matrix.vPos)
+            return false;
+        position = matrix.vPos;
+        lookAt = target;
+        return true;
     }
 
     inline float SanitizeFOV(float fov) noexcept

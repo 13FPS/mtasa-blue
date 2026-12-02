@@ -11,10 +11,12 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <CameraScriptShared.h>
 #include <game/CPlayerInfo.h>
 #include <game/CSettings.h>
 #include <game/CCam.h>
 #include <lua/CLuaFunctionParser.h>
+#include <stdexcept>
 
 #define MIN_CLIENT_REQ_SETCAMERATARGET_USE_ANY_ELEMENTS "1.5.8-9.20979"
 
@@ -181,11 +183,10 @@ int CLuaCameraDefs::SetCameraMatrix(lua_State* luaVM)
 
     if (argStream.NextIsUserDataOfType<CLuaMatrix>())
     {
-        CLuaMatrix* pMatrix;
+        CLuaMatrix* pMatrix = nullptr;
         argStream.ReadUserData(pMatrix);
-
-        vecPosition = pMatrix->GetPosition();
-        vecLookAt = pMatrix->GetRotation();
+        if (pMatrix && !CameraScriptShared::GetCameraMatrixLookAt(*pMatrix, vecPosition, vecLookAt))
+            argStream.SetCustomError("Matrix has no finite camera direction");
         bLookAtValid = true;
     }
     else
@@ -215,6 +216,19 @@ int CLuaCameraDefs::SetCameraMatrix(lua_State* luaVM)
     return 1;
 }
 
+static CGameSettings* GetCameraFieldOfViewSettings()
+{
+    try
+    {
+        return g_pGame ? g_pGame->GetSettings() : nullptr;
+    }
+    catch (const std::runtime_error&)
+    {
+        // DE can withdraw the prepared settings binding between script calls.
+        return nullptr;
+    }
+}
+
 // Only when onfoot/invehicle
 int CLuaCameraDefs::SetCameraFieldOfView(lua_State* luaVM)
 {
@@ -236,17 +250,23 @@ int CLuaCameraDefs::SetCameraFieldOfView(lua_State* luaVM)
                 break;
             }
 
+            auto* settings = GetCameraFieldOfViewSettings();
+            if (!settings)
+            {
+                lua_pushboolean(luaVM, false);
+                return 1;
+            }
             if (eMode == FOV_MODE_PLAYER)
             {
-                g_pGame->GetSettings()->SetFieldOfViewPlayer(fFOV, true, instant);
+                settings->SetFieldOfViewPlayer(fFOV, true, instant);
             }
             else if (eMode == FOV_MODE_VEHICLE)
             {
-                g_pGame->GetSettings()->SetFieldOfViewVehicle(fFOV, true, instant);
+                settings->SetFieldOfViewVehicle(fFOV, true, instant);
             }
             else if (eMode == FOV_MODE_VEHICLE_MAX)
             {
-                g_pGame->GetSettings()->SetFieldOfViewVehicleMax(fFOV, true, instant);
+                settings->SetFieldOfViewVehicleMax(fFOV, true, instant);
             }
             else
             {
@@ -275,13 +295,19 @@ int CLuaCameraDefs::GetCameraFieldOfView(lua_State* luaVM)
 
     if (!argStream.HasErrors())
     {
+        auto* settings = GetCameraFieldOfViewSettings();
+        if (!settings)
+        {
+            lua_pushboolean(luaVM, false);
+            return 1;
+        }
         float fFOV;
         if (eMode == FOV_MODE_PLAYER)
-            fFOV = g_pGame->GetSettings()->GetFieldOfViewPlayer();
+            fFOV = settings->GetFieldOfViewPlayer();
         else if (eMode == FOV_MODE_VEHICLE)
-            fFOV = g_pGame->GetSettings()->GetFieldOfViewVehicle();
+            fFOV = settings->GetFieldOfViewVehicle();
         else if (eMode == FOV_MODE_VEHICLE_MAX)
-            fFOV = g_pGame->GetSettings()->GetFieldOfViewVehicleMax();
+            fFOV = settings->GetFieldOfViewVehicleMax();
         else
         {
             argStream.m_iIndex = 1;

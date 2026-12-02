@@ -93,7 +93,7 @@ def main():
     parser.add_argument("--clip-reference", help="Replace only the two Lua clip callbacks with their definitions from this Git commit")
     parser.add_argument("--services-reference", help="Run the camera service checks against these historical Lua callbacks")
     parser.add_argument("--publication-reference", nargs=2, metavar=("SERVICE", "COMMIT"),
-                        help="Replace the matrix or shake publication path with the implementation from this commit")
+                        help="Replace the matrix, matrix-input, fov-settings or shake path with the implementation from this commit")
     args = parser.parse_args()
     if args.services_reference and not re.fullmatch(r"[a-fA-F0-9]{7,40}", args.services_reference):
         parser.error("Expected a hexadecimal commit ID")
@@ -101,8 +101,8 @@ def main():
         parser.error("Expected a hexadecimal commit ID")
     if args.publication_reference:
         service, revision = args.publication_reference
-        if service not in ("matrix", "shake") or not re.fullmatch(r"[a-fA-F0-9]{7,40}", revision):
-            parser.error("Expected matrix or shake and a hexadecimal commit ID")
+        if service not in ("matrix", "matrix-input", "fov-settings", "shake") or not re.fullmatch(r"[a-fA-F0-9]{7,40}", revision):
+            parser.error("Expected matrix, matrix-input, fov-settings or shake and a hexadecimal commit ID")
     output = ROOT / "Build/mta-lua-camera-bindings" / uuid4().hex
     output.mkdir(parents=True)
     scratch = ROOT / "Build/tmp/lua-camera-bindings"
@@ -148,7 +148,8 @@ def main():
                 record.update(clipReference=revision, clipReferenceSourceSha256=hashlib.sha256(historical).hexdigest())
             for name, function in (("fadeCamera", "FadeCamera"), ("getCameraClip", "GetCameraClip"), ("setCameraClip", "SetCameraClip"),
                                    ("setCameraMatrix", "SetCameraMatrix"), ("shakeCamera", "ArgumentParser<ShakeCamera>"),
-                                   ("resetShakeCamera", "ArgumentParser<ResetShakeCamera>")):
+                                   ("resetShakeCamera", "ArgumentParser<ResetShakeCamera>"), ("getCameraFieldOfView", "GetCameraFieldOfView"),
+                                   ("setCameraFieldOfView", "SetCameraFieldOfView")):
                 if f'{{"{name}", {function}}}' not in callbacks:
                     raise ValueError("Missing Lua registration for " + name)
             for name in ("Position", "Rotation"):
@@ -156,7 +157,7 @@ def main():
                     raise ValueError("Missing camera class setter for " + name)
             static_path = "Client/mods/deathmatch/logic/CStaticFunctionDefinitions.cpp"
             static = source(static_path)
-            matrix, shake = static, callbacks
+            matrix, matrix_input, fov_settings, shake = static, callbacks, callbacks, callbacks
             if args.publication_reference:
                 service, revision = args.publication_reference
                 path = static_path if service == "matrix" else callback_path
@@ -164,6 +165,10 @@ def main():
                 historical = original.decode("utf-8-sig").replace("\r\n", "\n")
                 if service == "matrix":
                     matrix = historical
+                elif service == "matrix-input":
+                    matrix_input = historical
+                elif service == "fov-settings":
+                    fov_settings = historical
                 else:
                     shake = historical
                 record.update(publicationService=service, publicationReference=revision, publicationSha256=hashlib.sha256(original).hexdigest())
@@ -171,6 +176,18 @@ def main():
             game = source("Client/mods/deathmatch/logic/CClientGame.h")
             manager = source("Client/mods/deathmatch/logic/CClientManager.h")
             reader = source("Shared/sdk/CScriptArgReader.h")
+            modes = source("Client/mods/deathmatch/logic/lua/CLuaFunctionParseHelpers.h")
+            mappings = source("Client/mods/deathmatch/logic/lua/CLuaFunctionParseHelpers.cpp").split("IMPLEMENT_ENUM_BEGIN(eFieldOfViewMode)", 1)[1]
+            body, rest = mappings.split("IMPLEMENT_ENUM_END(", 1)
+            entries = re.findall(r'ADD_ENUM\((\w+), ("[^"]+")\)', body)
+            (work / "FovModes.inl").write_text(definition(modes, "enum eFieldOfViewMode\n") + ";\n" +
+                "constexpr std::pair<eFieldOfViewMode,const char*> fovModes[]{" + ",".join("{" + k + "," + v + "}" for k, v in entries) +
+                "};\nconstexpr auto fovModeType = " + rest.split(")", 1)[0] + ";")
+            for path in ("Shared/sdk/LuaInlineUserdata.h", "Shared/sdk/CMatrix.h", "Shared/mods/deathmatch/logic/lua/CLuaMatrix.h",
+                         "Shared/mods/deathmatch/logic/CameraScriptShared.h"):
+                source(path)
+            common = source("Client/mods/deathmatch/logic/lua/LuaCommon.cpp")
+            (work / "MatrixUserdata.inl").write_text("\n".join(definition(common, sig) for sig in ("void lua_getclass(", "bool lua_isclass(", "void lua_pushmatrix(")))
             color = source("Shared/sdk/SharedUtil.Misc.h")
             (work / "Color.inl").write_text("namespace SharedUtil {\n" + definition(color, "class SColor\n") + ";\n}\nusing SharedUtil::SColor;\n")
             (work / "ClientGame.inl").write_text("\n".join(definition(game, sig) for sig in ("void SetInitiallyFadedOut(", "bool GetHudAreaNameDisabled(")))
@@ -206,14 +223,20 @@ def main():
             with (work / "Binding.inl").open("a") as generated:
                 generated.write("\n" + "\n".join((
                     definition(camera, "bool CClientCamera::ShakeCamera("), definition(camera, "bool CClientCamera::ResetShakeCamera("),
-                    definition(matrix, "bool CStaticFunctionDefinitions::SetCameraMatrix("), definition(callbacks, "int CLuaCameraDefs::SetCameraMatrix("),
+                    definition(matrix, "bool CStaticFunctionDefinitions::SetCameraMatrix("), definition(matrix_input, "int CLuaCameraDefs::SetCameraMatrix("),
                     definition(callbacks, "int CLuaCameraDefs::OOP_SetCameraPosition("), definition(callbacks, "int CLuaCameraDefs::OOP_SetCameraRotation("),
                     definition(shake, "bool CLuaCameraDefs::ShakeCamera("), definition(shake, "bool CLuaCameraDefs::ResetShakeCamera("))))
+                if "static CGameSettings* GetCameraFieldOfViewSettings()" in fov_settings:
+                    generated.write("\n" + definition(fov_settings, "static CGameSettings* GetCameraFieldOfViewSettings()"))
+                for name in ("SetCameraFieldOfView", "GetCameraFieldOfView"):
+                    generated.write("\n" + definition(fov_settings, "int CLuaCameraDefs::" + name + "("))
             reader_methods = ("CScriptArgReader(lua_State* luaVM)", "~CScriptArgReader()", "template <typename T>\n    void ReadNumber(",
                               "template <typename T, typename U>\n    void ReadNumber(", "void ReadVector3D(CVector& outValue)", "void ReadVector3D(CVector& outValue, const CVector& vecDefault)",
                               "bool NextIs(", "bool NextIsNumber(", "bool NextIsString(", "bool NextCouldBeNumber(", "bool NextIsVector3D()", "void ReadString(SString& outValue,", "void ReadBool(bool& bOutValue)",
                               "void ReadBool(bool& bOutValue, const bool bDefaultValue)", "void SetTypeError(", "void SetCustomError(",
-                              "bool IsReadFunctionPending() const", "bool HasErrors(")
+                              "bool IsReadFunctionPending() const", "bool HasErrors(", "template <class T>\n    void ReadEnumString(T& outValue)",
+                              "template <class T>\n    bool NextIsUserDataOfType(",
+                              "template <class T>\n    void InternalReadUserData(", "template <class T>\n    void ReadUserData(T*& outValue)")
             (work / "Reader.inl").write_text("\n".join(definition(reader, sig) for sig in reader_methods))
             for name, methods in (("Camera", {"Fade", "SetFadeColor", "GetCameraClip", "SetCameraClip", "ShakeCamera", "ResetShakeCamera"}), ("Hud", {"SetComponentVisible"})):
                 (work / (name + ".inl")).write_text(stub_unrelated_methods(source(f"Client/sdk/game/C{name}.h"), methods))
@@ -229,7 +252,10 @@ def main():
                 raise ValueError("Unexpected Lua host dependencies")
             record["hostSha256"] = sha(exe)
             result = run("execute", [exe])
-            checks, calls, bits = re.fullmatch(r"passed (\d+) checks across (\d+) Lua scripts, (\d+)-bit", result.strip()).groups()
+            match = re.fullmatch(r"passed (\d+) checks across (\d+) Lua scripts, (\d+)-bit", result.strip().split("\n")[-1])
+            if not match:
+                raise ValueError("Lua binding host did not report completed checks")
+            checks, calls, bits = match.groups()
             assert int(bits) == (64 if args.arch == "x64" else 32)
             assert sha(work / dll.name) == sha(dll) == record["runtime"]["sha256"]
             assert all(sha(ROOT / path) == h for path, h in record["inputs"].items())

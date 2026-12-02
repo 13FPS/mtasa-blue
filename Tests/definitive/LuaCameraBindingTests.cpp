@@ -17,6 +17,9 @@
 #include <windows.h>
 #include <SharedUtil.IntTypes.h>
 #include <SharedUtil.Defines.h>
+#include <LuaInlineUserdata.h>
+#include "../../Shared/mods/deathmatch/logic/CameraScriptShared.h"
+#include "../../Shared/mods/deathmatch/logic/lua/CLuaMatrix.h"
 #include <game/CCamera.h>
 #include "Color.inl"
 #include <game/CHud.h>
@@ -37,6 +40,28 @@ static void         Check(bool ok, const char* message)
     }
 }
 using SString = std::string;
+#include "FovModes.inl"
+static bool StringToEnum(const SString& name, eFieldOfViewMode& out)
+{
+    for (const auto& entry : fovModes)
+        if (_stricmp(name.c_str(), entry.second) == 0)
+        {
+            out = entry.first;
+            return true;
+        }
+    return false;
+}
+static SString EnumToString(eFieldOfViewMode mode)
+{
+    for (const auto& entry : fovModes)
+        if (entry.first == mode)
+            return entry.second;
+    return {};
+}
+static const char* GetEnumTypeName(eFieldOfViewMode)
+{
+    return fovModeType;
+}
 struct Debug
 {
     int  errors = 0;
@@ -47,27 +72,17 @@ struct CLuaFunctionDefs
 {
     static inline Debug* m_pScriptDebugging = &debug;
 };
-struct CLuaMatrix
+#include "MatrixUserdata.inl"
+template <typename T>
+const char* GetClassTypeName(T*)
 {
-    CVector GetPosition() const { std::abort(); }
-    CVector GetRotation() const { std::abort(); }
-};
+    return GetInlineUserdataClassName<T>();
+}
 class CScriptArgReader
 {
 public:
-    // These scripts call the numeric-vector overload. The matrix and vector
-    // user-data representations belong to the separate bound-element tests.
-    template <class T>
-    bool NextIsUserDataOfType() const
-    {
-        return false;
-    }
-    template <class T>
-    void ReadUserData(T*&)
-    {
-        std::abort();
-    }
 #include "Reader.inl"
+    void SetCustomError(const SString& message) { SetCustomError(message.c_str()); }
     // Error text presentation is outside this fixture. Only count its delivery.
     SString    GetFullErrorMessage() { return m_bHasCustomMessage ? m_strCustomMessage : m_strErrorExpectedType; }
     bool       m_bError, m_bResolvedErrorGotArgumentTypeAndValue, m_bHasCustomMessage;
@@ -164,14 +179,55 @@ struct Vision
     }
 };
 static Vision* g_pMultiplayer = nullptr;
+struct CGameSettings
+{
+    std::array<float, 3> values{60, 75, 100};
+    unsigned             reads{}, writes{};
+    bool                 fromScript{}, instant{};
+    void                 Set(unsigned slot, float fov, bool script, bool now)
+    {
+        ++writes;
+        values[slot] = fov;
+        fromScript = script;
+        instant = now;
+    }
+    void  SetFieldOfViewPlayer(float f, bool s, bool i) { Set(0, f, s, i); }
+    void  SetFieldOfViewVehicle(float f, bool s, bool i) { Set(1, f, s, i); }
+    void  SetFieldOfViewVehicleMax(float f, bool s, bool i) { Set(2, f, s, i); }
+    float GetFieldOfViewPlayer()
+    {
+        ++reads;
+        return values[0];
+    }
+    float GetFieldOfViewVehicle()
+    {
+        ++reads;
+        return values[1];
+    }
+    float GetFieldOfViewVehicleMax()
+    {
+        ++reads;
+        return values[2];
+    }
+};
 struct Game
 {
-    CPlayerInfo* info = nullptr;
-    CWorld*      world = nullptr;
-    CPlayerInfo* GetPlayerInfo() const { return info; }
-    CWorld*      GetWorld() const { return world; }
-    CHud*        hud = &sdkHud;
-    CHud*        GetHud() { return hud; }
+    CPlayerInfo*   info = nullptr;
+    CWorld*        world = nullptr;
+    CPlayerInfo*   GetPlayerInfo() const { return info; }
+    CWorld*        GetWorld() const { return world; }
+    CHud*          hud = &sdkHud;
+    CHud*          GetHud() { return hud; }
+    CGameSettings* settings = nullptr;
+    bool           expired = false;
+    unsigned       settingsReads{};
+    CGameSettings* GetSettings()
+    {
+        ++settingsReads;
+        if (expired)
+            throw std::runtime_error("DE CGame GetSettings unavailable");
+        return settings;
+    }
 } game;
 static CClientGame* g_pClientGame = &clientGame;
 static Game*        g_pGame = &game;
@@ -249,6 +305,8 @@ public:
     static int             SetCameraClip(lua_State*);
     static int             GetCameraClip(lua_State*);
     static int             SetCameraMatrix(lua_State*);
+    static int             SetCameraFieldOfView(lua_State*);
+    static int             GetCameraFieldOfView(lua_State*);
     static int             OOP_SetCameraPosition(lua_State*);
     static int             OOP_SetCameraRotation(lua_State*);
     static bool            ShakeCamera(float, std::optional<float>, std::optional<float>, std::optional<float>) noexcept;
@@ -344,6 +402,44 @@ static void CheckCameraServices(lua_State* lua)
     game.world = nullptr;
     game.info = nullptr;
 }
+static void CheckFovSettings(lua_State* lua)
+{
+    Register(lua, "getCameraFieldOfView", CLuaCameraDefs::GetCameraFieldOfView);
+    Register(lua, "setCameraFieldOfView", CLuaCameraDefs::SetCameraFieldOfView);
+    CGameSettings settings;
+    game.settings = &settings;
+    game.expired = true;
+    std::fputs("Checking getCameraFieldOfView on an expired settings binding\n", stderr);
+    Call(lua, "return getCameraFieldOfView('player')", false);
+    Call(lua, "return setCameraFieldOfView('player',82,true)", false);
+    game.expired = false;
+    game.settings = nullptr;
+    Call(lua, "return getCameraFieldOfView('vehicle')", false);
+    Call(lua, "return setCameraFieldOfView('vehicle_max',105)", false);
+    g_pGame = nullptr;
+    Call(lua, "return getCameraFieldOfView('vehicle_max')", false);
+    Call(lua, "return setCameraFieldOfView('player',82)", false);
+    Check(settings.reads == 0 && settings.writes == 0, "missing settings never received FOV operations");
+    g_pGame = &game;
+    game.settings = &settings;
+    const unsigned beforeInvalid = game.settingsReads;
+    Call(lua, "return setCameraFieldOfView('player',0/0)", false);
+    Call(lua, "return setCameraFieldOfView('player',1/0)", false);
+    Call(lua, "return setCameraFieldOfView('player',-1/0)", false);
+    Call(lua, "return setCameraFieldOfView('player',180)", false);
+    Call(lua, "return setCameraFieldOfView('unknown',42)", false);
+    Check(game.settingsReads == beforeInvalid && !settings.writes, "invalid mode and FOV were rejected before settings lookup");
+    Call(lua, "return setCameraFieldOfView('player',0,true)", true);
+    Check(settings.writes == 1 && settings.fromScript && settings.instant, "player override got its instant flag");
+    Call(lua, "return setCameraFieldOfView('vehicle',179)", true);
+    Check(settings.writes == 2 && settings.fromScript && !settings.instant, "vehicle override used its default instant flag");
+    Call(lua, "return setCameraFieldOfView('vehicle_max','103.5',false)", true);
+    Call(lua, "return getCameraFieldOfView('player') == 0 and getCameraFieldOfView('vehicle') == 179 and getCameraFieldOfView('vehicle_max') == 103.5", true);
+    Call(lua, "return getCameraFieldOfView('aiming')", false);
+    Call(lua, "return setCameraFieldOfView('aiming',50)", false);
+    Check(settings.reads == 3 && settings.writes == 3 && settings.fromScript && !settings.instant, "unsupported aiming mode did not read or write an FOV");
+    game.settings = nullptr;
+}
 
 static void CheckFixedMatrixAndShake(lua_State* lua)
 {
@@ -382,6 +478,45 @@ static void CheckFixedMatrixAndShake(lua_State* lua)
     Call(lua, "return setCameraMatrix(10,11,12)", true);
     Check(clientCamera.position == CVector(10, 11, 12) && clientCamera.look == CVector(4, 5, 6) && clientCamera.roll == 0 && clientCamera.fov == 70,
           "omitted target kept its old look-at and default camera parameters");
+    // The regular client stores each class metatable in registry.mt.
+    lua_newtable(lua);
+    for (const char* name : {"Matrix", "Vector3", "Vector4"})
+    {
+        lua_newtable(lua);
+        lua_setfield(lua, -2, name);
+    }
+    lua_setfield(lua, LUA_REGISTRYINDEX, "mt");
+    CMatrix pose(CVector(20, 30, 40));
+    auto    publish = [&]
+    {
+        lua_pushmatrix(lua, pose);
+        lua_setglobal(lua, "pose");
+    };
+    publish();
+    Call(lua, "return setCameraMatrix(pose)", true);
+    Check(clientCamera.position == pose.vPos && clientCamera.look == CVector(20, 31, 40) && clientCamera.roll == 0 && clientCamera.fov == DEFAULT_FOV,
+          "a translated Matrix points along its forward axis from its own position");
+    pose.vFront = CVector(0, 0, -6);
+    pose.vUp = CVector(0, 1, 0);
+    publish();
+    Call(lua, "return setCameraMatrix(pose, -37, 89)", true);
+    Check(clientCamera.position == pose.vPos && clientCamera.look == CVector(20, 30, 39) && clientCamera.roll == -37 && clientCamera.fov == 89,
+          "a scaled vertical Matrix keeps its direction and accepts explicit roll and FOV");
+    pose.vFront = CVector();
+    publish();
+    Call(lua, "return setCameraMatrix(pose)", false);
+    Check(clientCamera.look == CVector(20, 30, 39) && clientCamera.roll == -37 && clientCamera.fov == 89, "singular forward direction preserved the camera");
+    pose.vFront = CVector(FLT_MAX, 0, 0);
+    publish();
+    Call(lua, "return setCameraMatrix(pose)", true);
+    Check(clientCamera.look == CVector(21, 30, 40), "finite large matrix scale kept its direction");
+    pose.vPos = CVector(FLT_MAX, 0, 0);
+    publish();
+    Call(lua, "return setCameraMatrix(pose)", false);
+    pose.vFront = CVector(0, std::numeric_limits<float>::quiet_NaN(), 0);
+    publish();
+    Call(lua, "return setCameraMatrix(pose)", false);
+    Check(clientCamera.position == CVector(20, 30, 40) && clientCamera.look == CVector(21, 30, 40), "unrepresentable or nonfinite target preserved the camera");
     Call(lua, "return shakeCamera(4)", false);
     Players players;
     manager.players = &players;
@@ -481,6 +616,7 @@ int main()
           "absent SDK camera, client camera or manager never changes clipping");
     CheckCameraServices(lua);
     CheckFixedMatrixAndShake(lua);
+    CheckFovSettings(lua);
     lua_close(lua);
     std::printf("passed %u checks across %u Lua scripts, %zu-bit\n", checks, scriptCalls, sizeof(void*) * 8);
 }

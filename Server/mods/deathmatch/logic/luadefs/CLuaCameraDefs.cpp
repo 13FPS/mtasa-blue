@@ -10,6 +10,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <CameraScriptShared.h>
 #include "CLuaCameraDefs.h"
 #include "CStaticFunctionDefinitions.h"
 #include "CScriptArgReader.h"
@@ -155,11 +156,10 @@ int CLuaCameraDefs::setCameraMatrix(lua_State* luaVM)
 
     if (argStream.NextIsUserDataOfType<CLuaMatrix>())
     {
-        CLuaMatrix* pMatrix;
+        CLuaMatrix* pMatrix = nullptr;
         argStream.ReadUserData(pMatrix);
-
-        vecPosition = pMatrix->GetPosition();
-        vecLookAt = pMatrix->GetRotation();
+        if (pMatrix && !CameraScriptShared::GetCameraMatrixLookAt(*pMatrix, vecPosition, vecLookAt))
+            argStream.SetCustomError("Matrix has no finite camera direction");
     }
     else
     {

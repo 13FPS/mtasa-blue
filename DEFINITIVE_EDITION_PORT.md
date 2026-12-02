@@ -1,6 +1,6 @@
 # GTA San Andreas Definitive Edition: findings and port tracker
 
-## Current port status (2026-11-28)
+## Current port status (2026-12-02)
 
 **Full multiplayer on DE is still unavailable.** The real MTA Core, Deathmatch
 client and DE backend all built in Release/x64. MTA's menu, Settings, console,
@@ -10,12 +10,16 @@ Remote gameplay also requires a DE multiplayer factory, multiplayer and
 renderer startup, and a compatible x64 client network module. Both documented
 Windows client network downloads checked for this port contain x86 DLLs.
 
-The x64 compiler identifies 78 missing public `CGame` methods and seven
-backend lifecycle methods on the most complete named implementation,
-`CGameModelLodResetDE`. Deathmatch needs a camera and an audio engine while
-constructing the session. Creating the local player requires model lookup,
-pools and `InitLocalPlayer`. Even after the adapter supplies a game interface,
-Core still needs the DE multiplayer and renderer startup path.
+The DE session class `CGameClientServicesDE` supplies the camera, audio
+engine, sound manager, settings and the camera's player pools. An x64 host
+linked the production services from the Release build and constructed two
+sessions with different providers. It verified that each session used its own
+services and refused a cached player after its owner expired. The x64 compiler
+still reports 73 unimplemented public `CGame` methods and seven backend
+lifecycle methods on this class. Local-player creation still needs model
+lookup and `InitLocalPlayer`.
+The retail camera transition source and world-sound playback and cancellation
+are also outstanding. [Game service test](Tests/definitive/GameCameraAudioDETests.cpp)
 
 The Release Deathmatch DLLs passed 61 module-loader checks on each Windows
 architecture. In a separate process for each DLL, two calls to the exported
@@ -23,9 +27,35 @@ architecture. In a separate process for each DLL, two calls to the exported
 frame callbacks returned and the DLL unloaded. Starting a session with
 `ClientInitialize` still requires Core and the game services above.
 
-On x64, the Lua `getCameraMatrix` call now reads the field of view from the
-active SDK camera, or from the transition camera during a blend. The
-previous steady-state path accessed a field at a classic-only address.
+Lua `getCameraMatrix` now returns the DE pose and field of view from the
+same client pulse and preserves roll when looking straight up. During a
+blend it captures both values from one transition sample. If that sample
+is incomplete it takes both values from the same active camera row. Before
+a camera is available, `fadeCamera` returns false and leaves the HUD alone.
+`setCameraClip` also reports an unavailable provider. Both packaged Lua
+runtimes reproduced the old mixed-frame result and passed all nine matrix
+scenarios with a changing sample source. [Camera matrix tests](Tests/definitive/test_client_camera_fov.py)
+
+Core applies video and audio settings even when the game has yet to supply
+a controller. It applies the saved mouse preferences when the controller
+arrives. Opening and saving the Controls dialog preserves an untouched raw
+aim sensitivity, including values outside the slider range. The pad keeps
+processing enabled controls during that interval.
+[Controller tests](Tests/definitive/test_core_game_settings.py)
+
+Memory-backed sounds now have a separate decoder for tempo analysis. In
+BASS tests on Win32 and x64, an authored 120 BPM track measured 120 from a
+file, a 2D memory sound and an active 3D memory sound. Repeated queries
+preserved the paused playback position. An unavailable BPM now reaches Lua
+as boolean `false`. A 2D memory sound retains its encoded input until an
+estimate succeeds or the sound is destroyed.
+[Audio tests](Tests/definitive/SoundBufferTests.cpp)
+
+The Lua spectrum query now returns exactly half as many raw bins as input
+samples. Grouped sound and voice queries span the full frequency range.
+With a 16,384-sample transform and eight bands, both Windows clients
+recovered the 12,288 Hz tone that the previous grouping missed.
+[Spectrum tests](Tests/definitive/test_lua_sound_fft.py)
 
 Deathmatch now streams objects in the initial camera sector and its neighbors
 on the first stationary pulse. Previously, nearby objects could remain absent

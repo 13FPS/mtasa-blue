@@ -51,6 +51,7 @@ def missing_methods(diagnostics):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("objects", type=Path, help="Game DE Release x64 intermediate directory")
+    parser.add_argument("--cooked-root", type=Path, help="open retail FEET and police radio through the session's actual CGame virtual call")
     args = parser.parse_args()
     object_dir = args.objects.resolve()
     # An incremental build may leave obsolete objects in its intermediate directory.
@@ -135,7 +136,9 @@ def main():
         run("client-dll", ["cl", *options, "/LD", probe, "/Fe:camera_client.dll"])
         run("compile", ["cl", *options, HOST, "/Fe:host.exe", "/link", "game.lib", "camera_client.lib", "bcrypt.lib", "dxgi.lib",
                         "d3d12.lib", "user32.lib", "/OPT:REF"])
-        run("execute", [work / "host.exe"])
+        if args.cooked_root:
+            env["MTA_DE_AUDIO_ROOT"] = str(args.cooked_root.resolve(strict=True))
+        run("execute", [work / "host.exe", *(["--cooked"] if args.cooked_root else [])])
         sources = [HOST, Path(__file__), ROOT / "Client/game_de/CGameCameraAudioDE.h", ROOT / "Client/game_de/CGameCameraAudioDE.cpp",
                    ROOT / "Client/game_de/CGameClientServicesDE.h", ROOT / "Client/game_de/CGameClientServicesDE.cpp",
                    ROOT / "Client/game_de/CCameraCamsDE.h", ROOT / "Client/game_de/CGameDE.h", ROOT / "Client/game_de/CGameDE.cpp",
@@ -149,6 +152,7 @@ def main():
                    ROOT / "Client/sdk/game/CCameraTransitionPose.h", ROOT / "Client/sdk/game/CCameraTransitionFOV.h",
                    ROOT / "Client/sdk/game/CCameraTransitionView.h", ROOT / "Shared/sdk/CMatrix.h"]
         record = {"success": True, "abstractMethods": outstanding, "normalObjects": str(object_dir), "normalObjectCount": len(objects),
+                  "retailAudioRoot": env["MTA_DE_AUDIO_ROOT"] if args.cooked_root else None,
                   "linkTraceSha256": hashlib.sha256(link_logs[0].read_bytes()).hexdigest(),
                   "sources": {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources},
                   "linkedObjects": {obj.name: hashlib.sha256(obj.read_bytes()).hexdigest() for obj in objects if obj.name in required_objects}}

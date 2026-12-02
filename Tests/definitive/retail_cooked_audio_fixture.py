@@ -126,7 +126,7 @@ def write_original_ogg(root, sample, destination):
     raise ValueError(f"{asset} lacks complete source Ogg pages")
 
 
-def select_retail_cases(root, require_all):
+def select_retail_cases(root, require_all, slot_plan=None):
     # Index the extracted pairs once. Enumerating all 63k authoring references
     # should not cause 63k filesystem probes on a partial installation.
     available = {str(f.relative_to(root).with_suffix("")).replace("\\", "/").casefold(): f for f in root.rglob("*.uasset")
@@ -139,7 +139,10 @@ def select_retail_cases(root, require_all):
         if not manifest:
             if require_all:
                 raise ValueError(f"Missing group manifest {key} under {root}")
+            if slot_plan is not None:
+                groups[group_name] = {"unavailableManifest": key}
             continue
+        missing_banks = []
         if is_radio:
             banks = [(group - len(PACKS), read_references(manifest, "Sounds"))]
         else:
@@ -148,8 +151,12 @@ def select_retail_cases(root, require_all):
                 pair = available.get(ref.casefold()) if ref else None
                 if pair:
                     banks.append((bank, read_references(pair, "Sounds")))
+                elif ref:
+                    missing_banks.append(ref)
         stats = {"present": 0, "missing": 0, "null": 0, "indexedSlots": sum(len(sounds) for _, sounds in banks)}
         groups[group_name] = stats
+        if missing_banks and slot_plan is not None:
+            stats["unavailableBankManifests"] = missing_banks
         first = None
         examples = {}
         for bank, refs in banks:
@@ -161,6 +168,8 @@ def select_retail_cases(root, require_all):
                 file = available.get(path.casefold()) if path else None
                 status = "present" if file else "missing" if path else "null"
                 stats[status] += 1
+                if slot_plan is not None:
+                    print(group, bank, slot, int(file is not None), path or "None", file=slot_plan)
                 case = {"group": group_name, "sdkGroup": group, "bank": bank, "index": slot, "sample": path, "status": status}
                 if file:
                     if first is None:
@@ -180,6 +189,8 @@ def select_retail_cases(root, require_all):
             for case in candidates:
                 if case and case not in cases:
                     cases.append(case)
-    if not cases or not any(c["status"] == "present" for c in cases):
+    if slot_plan is not None and not any(g.get("indexedSlots") for g in groups.values()):
+        raise ValueError(f"No authored slots found under {root}")
+    if slot_plan is None and (not cases or not any(c["status"] == "present" for c in cases)):
         raise ValueError(f"No playable samples found under {root}")
     return cases, groups

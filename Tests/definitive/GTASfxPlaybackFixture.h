@@ -68,31 +68,58 @@ namespace sfx_playback_fixture
 #include "GTASfxPlayback.generated.inl"
 
 #ifdef MTA_TEST_BASS_DECODE
-    inline void Decode(const CClientSoundManager& output, DWORD expectedType, DWORD rate = 0, DWORD channels = 0)
+    struct DecodedPcm
     {
-        const HSTREAM channel = BASS_StreamCreateFile(BASS_FILE_MEM, output.buffer.get(), 0, output.length, BASS_STREAM_DECODE);
-        Check(channel != 0, "BASS opened the in-memory archive sample");
         BASS_CHANNELINFO info{};
-        Check(BASS_ChannelGetInfo(channel, &info) && info.ctype == expectedType && info.freq && info.chans, "decoded stream type, channels and frequency");
-        Check((!rate || info.freq == rate) && (!channels || info.chans == channels), "decoded sample matches authored frequency and channel count");
-        std::array<short, 8192> samples{};
-        QWORD                   total = 0;
-        bool                    signal = false;
-        const QWORD             expected = BASS_ChannelGetLength(channel, BASS_POS_BYTE);
+        QWORD            bytes = 0;
+        bool             signal = false;
+    };
+
+    inline DecodedPcm DecodeSample(const void* memory, unsigned length, DWORD expectedType, bool checkSignal)
+    {
+        struct Stream
+        {
+            HSTREAM id;
+            ~Stream()
+            {
+                if (id)
+                    BASS_StreamFree(id);
+            }
+        } channel{BASS_StreamCreateFile(BASS_FILE_MEM, memory, 0, length, BASS_STREAM_DECODE)};
+        Check(channel.id != 0, "BASS opened the in-memory archive sample");
+        DecodedPcm result;
+        auto&      info = result.info;
+        Check(BASS_ChannelGetInfo(channel.id, &info) && info.ctype == expectedType && info.freq && info.chans &&
+                  !(info.flags & (BASS_SAMPLE_FLOAT | BASS_SAMPLE_8BITS)),
+              "decoded PCM16 stream type, channels and frequency");
+        std::array<short, 32768> samples;
+        const QWORD              expected = BASS_ChannelGetLength(channel.id, BASS_POS_BYTE);
         Check(expected != static_cast<QWORD>(-1) && expected > 0, "BASS reports a decoded stream length");
         for (;;)
         {
-            const DWORD count = BASS_ChannelGetData(channel, samples.data(), sizeof(samples));
-            if (!count || count == static_cast<DWORD>(-1))
+            const DWORD count = BASS_ChannelGetData(channel.id, samples.data(), sizeof(samples));
+            if (count == static_cast<DWORD>(-1))
+            {
+                Check(BASS_ErrorGetCode() == BASS_ERROR_ENDED, "BASS reached the normal end of the stream");
                 break;
-            Check(count <= sizeof(samples) && count % (info.chans * sizeof(short)) == 0, "whole PCM frames");
-            total += count;
-            if (!signal)
-                signal = std::any_of(samples.begin(), samples.begin() + count / sizeof(short), [](short value) { return value != 0; });
+            }
+            Check(count && count <= sizeof(samples) && count % (info.chans * sizeof(short)) == 0, "whole PCM frames with forward progress");
+            result.bytes += count;
+            if (checkSignal && !result.signal)
+                result.signal = std::any_of(samples.begin(), samples.begin() + count / sizeof(short), [](short value) { return value != 0; });
         }
-        Check(BASS_StreamFree(channel) && signal && total == expected, "complete non-silent PCM through the reported end of stream");
+        Check(result.bytes == expected, "complete PCM through the reported end of stream");
+        return result;
+    }
+
+    inline void Decode(const CClientSoundManager& output, DWORD expectedType, DWORD rate = 0, DWORD channels = 0)
+    {
+        const auto  pcm = DecodeSample(output.buffer.get(), output.length, expectedType, true);
+        const auto& info = pcm.info;
+        Check((!rate || info.freq == rate) && (!channels || info.chans == channels), "decoded sample matches authored frequency and channel count");
+        Check(pcm.signal, "decoded sample contains signal");
         std::printf("%s: %u Hz, %u channel(s), %llu decoded frames with signal\n", expectedType == BASS_CTYPE_STREAM_OGG ? "Ogg" : "WAVE", info.freq,
-                    info.chans, static_cast<unsigned long long>(total / (info.chans * sizeof(short))));
+                    info.chans, static_cast<unsigned long long>(pcm.bytes / (info.chans * sizeof(short))));
     }
 #endif
 

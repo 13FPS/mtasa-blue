@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <stdexcept>
 
 using namespace mta::game_de;
@@ -301,7 +302,7 @@ namespace
     }
 }
 
-int main()
+int main(int argc, char** argv)
 {
     try
     {
@@ -332,7 +333,20 @@ int main()
               "shadow resets missed their settings owner");
         game.GetSettings()->UpdateFieldOfViewFromSettings();
         Check(settings.calls == 3 && settings.fov == std::array<float, 3>{83.5f, 83.5f, 100.f}, "wrong profile FOV");
-        Check(game.GetAudioContainer() != nullptr, "file-audio service missing from game");
+        auto* files = game.GetAudioContainer();
+        Check(files && files == game.GetAudioContainer(), "file-audio service missing from game");
+        if (argc == 2 && std::strcmp(argv[1], "--cooked") == 0)
+        {
+            Check(files->ValidateContainer(AUDIO_LOOKUP_FEET), "game failed to open the retail footstep bank");
+            void*        buffer = nullptr;
+            unsigned int bytes{};
+            Check(files->GetAudioData(AUDIO_LOOKUP_FEET, 0, 0, buffer, bytes), "game failed to read a retail footstep");
+            std::unique_ptr<unsigned char[]> step(static_cast<unsigned char*>(buffer));
+            Check(bytes >= 4 && std::memcmp(step.get(), "OggS", 4) == 0, "unexpected retail footstep codec");
+            Check(files->GetRadioAudioData(RADIO_STREAM_POLICE, 1, buffer, bytes), "game failed to read retail police radio");
+            std::unique_ptr<unsigned char[]> radio(static_cast<unsigned char*>(buffer));
+            Check(bytes >= 4 && std::memcmp(radio.get(), "OggS", 4) == 0, "unexpected retail police radio codec");
+        }
         // The inherited texture registry uses shared SDK strings when a game
         // is instantiated. Exercise its normal initialization and stats paths.
         SShaderReplacementStats stats{};

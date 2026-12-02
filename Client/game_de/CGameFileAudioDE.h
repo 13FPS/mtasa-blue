@@ -44,7 +44,9 @@ namespace mta::game_de
             if (_wdupenv_s(&value, &size, L"MTA_DE_AUDIO_ROOT") != 0)
                 throw std::bad_alloc();
             const std::unique_ptr<wchar_t, decltype(&std::free)> storage(value, &std::free);
-            const std::filesystem::path                          root = value ? value : L"";
+            if (!value)
+                return CCookedAudioContainerDE::ModuleAudioRoot();
+            const std::filesystem::path root(value);
             return root.is_absolute() ? root : std::filesystem::path{};
         }
 

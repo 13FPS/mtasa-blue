@@ -4,9 +4,12 @@
  * PURPOSE: Resolve DE's authored sound indices and return inline Vorbis streams
  ****************************************************************************/
 #include "CCookedAudioContainerDE.h"
+#include "CCookedAudioCuePcmDE.h"
 #include "CCookedStreamedWaveDE.h"
+#include <windows.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -92,7 +95,7 @@ namespace
         std::ifstream stream;
     };
 
-    Names ReadNames(fs::path asset, const char* expectedClass, std::uint64_t exportFileSize)
+    Names ReadNames(fs::path asset, const char* expectedClass, std::uint64_t exportFileSize, std::vector<std::uint64_t>* cueEnds = nullptr)
     {
         Reader     data(asset.replace_extension(".uasset"));
         const auto size = data.remaining;
@@ -104,8 +107,9 @@ namespace
         data.Skip(4);  // flags
         const auto count = data.U32();
         const auto offset = data.U32();
-        data.Skip(8);              // gatherable text count and offset
-        Require(data.U32() == 1);  // these cooked packages export one top-level object
+        data.Skip(8);  // gatherable text count and offset
+        const auto exports = data.U32();
+        Require(exports == 1 || (cueEnds && (exports == 2 || exports == 3)));
         const auto exportOffset = data.U32();
         const auto importCount = data.U32();
         const auto importOffset = data.U32();
@@ -127,11 +131,6 @@ namespace
         }
         // Resolve the exported object's class through its actual FPackageIndex.
         // A bank can mention SoundWave in its name table without exporting a wave.
-        data.Seek(exportOffset);
-        const auto classIndex = data.U32();
-        data.Skip(24);
-        const auto serialSize = data.U32();
-        Require(data.U32() == 0 && data.U32() == size && data.U32() == 0 && static_cast<std::uint64_t>(serialSize) + 4 == exportFileSize);
         auto seekImport = [&](std::uint32_t reference)
         {
             const auto row = ~reference;  // UE negative imports encode -(row + 1)
@@ -139,14 +138,34 @@ namespace
             data.Seek(importOffset + static_cast<std::uint64_t>(row) * 28);
             Require(data.Name(names) == "/Script/CoreUObject");
         };
-        seekImport(classIndex);
-        Require(data.Name(names) == "Class");
-        const auto outer = data.U32();
-        Require(data.Name(names) == expectedClass);
-        seekImport(outer);
-        Require(data.Name(names) == "Package" && data.U32() == 0);
-        const char* module = std::strcmp(expectedClass, "SoundWave") == 0 ? "/Script/Engine" : "/Script/GTABase";
-        Require(data.Name(names) == module);
+        std::uint64_t end = 0;
+        for (std::uint32_t i = 0; i < exports; ++i)
+        {
+            const char* cls = expectedClass;
+            if (exports > 1)
+                cls = i == 0 ? "SoundCue" : exports == 2 ? "SoundNodeProceduralWavePlayer" : i == 1 ? "SoundNodeEnveloper" : "SoundNodeWavePlayer";
+            data.Seek(exportOffset + static_cast<std::uint64_t>(i) * 104);
+            const auto classIndex = data.U32();
+            data.Skip(8);
+            Require(data.U32() == (i ? 1u : 0u));  // nodes belong to the exported cue
+            data.Skip(12);
+            const auto serialSize = data.U32();
+            Require(data.U32() == 0 && data.U32() == size + end && data.U32() == 0);
+            end += serialSize;
+            Require(end + 4 <= exportFileSize);
+            seekImport(classIndex);
+            Require(data.Name(names) == "Class");
+            const auto outer = data.U32();
+            Require(data.Name(names) == cls);
+            seekImport(outer);
+            Require(data.Name(names) == "Package" && data.U32() == 0);
+            const bool gta =
+                std::strcmp(cls, "GTASoundPak") == 0 || std::strcmp(cls, "GTASoundBank") == 0 || std::strcmp(cls, "SoundNodeProceduralWavePlayer") == 0;
+            Require(data.Name(names) == (gta ? "/Script/GTABase" : "/Script/Engine"));
+            if (exports > 1)
+                cueEnds->push_back(end);
+        }
+        Require(end + 4 == exportFileSize);
         return names;
     }
 
@@ -175,7 +194,10 @@ namespace
             prop.boolean = value != 0;
         }
         else if (prop.type == "StructProperty")
-            data.Skip(24);  // structure type and GUID
+        {
+            prop.inner = data.Name(names);
+            data.Skip(16);  // structure GUID
+        }
         else if (prop.type == "MapProperty")
             data.Skip(16);  // key and value types
         else
@@ -205,6 +227,85 @@ namespace
         return package;
     }
 
+    fs::path ReadSoftPath(Reader& data, const Names& names)
+    {
+        auto path = AudioReference(data.Name(names));
+        Require(data.U32() == 0);  // top-level package object, no subobject suffix
+        return path;
+    }
+
+    float ReadFloat(Reader& data)
+    {
+        float value;
+        data.Read(&value, sizeof(value));
+        return value;
+    }
+
+    void FinishCueObject(Reader& data, std::uint64_t end)
+    {
+        Require(data.U32() == 0 && data.U8() == 1 && data.U8() == 0 && data.size - data.remaining == end);
+    }
+
+    using mta::game_de::CookedCuePartDE;
+    void ReadProceduralParts(Reader& data, const Names& names, std::uint64_t exportEnd, std::vector<CookedCuePartDE>& parts, std::vector<fs::path>& paths)
+    {
+        static constexpr auto field = "SoundWaveAssets";
+        Property              prop;
+        while (ReadProperty(data, names, prop))
+        {
+            if (prop.name != field)
+            {
+                data.Skip(prop.size);
+                continue;
+            }
+            Require(parts.empty() && prop.type == "ArrayProperty" && prop.inner == "StructProperty" && !prop.arrayIndex);
+            const auto afterArray = data.remaining - prop.size;
+            const auto count = data.U32();
+            Require(count && count <= prop.size / 32);
+            Require(ReadProperty(data, names, prop) && prop.name == field && prop.type == "StructProperty" && prop.inner == "CachedSoundWaveAsset" &&
+                    !prop.arrayIndex && data.remaining - prop.size == afterArray);
+            for (std::uint32_t i = 0; i < count; ++i)
+            {
+                auto& part = parts.emplace_back();
+                auto& path = paths.emplace_back();
+                bool  hasPlacement = false;
+                while (ReadProperty(data, names, prop))
+                {
+                    Require(!prop.arrayIndex);
+                    if (prop.name == "SoundAsset")
+                    {
+                        Require(path.empty() && prop.type == "SoftObjectProperty" && prop.size == 12);
+                        path = ReadSoftPath(data, names);
+                    }
+                    else if (prop.name == "TotalNumFrames")
+                    {
+                        Require(part.frames == 0 && prop.type == "UInt32Property" && prop.size == 4);
+                        part.frames = data.U32();
+                    }
+                    else if (prop.name == "ActualStartTime")
+                    {
+                        Require(!hasPlacement && prop.type == "FloatProperty" && prop.size == 4);
+                        part.startTime = ReadFloat(data);
+                        hasPlacement = true;
+                    }
+                    else if (prop.name == "Duration")
+                    {
+                        Require(part.duration == 0 && prop.type == "FloatProperty" && prop.size == 4);
+                        part.duration = ReadFloat(data);
+                    }
+                    else
+                        data.Skip(prop.size);
+                }
+                Require(!path.empty() && hasPlacement && part.frames && part.duration > 0 && data.remaining >= afterArray);
+            }
+            Require(data.remaining == afterArray);
+        }
+        Require(!parts.empty());
+        FinishCueObject(data, exportEnd);
+    }
+
+#include "CookedSoundEnvelopeDE.inl"
+
     std::vector<fs::path> References(fs::path asset, const char* field)
     {
         Reader      data(fs::path(asset).replace_extension(".uexp"));
@@ -227,8 +328,7 @@ namespace
             paths.reserve(count);
             for (std::uint32_t i = 0; i < count; ++i)
             {
-                paths.push_back(AudioReference(data.Name(names)));
-                Require(data.U32() == 0);  // audio references point to top-level objects
+                paths.push_back(ReadSoftPath(data, names));
             }
         }
         Require(found && data.U32() == 0 && data.U32() == PackageTag && !data.remaining);
@@ -306,17 +406,48 @@ namespace
         Require(packet == 4 && !continued);
     }
 
-    bool ReadWave(const fs::path& root, fs::path asset, void*& memory, unsigned int& length)
+    bool ReadWave(const fs::path& root, fs::path asset, void*& memory, unsigned int& length, bool allowCue = true)
     {
         if (asset.empty())
             return false;
         try
         {
             asset = root / asset;
-            Reader     data(fs::path(asset).replace_extension(".uexp"));
-            const auto names = ReadNames(asset, "SoundWave", data.size);
-            Property   prop;
-            bool       streamed = false;
+            Reader                     data(fs::path(asset).replace_extension(".uexp"));
+            std::vector<std::uint64_t> cueEnds;
+            const auto                 names = ReadNames(asset, "SoundWave", data.size, allowCue ? &cueEnds : nullptr);
+            Property                   prop;
+            if (!cueEnds.empty())
+            {
+                bool hasNode = false;
+                while (ReadProperty(data, names, prop))
+                {
+                    if (prop.name == "FirstNode")
+                    {
+                        Require(!hasNode && prop.type == "ObjectProperty" && !prop.arrayIndex && prop.size == 4 && data.U32() == 2);
+                        hasNode = true;
+                    }
+                    else
+                        data.Skip(prop.size);
+                }
+                Require(hasNode);
+                FinishCueObject(data, cueEnds[0]);
+                std::vector<CookedCuePartDE> parts;
+                std::vector<fs::path>        paths;
+                if (cueEnds.size() == 2)
+                    ReadProceduralParts(data, names, cueEnds[1], parts, paths);
+                else
+                    ReadSoundEnvelope(data, names, cueEnds, parts, paths, asset);
+                Require(data.U32() == PackageTag && !data.remaining && parts.size() == paths.size() && !parts.empty());
+                for (std::size_t i = 0; i < paths.size(); ++i)
+                {
+                    void* bytes = nullptr;
+                    Require(ReadWave(root, paths[i], bytes, parts[i].bytes, false));
+                    parts[i].vorbis.reset(static_cast<unsigned char*>(bytes));
+                }
+                return mta::game_de::RenderCookedAudioCueDE(parts, memory, length);
+            }
+            bool streamed = false;
             while (ReadProperty(data, names, prop))
             {
                 if (prop.name == "bStreaming")
@@ -389,6 +520,29 @@ namespace mta::game_de
             if (fs::is_regular_file(Station(audioRoot, i).replace_extension(".uasset"), ec))
                 return true;
         return false;
+    }
+
+    fs::path CCookedAudioContainerDE::ModuleAudioRoot()
+    {
+        // Steam may already be running when the launcher sets its environment.
+        // A prepared directory beside this backend is stable across launch paths.
+        static const wchar_t anchor{};
+        HMODULE              module{};
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, &anchor, &module))
+            return {};
+        for (std::wstring filename(260, L'\0'); filename.size() <= 65536; filename.resize(filename.size() * 2))
+        {
+            const auto used = GetModuleFileNameW(module, filename.data(), static_cast<DWORD>(filename.size()));
+            if (!used)
+                return {};
+            if (used < filename.size())
+            {
+                filename.resize(used);
+                const auto directory = fs::path(filename).parent_path() / "de-audio";
+                return IsCookedRoot(directory) ? directory : fs::path{};
+            }
+        }
+        return {};
     }
 
     const CCookedAudioContainerDE::Entries& CCookedAudioContainerDE::GetEntries(const fs::path& package, Manifest kind)

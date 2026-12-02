@@ -16,7 +16,8 @@ namespace mta::game_de
     {
     public:
         explicit CCookedAudioContainerDE(std::filesystem::path audioRoot);
-        static bool IsCookedRoot(const std::filesystem::path& audioRoot);
+        static bool                  IsCookedRoot(const std::filesystem::path& audioRoot);
+        static std::filesystem::path ModuleAudioRoot();
 
         bool GetAudioData(eAudioLookupIndex lookupIndex, int bankIndex, int audioIndex, void*& memory, unsigned int& length) override;
         bool ValidateContainer(eAudioLookupIndex lookupIndex) override;

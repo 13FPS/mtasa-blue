@@ -106,10 +106,23 @@ $env:MTA_DE_AUDIO_ROOT = "$stage\Gameface\Content\SanAndreas\Audio"
 python Tests/definitive/test_game_file_audio_de.py --cooked-root $env:MTA_DE_AUDIO_ROOT --all-cooked-groups --decode
 ```
 
+The full catalog check decodes each available slot and verifies that missing slots preserve caller outputs.
+
+```powershell
+python Tests/definitive/test_game_file_audio_de.py --cooked-root $env:MTA_DE_AUDIO_ROOT --all-cooked-slots --decode
+```
+
+The receipt counts Ogg streams, rendered PCM cues, null slots and referenced packages unavailable in the supplied extraction.
+
 The reader follows the bank's authored order and reads inline and split-file
-Vorbis streams. A missing track returns unavailable at its original index.
-The audio container binds to the absolute directory at its first request in
-each game session. Start the client from the same environment to use it.
+Vorbis streams. For the retail engine and horn cues, the existing BASS session
+renders the segments or gain curve to a single PCM sound. A missing track
+returns unavailable at its original index.
+The audio container binds to its directory at its first request in each game
+session. An explicit `MTA_DE_AUDIO_ROOT` selects that source. For a Steam
+launch, a `de-audio` directory or directory junction alongside `game_de.dll`
+can point to the extracted `Audio` directory. The backend checks that location
+when the environment variable is unset.
 
 A classic installation can also supply loose `CONFIG`, `SFX` and `STREAMS`
 archives. Select its audio directory with the same environment variable.

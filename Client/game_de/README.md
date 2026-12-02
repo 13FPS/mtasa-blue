@@ -26,6 +26,28 @@ shadow and FOV setters. A prepared game checks its generation before returning
 any of these services. The SDK's nonthrowing pool getter returns null for an
 expired generation. Cached player context also expires with its game.
 
+`InitLocalPlayer` associates the Deathmatch entity with its existing player at
+pool reference 1. The session owns the player's registration and model directory.
+`CGame::InitLocalPlayer` now takes the common `CClientEntity*` so the client
+compiler performs the ped-to-entity conversion. Its virtual slot and pointer
+layout are unchanged in the x86 and x64 builds. External source overrides
+need the updated parameter type.
+`GetModelInfo` checks the slot, owning game and validity of each borrowed model.
+Retail player and model creation still require concrete providers.
+
+The model's alpha-transparency getter uses its draw-last flag. Changing or
+restoring transparency needs a write that changes only alpha on the same live
+model allocation. The classic IDE flag setter also enables additive blending,
+and classic deallocation discards that allocation's saved alpha. The current
+DE model directory tracks the SDK wrapper across allocations.
+
+The file-audio container follows the cooked PAK, bank and sound references to
+the selected sample. It returns stored Vorbis audio for a SoundWave. For the
+retail engine and horn cues, it renders the authored segments or gain curve to
+a finite PCM16 sample using the calling session’s initialized BASS decoder.
+The existing MTA sound call controls looping. Setup and verification commands
+are in the [DE audio instructions](../definitive/README.md#sound-effects-and-radio).
+
 `CCameraTransitionDE` reads one `CameraTransitionSample` for each state,
 FOV or matrix query. A DE session camera must supply a `CameraTransitionSource`
 that captures state, FOV, world position, look-at target and up direction from

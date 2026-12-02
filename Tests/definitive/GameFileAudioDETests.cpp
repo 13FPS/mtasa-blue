@@ -3,7 +3,9 @@
 #include "AudioContainerSyntheticArchives.h"
 #include <cstdio>
 #include <cstring>
+#include <sstream>
 #include <stdexcept>
+#include <bass.h>
 #pragma warning(push)
 #pragma warning(disable : 4100)  // Unrelated SDK fixture methods cannot consume their parameters.
 #include "OtherGameMethods.generated.h"
@@ -215,10 +217,141 @@ void CheckRejectedCooked(const std::filesystem::path& root, bool laterSampleAvai
     }
 }
 
+#ifdef MTA_TEST_BASS_DECODE
+void CheckAllCookedSlots(const std::filesystem::path& root, const std::filesystem::path& planPath)
+{
+    SelectRoot(root);
+    Check(BASS_Init(0, 44100, 0, nullptr, nullptr) != 0, "initialize the exhaustive catalog decoder");
+    Game          game;
+    auto*         audio = game.GetAudioContainer();
+    std::ifstream plan(planPath);
+    Check(audio && plan.good(), "open the audio container and slot plan");
+    unsigned           slots = 0, absent = 0, ogg = 0, riff = 0, failures = 0;
+    unsigned long long bytes = 0;
+    std::string        line;
+    while (std::getline(plan, line))
+    {
+        ++slots;
+        try
+        {
+            std::istringstream row(line);
+            int                group, bank, index, present;
+            std::string        path;
+            Check((row >> group >> bank >> index >> present) && std::getline(row >> std::ws, path) && !path.empty(), "invalid slot plan row");
+            bool radio = group >= AUDIO_LOOKUP_RADIO;
+            Check(group >= 0 && bank >= 0 && index >= (radio ? 1 : 0) && (!radio || (bank == group - AUDIO_LOOKUP_RADIO && bank <= RADIO_STREAM_WCTR)) &&
+                      (present == 0 || present == 1),
+                  "invalid SDK index or expected availability");
+            unsigned char                    sentinel{};
+            void*                            memory = &sentinel;
+            unsigned                         length = 61;
+            const bool                       got = radio ? audio->GetRadioAudioData(static_cast<eRadioStreamIndex>(bank), index, memory, length)
+                                                         : audio->GetAudioData(static_cast<eAudioLookupIndex>(group), bank, index, memory, length);
+            std::unique_ptr<unsigned char[]> owner(got && memory != &sentinel ? static_cast<unsigned char*>(memory) : nullptr);
+            if (!present)
+            {
+                Check(!got && memory == &sentinel && length == 61, "expected absent slot with preserved outputs");
+                ++absent;
+                continue;
+            }
+            Check(got && owner && length >= 4, "expected available slot");
+            const bool isOgg = !std::memcmp(owner.get(), "OggS", 4);
+            Check(isOgg || (length >= 12 && !std::memcmp(owner.get(), "RIFF", 4) && !std::memcmp(owner.get() + 8, "WAVE", 4)), "unrecognized encoded format");
+            const auto pcm = sfx_playback_fixture::DecodeSample(owner.get(), length, isOgg ? BASS_CTYPE_STREAM_OGG : BASS_CTYPE_STREAM_WAV_PCM, false);
+            bytes += pcm.bytes;
+            if (isOgg)
+                ++ogg;
+            else
+                ++riff;
+        }
+        catch (const std::exception& error)
+        {
+            ++failures;
+            std::fprintf(stderr, "Catalog failure row %u [%s]: %s\n", slots, line.c_str(), error.what());
+        }
+    }
+    Check(plan.eof() && slots, "read the complete nonempty slot plan");
+    std::printf("Catalog totals %u %u %u %u %u %llu\n", slots, ogg + riff, absent, ogg, riff, bytes);
+    Check(BASS_Free() != 0, "release the exhaustive catalog decoder");
+    Check(!failures, "one or more catalog slots failed");
+}
+#endif
+
+#ifdef MTA_TEST_BASS_AVAILABLE
+void CheckCue(const std::filesystem::path& root, int group, int bank, int index, const std::filesystem::path& output)
+{
+    SelectRoot(root);
+    Game       game;
+    auto*      audio = game.GetAudioContainer();
+    const auto container = static_cast<eAudioLookupIndex>(group);
+    int        sentinel = 0;
+    void*      memory = &sentinel;
+    unsigned   length = 61;
+    Check(!audio->GetAudioData(container, bank, index, memory, length) && memory == &sentinel && length == 61,
+          "uninitialized cue decoder preserved caller outputs");
+    if (group == AUDIO_LOOKUP_FEET)
+        Check(!audio->ValidateContainer(container), "cue-only pack before audio initialization");
+    Check(BASS_Init(0, 44100, 0, nullptr, nullptr) != 0, "initialize the cue decoder");
+    Check(audio->ValidateContainer(container), "cue available through the public container after initialization");
+    sfx_playback_fixture::Game settings{game};
+    sfx_playback_fixture::g_pGame = &settings;
+    sfx_playback_fixture::CClientSoundManager manager;
+    manager.InitializeArchiveStatus();
+    Check(manager.PlayGTASFX(container, bank, index, true) && manager.looped && manager.buffer && manager.length, "loop request delivered a finite cue buffer");
+    audio_files_fixture::WriteBytes(output, {manager.buffer.get(), manager.buffer.get() + manager.length});
+    Check(BASS_Free() != 0, "release the cue decoder");
+    sfx_playback_fixture::g_pGame = nullptr;
+}
+#endif
+
 int wmain(int argc, wchar_t** argv)
 {
     try
     {
+        if (argc == 5 && std::wstring(argv[1]) == L"--module-dll")
+        {
+            SelectRoot({});
+            HMODULE module = LoadLibraryW(argv[2]);
+            Check(module != nullptr, "load the separate test audio DLL");
+            const auto symbol = GetProcAddress(module, "VerifyPreparedAudio");
+            Check(symbol != nullptr, "locate the test DLL audio entry point");
+            bool (*verify)(const wchar_t*, const unsigned char*, unsigned) = nullptr;
+            static_assert(sizeof(verify) == sizeof(symbol));
+            std::memcpy(&verify, &symbol, sizeof(verify));
+            const auto reference = audio_files_fixture::ReadBytes(argv[4]);
+            const bool matched = verify(argv[3], reference.data(), static_cast<unsigned>(reference.size()));
+            Check(FreeLibrary(module) != 0, "unload the separate test audio DLL");
+            Check(matched, "DLL anchor selected its own archive and original Ogg bytes");
+            return 0;
+        }
+        if (argc == 3 && std::wstring(argv[1]) == L"--unavailable")
+        {
+            SelectRoot(argv[2]);
+            Game game;
+            CheckUnavailable(game);
+            return 0;
+        }
+#ifdef MTA_TEST_BASS_DECODE
+        if (argc == 4 && std::wstring(argv[1]) == L"--all-cooked-slots")
+        {
+            CheckAllCookedSlots(argv[2], argv[3]);
+            return 0;
+        }
+#endif
+#ifdef MTA_TEST_BASS_AVAILABLE
+        if (argc == 7 && std::wstring(argv[1]) == L"--cue")
+        {
+            CheckCue(argv[2], std::stoi(argv[3]), std::stoi(argv[4]), std::stoi(argv[5]), argv[6]);
+            return 0;
+        }
+        if (argc == 3 && std::wstring(argv[1]) == L"--reject-cue")
+        {
+            Check(BASS_Init(0, 44100, 0, nullptr, nullptr) != 0, "initialize the cue decoder for invalid graphs");
+            CheckRejectedCooked(argv[2], false);
+            Check(BASS_Free() != 0, "release the cue decoder");
+            return 0;
+        }
+#endif
         if (argc == 4 && std::wstring(argv[1]) == L"--cooked-catalog")
         {
             CheckCookedCatalog(argv[2], argv[3]);

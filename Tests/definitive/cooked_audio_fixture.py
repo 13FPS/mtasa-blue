@@ -16,35 +16,45 @@ def integers(*values):
 
 def package(root, path, cls, fields, export):
     owner = "/Script/Engine" if cls == "SoundWave" else "/Script/GTABase"
-    names = list(dict.fromkeys(["None", "/Script/CoreUObject", "Class", "Package", owner, cls, Path(path).name, *fields]))
+    package_exports(root, path, [(owner, cls, Path(path).name, 0, 0, lambda name: export(name)[:-4])], fields)
 
-    def name(text):
-        return integers(names.index(text), 0)
 
-    content = export(name)
+def package_exports(root, path, exports, fields):
+    modules = list(dict.fromkeys(row[0] for row in exports))
+    names = list(dict.fromkeys(["None", "/Script/CoreUObject", "Class", "Package", *modules,
+                                *(row[1] for row in exports), *(row[2] for row in exports), *fields]))
+
+    def name(text, instance=0):
+        return integers(names.index(text), instance)
+
+    contents = [row[-1](name) for row in exports]
     table = bytearray()
     for item in names:
         text = item.encode() + b"\0"
         table += integers(len(text)) + text + integers(0)
-    # The class import is scoped to the package at import index -2.
-    imports = name("/Script/CoreUObject") + name("Class") + integers(-2) + name(cls)
-    imports += name("/Script/CoreUObject") + name("Package") + integers(0) + name(owner)
+    imports = b"".join(name("/Script/CoreUObject") + name("Class") + integers(~(len(exports) + modules.index(row[0]))) + name(row[1]) for row in exports)
+    imports += b"".join(name("/Script/CoreUObject") + name("Package") + integers(0) + name(mod) for mod in modules)
     header = bytearray(193)
     header[:32] = integers(TAG, -7, 0, 0, 0, 0, 0, 5)
     header[32:37] = b"None\0"
     imp = len(header) + len(table)
     exp = imp + len(imports)
-    total = exp + 104 + 4
+    total = exp + len(exports) * 104 + 4
     struct.pack_into("<I", header, 24, total)
-    struct.pack_into("<IIIIIIIII", header, 37, 0x80000000, len(names), len(header), 0, 0, 1, exp, 2, imp)
+    struct.pack_into("<IIIIIIIII", header, 37, 0x80000000, len(names), len(header), 0, 0, len(exports), exp, len(exports) + len(modules), imp)
     struct.pack_into("<I", header, 73, total - 4)
-    export_row = bytearray(104)
-    export_row[:28] = integers(-1, 0, 0, 0) + name(Path(path).name) + integers(11)
-    struct.pack_into("<QQ", export_row, 28, len(content) - 4, total)
+    rows = bytearray()
+    offset = total
+    for i, (_, _, obj, instance, outer, _) in enumerate(exports):
+        row = bytearray(104)
+        row[:28] = integers(~i, 0, 0, outer) + name(obj, instance) + integers(8 if outer else 11)
+        struct.pack_into("<QQ", row, 28, len(contents[i]), offset)
+        rows += row
+        offset += len(contents[i])
     out = root / path
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.with_suffix(".uasset").write_bytes(header + table + imports + export_row + integers(0))
-    out.with_suffix(".uexp").write_bytes(content)
+    out.with_suffix(".uasset").write_bytes(header + table + imports + rows + integers(0))
+    out.with_suffix(".uexp").write_bytes(b"".join(contents) + integers(TAG))
 
 
 def references(root, path, cls, field, refs):

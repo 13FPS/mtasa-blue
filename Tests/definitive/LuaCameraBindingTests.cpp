@@ -10,6 +10,7 @@
 #include <vector>
 #include <array>
 #include <type_traits>
+#include <variant>
 #include <filesystem>
 #include <windows.h>
 #include <SharedUtil.IntTypes.h>
@@ -106,10 +107,44 @@ struct CClientGame
     bool m_bInitiallyFadedOut = true, m_bHudAreaNameDisabled = false;
 #include "ClientGame.inl"
 } clientGame;
+struct CPlayerInfo
+{
+    unsigned char level = 0;
+    unsigned char GetCamDrunkLevel() const { return level; }
+    void          SetCamDrunkLevel(unsigned char value) { level = value; }
+};
+struct CWorld
+{
+    unsigned int area = 0;
+    unsigned int GetCurrentArea() const { return area; }
+};
+struct Vision
+{
+    bool night = false, thermal = false, noise = false;
+    bool IsNightVisionEnabled() const { return night; }
+    bool IsThermalVisionEnabled() const { return thermal; }
+    void SetNightVisionEnabled(bool value, bool useNoise)
+    {
+        night = value;
+        if (value)
+            noise = useNoise;
+    }
+    void SetThermalVisionEnabled(bool value, bool useNoise)
+    {
+        thermal = value;
+        if (value)
+            noise = useNoise;
+    }
+};
+static Vision* g_pMultiplayer = nullptr;
 struct Game
 {
-    CHud* hud = &sdkHud;
-    CHud* GetHud() { return hud; }
+    CPlayerInfo* info = nullptr;
+    CWorld*      world = nullptr;
+    CPlayerInfo* GetPlayerInfo() const { return info; }
+    CWorld*      GetWorld() const { return world; }
+    CHud*        hud = &sdkHud;
+    CHud*        GetHud() { return hud; }
 } game;
 static CClientGame* g_pClientGame = &clientGame;
 static Game*        g_pGame = &game;
@@ -132,6 +167,7 @@ class CStaticFunctionDefinitions
 {
 public:
     static inline Manager* m_pManager = &manager;
+    static bool            GetCameraInterior(unsigned char&);
     static bool            FadeCamera(bool, float, unsigned char, unsigned char, unsigned char);
 };
 class CLuaCameraDefs : public CLuaFunctionDefs
@@ -141,6 +177,7 @@ public:
     static int             FadeCamera(lua_State*);
     static int             SetCameraClip(lua_State*);
     static int             GetCameraClip(lua_State*);
+#include "CameraServiceDeclarations.inl"
 };
 #include "Binding.inl"
 
@@ -175,6 +212,61 @@ static void Register(lua_State* lua, const char* name, lua_CFunction function)
     lua_pushstring(lua, name);
     lua_pushcclosure(lua, function, 1);
     lua_setglobal(lua, name);
+}
+
+namespace lua
+{
+#include "CameraScalarPush.inl"
+}
+struct CameraResults
+{
+#include "CameraPushResult.inl"
+};
+template <auto Getter>
+static int GetServiceValue(lua_State* state)
+{
+    return CameraResults{}.PushResult(state, Getter());
+}
+
+static void CheckCameraServices(lua_State* lua)
+{
+    Register(lua, "getCameraInterior", GetServiceValue<CLuaCameraDefs::GetCameraInterior>);
+    Register(lua, "getCameraDrunkLevel", GetServiceValue<CLuaCameraDefs::GetCameraDrunkLevel>);
+    Register(lua, "getCameraGoggleEffect", GetServiceValue<CLuaCameraDefs::GetCameraGoggleEffect>);
+    Register(lua, "setCameraGoggleEffect", CLuaCameraDefs::SetCameraGoggleEffect);
+    Register(lua, "setCameraDrunkLevel", [](lua_State* state)
+             { return CameraResults{}.PushResult(state, CLuaCameraDefs::SetCameraDrunkLevel(static_cast<short>(lua_tointeger(state, 1)))); });
+
+    g_pGame = nullptr;
+    Call(lua, "return getCameraInterior()", false);
+    Call(lua, "return getCameraDrunkLevel()", false);
+    Call(lua, "return setCameraDrunkLevel(101)", false);
+    g_pGame = &game;
+    Call(lua, "return getCameraInterior()", false);
+    Call(lua, "return getCameraDrunkLevel()", false);
+    Call(lua, "return setCameraDrunkLevel(101)", false);
+    Call(lua, "return getCameraGoggleEffect()", false);
+    Call(lua, "return setCameraGoggleEffect('nightvision')", false);
+    CWorld      world;
+    CPlayerInfo info;
+    Vision      vision;
+    game.world = &world;
+    game.info = &info;
+    g_pMultiplayer = &vision;
+    Call(lua, "return getCameraInterior() == 0 and getCameraDrunkLevel() == 0", true);
+    world.area = 12;
+    Call(lua, "return getCameraInterior() == 12", true);
+    Call(lua, "return setCameraDrunkLevel(237) and getCameraDrunkLevel() == 237", true);
+    Call(lua, "return getCameraGoggleEffect() == 'normal'", true);
+    Call(lua, "return setCameraGoggleEffect('thermalvision', false) and getCameraGoggleEffect() == 'thermalvision'", true);
+    Check(vision.thermal && !vision.night && !vision.noise, "thermal effect and noise flag reached multiplayer");
+    Call(lua, "return setCameraGoggleEffect('nightvision') and getCameraGoggleEffect() == 'nightvision'", true);
+    Check(!vision.thermal && vision.night && vision.noise, "night effect and default noise reached multiplayer");
+    Call(lua, "return setCameraGoggleEffect('unknown')", false);
+    Call(lua, "return setCameraGoggleEffect('normal') and getCameraGoggleEffect() == 'normal'", true);
+    g_pMultiplayer = nullptr;
+    game.world = nullptr;
+    game.info = nullptr;
 }
 
 int main()
@@ -253,6 +345,7 @@ int main()
     CLuaCameraDefs::m_pManager = &manager;
     Check(sdkCamera.clipWrites == 4 && sdkCamera.clipReads == 5 && !sdkCamera.objects && sdkCamera.vehicles,
           "absent SDK camera, client camera or manager never changes clipping");
+    CheckCameraServices(lua);
     lua_close(lua);
     std::printf("passed %u checks across %u Lua scripts, %zu-bit\n", checks, scriptCalls, sizeof(void*) * 8);
 }

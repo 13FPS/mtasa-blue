@@ -1,0 +1,447 @@
+// Exercise production camera bodies with controlled stream-in notifications, SDK rows and pool associations.
+#include <cmath>
+#include <cstdio>
+#include <functional>
+#include <stdexcept>
+#include <utility>
+#include <variant>
+
+using DWORD = unsigned long;
+enum eCamMode
+{
+    MODE_NONE,
+    MODE_FOLLOWPED,
+    MODE_CAM_ON_A_STRING,
+    MODE_FIXED
+};
+enum eClientEntityType
+{
+    CCLIENTPED,
+    CCLIENTPLAYER,
+    CCLIENTVEHICLE
+};
+constexpr float DEFAULT_FOV = 70.f;
+constexpr float FLOAT_EPSILON = 0.0001f;
+#include <CVector.h>
+constexpr float kPi = 3.14159265358979323846f;
+constexpr float PI = kPi;
+struct CEntitySAInterface
+{
+};
+struct CEntity
+{
+    CVector                     position;
+    CEntitySAInterface*         native = nullptr;
+    virtual CEntitySAInterface* GetInterface() { return native; }
+    CVector*                    GetPosition() { return &position; }
+};
+struct CPed : CEntity
+{
+    CEntitySAInterface* GetInterface() override { throw std::runtime_error("DE ped has no Classic interface"); }
+};
+struct CClientEntity
+{
+    CEntity*          game = nullptr;
+    eClientEntityType type = CCLIENTPED;
+    bool              deleting = false;
+    CVector           position;
+    void              GetPosition(CVector& out) { out = position; }
+    bool              IsBeingDeleted() const { return deleting; }
+    eClientEntityType GetType() const { return type; }
+    CEntity*          GetGameEntity() { return game; }
+    bool              IsStreamingCompatibleClass() const { return true; }
+};
+struct CClientStreamElement : CClientEntity
+{
+    unsigned              refs = 0, adds = 0, removes = 0;
+    std::function<void()> onFirst;
+    void                  AddStreamReference()
+    {
+        ++adds;
+        if (++refs == 1 && onFirst)
+            onFirst();
+    }
+    void RemoveStreamReference()
+    {
+        ++removes;
+        if (!refs)
+            throw std::runtime_error("removed an unowned reference");
+        --refs;
+    }
+};
+static bool g_pMultiplayer = true;
+struct CClientVehicle : CClientStreamElement
+{
+    CClientVehicle() { type = CCLIENTVEHICLE; }
+    unsigned reads = 0;
+    float    heading = 1.5707964f;
+    void     GetRotationRadians(CVector& rotation)
+    {
+        if (!g_pMultiplayer)
+            throw std::runtime_error("vehicle rotation converter unavailable");
+        ++reads;
+        rotation.fZ = heading;
+    }
+};
+struct CClientPed : CClientStreamElement
+{
+    float GetCurrentRotation() const { return 1.f; }
+};
+struct CClientPlayer : CClientPed
+{
+    CClientPlayer() { type = CCLIENTPLAYER; }
+    bool            IsLocalPlayer() const { return false; }
+    CClientVehicle* vehicle = nullptr;
+    CClientVehicle* GetOccupiedVehicle() { return vehicle; }
+};
+struct CCam
+{
+    CEntity* target = nullptr;
+    float    horizontal = 0.f, vertical = 0.f;
+    unsigned writes = 0;
+    void     SetDirection(float h, float v)
+    {
+        horizontal = h;
+        vertical = v;
+        ++writes;
+    }
+    CEntity* GetTargetEntity() const { return target; }
+};
+struct CCamera
+{
+    CCam*    row = nullptr;
+    CEntity* controlled = nullptr;
+    eCamMode mode = MODE_NONE;
+    int      style = 0;
+    unsigned takes = 0;
+    CCam*    otherRow = nullptr;
+    unsigned reads = 0;
+    unsigned GetActiveCam() { return reads++ && otherRow ? 1 : 0; }
+    CCam*    GetCam(unsigned index) const { return index == 0 ? row : otherRow; }
+    void     TakeControl(CEntity* entity, eCamMode newMode, int newStyle)
+    {
+        controlled = entity;
+        mode = newMode;
+        style = newStyle;
+        ++takes;
+    }
+    void TakeControl(CVector*, int) { controlled = nullptr; }
+    void RestoreWithJumpCut() { controlled = nullptr; }
+};
+struct CPools
+{
+    CPed*          ped = nullptr;
+    CClientEntity* result = nullptr;
+    DWORD*         native = nullptr;
+    unsigned       pedCalls = 0, nativeCalls = 0;
+    CClientEntity* GetPedClientEntity(CPed* p)
+    {
+        ++pedCalls;
+        return p == ped ? result : nullptr;
+    }
+    CClientEntity* GetClientEntity(DWORD* p)
+    {
+        ++nativeCalls;
+        return p == native ? result : nullptr;
+    }
+};
+struct CGame
+{
+    CPools* pools = nullptr;
+    CPools* GetPools() const { return pools; }
+};
+static CGame* g_pGame = nullptr;
+struct CClientCamera
+{
+    CCamera*       m_pCamera = nullptr;
+    CClientEntity* m_pFocusedEntity = nullptr;
+    CClientPlayer* m_pFocusedPlayer = nullptr;
+    CEntity*       m_pFocusedGameEntity = nullptr;
+    bool           m_bFixed = false, m_bInvalidated = false;
+    eCamMode       m_focusMode = MODE_NONE;
+    bool           m_smoothFocusTransition = false;
+    float          m_fRoll = 0.f, m_fFOV = DEFAULT_FOV;
+    int            m_matFixedMatrix = 0;
+    const CVector* center = nullptr;
+    float          heading = 0.f;
+    void           InvalidateCachedTransforms() {}
+    void           PersistViewModes() {}
+    int            AcquirePulseMatrix() const { return 0; }
+    void           UpdateCenterOfWorldFromFixedMatrix() {}
+    void           SetCenterOfWorldCached(const CVector* pos, float rotation)
+    {
+        center = pos;
+        heading = rotation;
+    }
+    bool                  IsInFixedMode() const { return m_bFixed; }
+    void                  SetFocus(CClientEntity*, eCamMode, bool = false);
+    void                  SetFocus(CClientPlayer*, eCamMode, bool = false);
+    void                  SetFocus(CVector*, bool);
+    void                  SetEntityFocus(CClientEntity*, eCamMode, bool);
+    void                  ReleaseFocusTarget();
+    void                  SetFocusToLocalPlayer();
+    void                  SetFocusToLocalPlayerImpl();
+    void                  Reset();
+    void                  UnreferencePlayer(CClientPlayer*);
+    void                  UnreferenceEntity(CClientEntity*);
+    void                  RestoreEntity(CClientEntity*);
+    void                  InvalidateEntity(CClientEntity*);
+    CClientEntity*        GetTargetEntity();
+    static CClientEntity* GetTargetEntity(CCam*);
+#include "CameraFocusDeclarations.inl"
+    void DoPulse();
+};
+struct CStaticFunctionDefinitions
+{
+    static bool                  SetCameraTarget(const CVector&);
+    static bool                  SetCameraTarget(CClientEntity*);
+    static inline CClientCamera* m_pCamera = nullptr;
+    static CClientEntity*        GetCameraTarget();
+};
+struct CLuaCameraDefs
+{
+    static std::variant<CClientEntity*, bool> GetCameraTarget();
+};
+#include "CameraFocus.inl"
+
+struct Fixture
+{
+    CPed           gamePed;
+    CEntity        gameCar, nextCar;
+    CClientPlayer  player;
+    CClientVehicle first, second;
+    CCamera        sdk;
+    CClientCamera  camera;
+    Fixture()
+    {
+        camera.m_pCamera = &sdk;
+        g_pMultiplayer = true;
+        g_pGame = nullptr;
+    }
+};
+static void Check(bool value, const char* message)
+{
+    if (!value)
+        throw std::runtime_error(message);
+}
+template <class Fn>
+static int Run(const char* name, Fn test)
+{
+    try
+    {
+        Fixture f;
+        test(f);
+        std::printf("PASS %s\n", name);
+        return 0;
+    }
+    catch (const std::exception& e)
+    {
+        std::printf("FAIL %s -- %s\n", name, e.what());
+        return 1;
+    }
+}
+int main()
+{
+    int failures = 0;
+    failures += Run("pending-player",
+                    [](Fixture& f)
+                    {
+                        f.camera.SetFocus(&f.player, MODE_CAM_ON_A_STRING, true);
+                        for (int i = 0; i != 3; ++i)
+                            f.camera.DoPulse();
+                        Check(f.player.refs == 1 && f.player.adds == 1 && f.sdk.takes == 0, "pending focus retained exactly one reference");
+                        f.player.game = &f.gamePed;
+                        f.camera.RestoreEntity(&f.player);
+                        f.camera.RestoreEntity(&f.player);
+                        Check(f.sdk.controlled == &f.gamePed && f.sdk.mode == MODE_FOLLOWPED && f.sdk.style == 1 && f.sdk.takes == 1,
+                              "late restore applied the original request once");
+                        f.camera.InvalidateEntity(&f.player);
+                        f.camera.DoPulse();
+                        Check(!f.camera.center && !f.camera.m_pFocusedGameEntity && f.player.refs == 1, "stream-out discarded the old native target");
+                        f.camera.RestoreEntity(&f.player);
+                        Check(f.sdk.takes == 2 && f.sdk.style == 1 && f.player.adds == 1, "stream-in rebound without reference churn");
+                    });
+    failures += Run("pending-cancellation",
+                    [](Fixture& f)
+                    {
+                        f.camera.SetFocus(&f.first, MODE_FIXED);
+                        f.camera.SetFocus(&f.second, MODE_FIXED);
+                        f.camera.RestoreEntity(&f.first);
+                        Check(!f.first.refs && f.second.refs == 1 && !f.sdk.takes, "retarget retired the pending actor");
+                        CVector pos;
+                        f.camera.SetFocus(&pos, false);
+                        f.second.game = &f.nextCar;
+                        f.camera.RestoreEntity(&f.second);
+                        Check(!f.second.refs && f.camera.IsInFixedMode() && !f.sdk.takes, "fixed camera canceled delayed focus");
+                        f.camera.SetFocus(&f.first, MODE_FIXED);
+                        f.camera.Reset();
+                        Check(!f.first.refs, "reset released pending focus");
+                    });
+    failures += Run("synchronous-stream-in",
+                    [](Fixture& f)
+                    {
+                        f.first.onFirst = [&]
+                        {
+                            f.first.game = &f.gameCar;
+                            f.camera.RestoreEntity(&f.first);
+                        };
+                        f.camera.SetFocus(&f.first, MODE_FIXED, true);
+                        f.camera.SetFocus(&f.first, MODE_CAM_ON_A_STRING);
+                        Check(f.first.adds == 1 && !f.first.removes && f.sdk.takes == 2 && f.sdk.style == 2 && f.sdk.mode == MODE_CAM_ON_A_STRING,
+                              "reselecting a live target updates control without streaming churn");
+                        f.camera.UnreferenceEntity(&f.first);
+                        Check(!f.first.refs && !f.sdk.controlled && !f.camera.m_pFocusedGameEntity, "destroyed target was released");
+                    });
+    failures += Run("reentrant-retarget",
+                    [](Fixture& f)
+                    {
+                        f.player.game = &f.gamePed;
+                        f.second.game = &f.nextCar;
+                        f.player.onFirst = [&] { f.camera.SetFocus(&f.second, MODE_CAM_ON_A_STRING); };
+                        f.camera.SetFocus(&f.player, MODE_FOLLOWPED);
+                        f.camera.DoPulse();
+                        Check(!f.player.refs && f.second.refs == 1 && !f.camera.m_pFocusedPlayer && f.sdk.controlled == &f.nextCar && f.sdk.takes == 1,
+                              "an event's new target survived the outer request");
+                    });
+    failures += Run("fixed-camera-during-pulse",
+                    [](Fixture& f)
+                    {
+                        f.player.game = &f.gamePed;
+                        f.camera.SetFocus(&f.player, MODE_FOLLOWPED);
+                        f.player.vehicle = &f.second;
+                        f.second.onFirst = [&]
+                        {
+                            CVector pos;
+                            f.camera.SetFocus(&pos, false);
+                            f.camera.m_matFixedMatrix = 72;
+                        };
+                        f.camera.DoPulse();
+                        Check(f.camera.IsInFixedMode() && f.camera.m_matFixedMatrix == 72 && !f.second.refs && !f.camera.m_pFocusedPlayer,
+                              "vehicle stream-in callback retained its new fixed matrix and canceled the follow request");
+                    });
+    failures += Run("occupied-vehicle-change",
+                    [](Fixture& f)
+                    {
+                        f.first.game = &f.gameCar;
+                        f.second.game = &f.nextCar;
+                        f.player.vehicle = &f.first;
+                        f.camera.SetFocus(&f.player, MODE_CAM_ON_A_STRING);
+                        f.player.vehicle = &f.second;
+                        f.camera.DoPulse();
+                        Check(f.sdk.controlled == &f.nextCar && !f.first.refs && f.second.refs == 1 && f.camera.center == &f.nextCar.position,
+                              "a direct seat transfer retargeted the actual vehicle");
+                        f.camera.UnreferencePlayer(&f.player);
+                        Check(!f.second.refs && !f.camera.m_pFocusedPlayer && !f.sdk.controlled, "departing player released its occupied vehicle");
+                    });
+    failures += Run("vehicle-heading",
+                    [](Fixture& f)
+                    {
+                        f.first.game = &f.gameCar;
+                        f.camera.SetFocus(&f.first, MODE_CAM_ON_A_STRING);
+                        f.camera.DoPulse();
+                        Check(f.camera.heading == f.first.heading && f.first.reads == 1, "the world center preserved vehicle radians");
+                        g_pMultiplayer = false;
+                        f.camera.DoPulse();
+                        Check(f.first.reads == 1, "unpublished conversion service was not called");
+                    });
+    failures += Run("lua-ped-target",
+                    [](Fixture& f)
+                    {
+                        CGame  game;
+                        CPools pools;
+                        CCam   row;
+                        g_pGame = &game;
+                        game.pools = &pools;
+                        row.target = pools.ped = &f.gamePed;
+                        pools.result = &f.player;
+                        f.sdk.row = &row;
+                        CStaticFunctionDefinitions::m_pCamera = &f.camera;
+                        Check(std::get<CClientEntity*>(CLuaCameraDefs::GetCameraTarget()) == &f.player, "registered ped returned its current client");
+                        pools.result = nullptr;
+                        Check(std::get<bool>(CLuaCameraDefs::GetCameraTarget()) == false && pools.pedCalls == 2 && pools.nativeCalls == 0,
+                              "invalidated association returned false");
+                    });
+    failures += Run("orbit-one-row",
+                    [](Fixture& f)
+                    {
+                        CGame  game;
+                        CPools pools;
+                        CCam   first, second;
+                        g_pGame = &game;
+                        game.pools = &pools;
+                        f.sdk.row = &first;
+                        f.sdk.otherRow = &second;
+                        CEntitySAInterface native;
+                        f.gameCar.native = &native;
+                        first.target = &f.gameCar;
+                        pools.native = reinterpret_cast<DWORD*>(&native);
+                        pools.result = &f.player;
+                        f.player.position = CVector(1, 2, 3);
+                        CStaticFunctionDefinitions::m_pCamera = &f.camera;
+                        Check(CStaticFunctionDefinitions::SetCameraTarget(CVector(2, 2, 3.6f)) && first.writes == 1 && !second.writes && f.sdk.reads == 1 &&
+                                  std::abs(first.horizontal + kPi) < 0.00001f && std::abs(first.vertical) < 0.00001f,
+                              "orbit angles use the player's raised origin and the row that supplied the target");
+                    });
+    failures += Run("orbit-unavailable",
+                    [](Fixture& f)
+                    {
+                        CGame  game;
+                        CPools pools;
+                        CCam   row;
+                        g_pGame = &game;
+                        game.pools = &pools;
+                        CStaticFunctionDefinitions::m_pCamera = &f.camera;
+                        f.camera.m_pCamera = nullptr;
+                        Check(!CStaticFunctionDefinitions::SetCameraTarget(CVector(1, 2, 3)), "unpublished camera returned false");
+                        f.camera.m_pCamera = &f.sdk;
+                        Check(!CStaticFunctionDefinitions::SetCameraTarget(CVector(1, 2, 3)), "missing row returned false");
+                        f.sdk.row = &row;
+                        Check(!CStaticFunctionDefinitions::SetCameraTarget(CVector(1, 2, 3)), "missing row target returned false");
+                        row.target = pools.ped = &f.gamePed;
+                        pools.result = &f.player;
+                        Check(!CStaticFunctionDefinitions::SetCameraTarget(CVector(0, 0, 0.6f)), "coincident orbit target returned false");
+                        Check(!CStaticFunctionDefinitions::SetCameraTarget(CVector(NAN, 1, 2)), "nonfinite input returned false");
+                        f.player.position.fX = NAN;
+                        Check(!CStaticFunctionDefinitions::SetCameraTarget(CVector(1, 2, 3)) && !row.writes, "unusable target pose did not update direction");
+                        f.camera.m_bFixed = true;
+                        f.player.position.fX = 0;
+                        Check(!CStaticFunctionDefinitions::SetCameraTarget(CVector(1, 2, 3)) && !row.writes, "fixed camera refused an orbit request");
+                    });
+    failures += Run("script-entity-focus",
+                    [](Fixture& f)
+                    {
+                        CStaticFunctionDefinitions::m_pCamera = &f.camera;
+                        f.camera.m_pCamera = nullptr;
+                        Check(!CStaticFunctionDefinitions::SetCameraTarget(&f.first) && !f.first.refs, "unpublished camera rejected an entity request");
+                        f.camera.m_pCamera = &f.sdk;
+                        Check(CStaticFunctionDefinitions::SetCameraTarget(&f.first) && CStaticFunctionDefinitions::SetCameraTarget(&f.first) &&
+                                  f.first.adds == 1 && f.first.refs == 1 && !f.first.removes,
+                              "a repeated script request retained its single pending claim");
+                        f.first.game = &f.gameCar;
+                        f.camera.RestoreEntity(&f.first);
+                        Check(f.sdk.controlled == &f.gameCar, "the streamed-in script target received control");
+                    });
+    failures += Run("lua-other-target",
+                    [](Fixture& f)
+                    {
+                        CGame              game;
+                        CPools             pools;
+                        CCam               row;
+                        CEntitySAInterface native;
+                        pools.native = reinterpret_cast<DWORD*>(&native);
+                        pools.result = &f.second;
+                        f.gameCar.native = &native;
+                        g_pGame = &game;
+                        game.pools = &pools;
+                        row.target = &f.gameCar;
+                        CStaticFunctionDefinitions::m_pCamera = &f.camera;
+                        Check(!std::get<bool>(CLuaCameraDefs::GetCameraTarget()), "absent row returned false");
+                        f.sdk.row = &row;
+                        Check(std::get<CClientEntity*>(CLuaCameraDefs::GetCameraTarget()) == &f.second, "registered non-ped used the legacy lookup");
+                        f.gameCar.native = nullptr;
+                        Check(!std::get<bool>(CLuaCameraDefs::GetCameraTarget()) && pools.nativeCalls == 1, "null interface avoided the lookup");
+                        f.camera.m_bFixed = true;
+                        Check(!std::get<bool>(CLuaCameraDefs::GetCameraTarget()) && pools.pedCalls == 0, "fixed mode returned false");
+                    });
+    return failures != 0;
+}

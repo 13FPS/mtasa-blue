@@ -27,10 +27,10 @@ public:
     static CLuaMultiReturn<float, float, float, float, float, float, float, float> GetCameraMatrix();
     static CMatrix                                                                 OOP_GetCameraMatrix();
     static std::variant<CClientEntity*, bool>                                      GetCameraTarget();
-    static unsigned char                                                           GetCameraInterior();
-    static std::string                                                             GetCameraGoggleEffect();
+    static std::variant<unsigned char, bool>                                       GetCameraInterior();
+    static std::variant<std::string, bool>                                         GetCameraGoggleEffect();
     LUA_DECLARE(GetCameraFieldOfView);
-    static unsigned char GetCameraDrunkLevel();
+    static std::variant<unsigned char, bool> GetCameraDrunkLevel();
 
     // Cam set funcs
     LUA_DECLARE(SetCameraMatrix);

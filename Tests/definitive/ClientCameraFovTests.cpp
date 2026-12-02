@@ -269,6 +269,8 @@ struct CClientPed : CClientEntity
     float           GetCurrentRotation() { std::abort(); }
     CClientVehicle* GetOccupiedVehicle() { std::abort(); }
 };
+using CClientPlayer = CClientPed;
+static constexpr bool g_pMultiplayer = false;
 #endif
 
 struct CClientCamera
@@ -280,6 +282,9 @@ struct CClientCamera
     CClientEntity* m_pFocusedEntity = nullptr;
     CClientEntity* m_pFocusedGameEntity = nullptr;
     void           SetFocus(CClientPed*, eCamMode) { std::abort(); }
+    eCamMode       m_focusMode = MODE_NONE;
+    bool           m_smoothFocusTransition = false;
+    void           SetEntityFocus(CClientEntity*, eCamMode, bool) { std::abort(); }
     void           SetCenterOfWorldCached(CVector* position, float)
     {
         if (position)

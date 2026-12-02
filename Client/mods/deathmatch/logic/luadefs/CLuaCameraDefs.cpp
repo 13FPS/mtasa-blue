@@ -143,29 +143,31 @@ std::variant<CClientEntity*, bool> CLuaCameraDefs::GetCameraTarget()
     return false;
 }
 
-unsigned char CLuaCameraDefs::GetCameraInterior()
+std::variant<unsigned char, bool> CLuaCameraDefs::GetCameraInterior()
 {
-    unsigned char ucInterior;
-    CStaticFunctionDefinitions::GetCameraInterior(ucInterior);
-    return ucInterior;
+    unsigned char interior;
+    if (CStaticFunctionDefinitions::GetCameraInterior(interior))
+        return interior;
+    return false;
 }
 
-std::string CLuaCameraDefs::GetCameraGoggleEffect()
+std::variant<std::string, bool> CLuaCameraDefs::GetCameraGoggleEffect()
 {
-    bool bNightVision = g_pMultiplayer->IsNightVisionEnabled();
-    bool bThermalVision = g_pMultiplayer->IsThermalVisionEnabled();
-
-    if (bNightVision)
-        return "nightvision";
-    else if (bThermalVision)
-        return "thermalvision";
-    else
-        return "normal";
+    if (!g_pMultiplayer)
+        return false;
+    if (g_pMultiplayer->IsNightVisionEnabled())
+        return std::string("nightvision");
+    if (g_pMultiplayer->IsThermalVisionEnabled())
+        return std::string("thermalvision");
+    return std::string("normal");
 }
 
-unsigned char CLuaCameraDefs::GetCameraDrunkLevel()
+std::variant<unsigned char, bool> CLuaCameraDefs::GetCameraDrunkLevel()
 {
-    return g_pGame->GetPlayerInfo()->GetCamDrunkLevel();
+    auto* playerInfo = g_pGame ? g_pGame->GetPlayerInfo() : nullptr;
+    if (playerInfo)
+        return playerInfo->GetCamDrunkLevel();
+    return false;
 }
 
 int CLuaCameraDefs::SetCameraMatrix(lua_State* luaVM)
@@ -448,7 +450,9 @@ int CLuaCameraDefs::SetCameraGoggleEffect(lua_State* luaVM)
     argStream.ReadString(strMode);
     argStream.ReadBool(bNoiseEnabled, true);
 
-    if (!argStream.HasErrors())
+    if (argStream.HasErrors())
+        m_pScriptDebugging->LogCustom(luaVM, argStream.GetFullErrorMessage());
+    else if (g_pMultiplayer)
     {
         bool bSuccess = false;
 
@@ -480,8 +484,6 @@ int CLuaCameraDefs::SetCameraGoggleEffect(lua_State* luaVM)
             return 1;
         }
     }
-    else
-        m_pScriptDebugging->LogCustom(luaVM, argStream.GetFullErrorMessage());
 
     lua_pushboolean(luaVM, false);
     return 1;
@@ -492,7 +494,9 @@ bool CLuaCameraDefs::SetCameraDrunkLevel(short drunkLevel)
     if (drunkLevel < 0 || drunkLevel > 255)
         throw std::invalid_argument("Invalid range (0-255)");
 
-    CPlayerInfo* pPlayerInfo = g_pGame->GetPlayerInfo();
+    CPlayerInfo* pPlayerInfo = g_pGame ? g_pGame->GetPlayerInfo() : nullptr;
+    if (!pPlayerInfo)
+        return false;
     pPlayerInfo->SetCamDrunkLevel(static_cast<unsigned char>(drunkLevel));
 
     return true;

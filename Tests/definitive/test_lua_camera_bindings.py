@@ -91,7 +91,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", choices=("x64", "x86"), default="x64")
     parser.add_argument("--clip-reference", help="Replace only the two Lua clip callbacks with their definitions from this Git commit")
+    parser.add_argument("--services-reference", help="Run the camera service checks against these historical Lua callbacks")
     args = parser.parse_args()
+    if args.services_reference and not re.fullmatch(r"[a-fA-F0-9]{7,40}", args.services_reference):
+        parser.error("Expected a hexadecimal commit ID")
     if args.clip_reference and not re.fullmatch(r"[0-9a-fA-F]{7,40}", args.clip_reference):
         parser.error("Expected a hexadecimal commit ID")
     output = ROOT / "Build/mta-lua-camera-bindings" / uuid4().hex
@@ -155,8 +158,30 @@ def main():
                 [definition(camera, sig) for sig in camera_methods] + [definition(static, "bool CStaticFunctionDefinitions::FadeCamera("),
                  definition(callbacks, "int CLuaCameraDefs::FadeCamera("), definition(clip, "int CLuaCameraDefs::SetCameraClip("),
                  definition(clip, "int CLuaCameraDefs::GetCameraClip(")]))
+            services = callbacks
+            if args.services_reference:
+                ref = subprocess.check_output(["git", "show", f"{args.services_reference}:{callback_path}"], cwd=ROOT)
+                record.update(servicesReference=args.services_reference, servicesSha256=hashlib.sha256(ref).hexdigest())
+                services = ref.decode("utf-8-sig").replace("\r\n", "\n")
+            names = ("GetCameraInterior", "GetCameraDrunkLevel", "GetCameraGoggleEffect", "SetCameraGoggleEffect", "SetCameraDrunkLevel")
+            service_methods, declarations = [], []
+            for name in names:
+                signature = re.search(r"^([^\n]+) CLuaCameraDefs::" + name + r"\(([^)]*)\)", services, re.M)
+                declarations.append("static " + signature[1] + " " + name + "(" + signature[2] + ");")
+                service_methods.append(definition(services, signature[0]))
+            with (work / "Binding.inl").open("a") as generated:
+                generated.write("\n" + definition(static, "bool CStaticFunctionDefinitions::GetCameraInterior(") + "\n" + "\n".join(service_methods))
+            (work / "CameraServiceDeclarations.inl").write_text("\n".join(declarations))
+            lua_shared = "Shared/mods/deathmatch/logic/lua/"
+            push = source(lua_shared + "LuaBasic.h")
+            parser_source = source(lua_shared + "CLuaFunctionParser.h")
+            (work / "CameraScalarPush.inl").write_text("\n".join(definition(push, "inline void Push(lua_State* L, " + value)
+                                                                for value in ("int value)", "bool value)", "const std::string& value)")))
+            (work / "CameraPushResult.inl").write_text("template <typename... Ts>\n" +
+                definition(parser_source, "int PushResult(lua_State* L, const std::variant<Ts...>& result)") +
+                "\ntemplate <typename T>\n" + definition(parser_source, "int PushResult(lua_State* L, const T& value)"))
             reader_methods = ("CScriptArgReader(lua_State* luaVM)", "~CScriptArgReader()", "template <typename T>\n    void ReadNumber(",
-                              "template <typename T, typename U>\n    void ReadNumber(", "void ReadBool(bool& bOutValue)",
+                              "template <typename T, typename U>\n    void ReadNumber(", "void ReadString(SString& outValue,", "void ReadBool(bool& bOutValue)",
                               "void ReadBool(bool& bOutValue, const bool bDefaultValue)", "void SetTypeError(", "void SetCustomError(",
                               "bool IsReadFunctionPending() const", "bool HasErrors(")
             (work / "Reader.inl").write_text("\n".join(definition(reader, sig) for sig in reader_methods))

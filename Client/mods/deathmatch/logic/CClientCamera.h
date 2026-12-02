@@ -62,7 +62,7 @@ public:
 
         m_fFOV = fFOV;
     }
-    void SetOrbitTarget(const CVector& vecPosition);
+    bool SetOrbitTarget(const CVector& vecPosition);
     void AttachTo(CClientEntity* pElement);
 
     void FadeIn(float fTime);
@@ -102,12 +102,15 @@ private:
     CClientCamera(CClientManager* pManager);
     ~CClientCamera();
 
-    static bool StaticProcessFixedCamera(CCam* pCam);
-    bool        ProcessFixedCamera(CCam* pCam);
-    void        SetFocus(CVector* vecTarget, bool bSmoothTransition);
-    bool        GetGtaMatrix(CMatrix& matrix, float& fov) const;
-    void        SetGtaMatrix(const CMatrix& matInNew, CCam* pCam = NULL) const;
+    static CClientEntity* GetTargetEntity(CCam* row);
+    static bool           StaticProcessFixedCamera(CCam* pCam);
+    bool                  ProcessFixedCamera(CCam* pCam);
+    void                  SetFocus(CVector* vecTarget, bool bSmoothTransition);
+    bool                  GetGtaMatrix(CMatrix& matrix, float& fov) const;
+    void                  SetGtaMatrix(const CMatrix& matInNew, CCam* pCam = NULL) const;
 
+    void           SetEntityFocus(CClientEntity* pEntity, eCamMode mode, bool smoothTransition);
+    void           ReleaseFocusTarget();
     void           SetFocusToLocalPlayerImpl();
     void           InvalidateCachedTransforms() const;
     void           SetCenterOfWorldCached(const CVector* pPosition, float fRotationRadians);
@@ -126,7 +129,8 @@ private:
     CClientPlayerPtr m_pFocusedPlayer;
     CClientEntityPtr m_pFocusedEntity;
     CEntity*         m_pFocusedGameEntity;
-    bool             m_bInvalidated;
+    eCamMode         m_focusMode = MODE_NONE;
+    bool             m_smoothFocusTransition = false;
 
     bool                 m_bFixed;
     EFixedCameraModeType m_FixedCameraMode;

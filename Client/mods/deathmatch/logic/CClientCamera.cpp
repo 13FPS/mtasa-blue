@@ -132,7 +132,6 @@ CClientCamera::CClientCamera(CClientManager* pManager) : ClassInit(this), CClien
     m_pFocusedPlayer = NULL;
     m_pFocusedEntity = NULL;
     m_pFocusedGameEntity = NULL;
-    m_bInvalidated = false;
     m_bFixed = false;
     m_fRoll = 0.0f;
     m_fFOV = DEFAULT_FOV;
@@ -229,6 +228,7 @@ CClientCamera::~CClientCamera()
         // Restore the camera to the local player
         SetFocusToLocalPlayerImpl();
     }
+    ReleaseFocusTarget();
     CClientEntityRefManager::RemoveEntityRefs(0, &m_pFocusedPlayer, &m_pFocusedEntity, NULL);
 }
 
@@ -238,69 +238,40 @@ void CClientCamera::DoPulse()
 
     InvalidateCachedTransforms();
 
-    // If we're fixed, force the target vector
+    if (CClientPlayer* player = m_pFocusedPlayer; player && !m_bFixed)
+    {
+        CClientVehicle* vehicle = player->GetOccupiedVehicle();
+        CClientEntity*  target = vehicle ? static_cast<CClientEntity*>(vehicle) : player;
+        if (m_pFocusedEntity != target)
+            SetEntityFocus(target, m_focusMode, m_smoothFocusTransition);
+    }
+
+    // Streaming in a new player vehicle can run Lua and switch to a fixed
+    // camera. Read the current mode after that callback to preserve its pose.
     if (m_bFixed)
     {
         UpdateCenterOfWorldFromFixedMatrix();
     }
     else
     {
-        // If we aren't invalidated
-        if (!m_bInvalidated)
+        // The vehicle's rotation getter uses the multiplayer Euler converter.
+        if (g_pMultiplayer && m_pFocusedEntity && m_pFocusedGameEntity)
         {
-            // If we got the camera behind a player but no focused entity
-            if (m_pFocusedPlayer)
+            float      rotation = 0.0f;
+            const auto type = m_pFocusedEntity->GetType();
+            if (type == CCLIENTVEHICLE)
             {
-                if (m_pFocusedEntity)
-                {
-                    // Is the focused entity a vehicle, but the player doesn't have any occupied?
-                    CClientVehicle* pVehicle = m_pFocusedPlayer->GetOccupiedVehicle();
-                    if (m_pFocusedEntity->GetType() == CCLIENTVEHICLE)
-                    {
-                        if (!pVehicle)
-                        {
-                            SetFocus(m_pFocusedPlayer, MODE_CAM_ON_A_STRING);
-                        }
-                    }
-                    else if (pVehicle)
-                    {
-                        SetFocus(m_pFocusedPlayer, MODE_CAM_ON_A_STRING);
-                    }
-                }
-                else
-                {
-                    SetFocus(m_pFocusedPlayer, MODE_CAM_ON_A_STRING);
-                }
+                CVector angles;
+                static_cast<CClientVehicle*>((CClientEntity*)m_pFocusedEntity)->GetRotationRadians(angles);
+                rotation = angles.fZ;
             }
+            else if (type == CCLIENTPED || type == CCLIENTPLAYER)
+                rotation = static_cast<CClientPed*>((CClientEntity*)m_pFocusedEntity)->GetCurrentRotation();
 
-            // Make sure the world center is where the camera is
-            if (m_pFocusedGameEntity)
-            {
-                // Make sure we have the proper rotation for what we're spectating
-                float fRotation = 0;
-                if (m_pFocusedEntity)
-                {
-                    eClientEntityType eType = m_pFocusedEntity->GetType();
-                    if (eType == CCLIENTVEHICLE)
-                    {
-                        CVector vecVehicleRotation;
-                        static_cast<CClientVehicle*>((CClientEntity*)m_pFocusedEntity)->GetRotationRadians(vecVehicleRotation);
-                        fRotation = vecVehicleRotation.fZ * 3.14159f / 180;
-                    }
-                    else if (eType == CCLIENTPED || eType == CCLIENTPLAYER)
-                    {
-                        fRotation = static_cast<CClientPed*>((CClientEntity*)m_pFocusedEntity)->GetCurrentRotation();
-                    }
-                }
-
-                // Set the new world center/rotation
-                SetCenterOfWorldCached(m_pFocusedGameEntity->GetPosition(), fRotation);
-            }
-            else
-            {
-                SetCenterOfWorldCached(NULL, 0.0f);
-            }
+            SetCenterOfWorldCached(m_pFocusedGameEntity->GetPosition(), rotation);
         }
+        else
+            SetCenterOfWorldCached(nullptr, 0.0f);
 
         // Save this so position or rotation is preserved when changing to fixed mode
         m_matFixedMatrix = AcquirePulseMatrix();
@@ -496,34 +467,34 @@ void CClientCamera::SetFixedTarget(const CVector& vecPosition, float fRoll)
 //
 // Make player 'orbit camera' rotate to face this point
 //
-void CClientCamera::SetOrbitTarget(const CVector& vecPosition)
+bool CClientCamera::SetOrbitTarget(const CVector& vecPosition)
 {
-    if (m_pCamera)
-    {
-        CClientEntity* pCameraTarget = GetTargetEntity();
+    if (!m_pCamera || m_bFixed || !vecPosition.IsValid())
+        return false;
 
-        if (pCameraTarget != nullptr)
-        {
-            CVector vecTargetPosition;
-            pCameraTarget->GetPosition(vecTargetPosition);
-            if (pCameraTarget->GetType() == CCLIENTPLAYER)
-                vecTargetPosition.fZ += 0.6f;
+    // Resolve the target and apply both angles on the same camera row. The
+    // selector can change while looking up the target in its pool.
+    CCam*          row = m_pCamera->GetCam(m_pCamera->GetActiveCam());
+    CClientEntity* target = GetTargetEntity(row);
+    if (!target)
+        return false;
 
-            CVector vecDirection = vecPosition - vecTargetPosition;
-            if (vecDirection.Length() <= FLOAT_EPSILON)
-                return;
-            vecDirection.Normalize();
+    CVector origin;
+    target->GetPosition(origin);
+    if (!origin.IsValid())
+        return false;
+    if (target->GetType() == CCLIENTPLAYER)
+        origin.fZ += 0.6f;
 
-            float fAngleHorz = -atan2(vecDirection.fX, vecDirection.fY) - PI / 2;
-            float fAngleVert = asin(vecDirection.fZ);
+    const double x = static_cast<double>(vecPosition.fX) - origin.fX;
+    const double y = static_cast<double>(vecPosition.fY) - origin.fY;
+    const double z = static_cast<double>(vecPosition.fZ) - origin.fZ;
+    const double horizontal = std::hypot(x, y);
+    if (std::hypot(horizontal, z) <= FLOAT_EPSILON)
+        return false;
 
-            CCam* pCam = m_pCamera->GetCam(m_pCamera->GetActiveCam());
-            if (!pCam)
-                return;
-
-            pCam->SetDirection(fAngleHorz, fAngleVert);
-        }
-    }
+    row->SetDirection(static_cast<float>(-std::atan2(x, y) - kPi / 2), static_cast<float>(std::atan2(z, horizontal)));
+    return true;
 }
 
 void CClientCamera::AttachTo(CElement* pElement)
@@ -577,58 +548,8 @@ void CClientCamera::SetFocus(CClientEntity* pEntity, eCamMode eMode, bool bSmoot
     if (!m_pCamera)
         return;
 
-    // Should we attach to an entity, or set the camera to free?
-    if (pEntity)
-    {
-        if (pEntity->IsBeingDeleted())
-        {
-            SetFocusToLocalPlayer();
-            return;
-        }
-
-        eClientEntityType eType = pEntity->GetType();
-
-        // Remove stream reference from the previous target
-        if (m_pFocusedEntity && m_pFocusedEntity->IsStreamingCompatibleClass())
-            static_cast<CClientStreamElement*>((CClientEntity*)m_pFocusedEntity)->RemoveStreamReference();
-
-        // Add stream reference for our new target
-        if (pEntity && pEntity->IsStreamingCompatibleClass())
-            static_cast<CClientStreamElement*>(pEntity)->AddStreamReference();
-
-        CEntity* pGameEntity = pEntity->GetGameEntity();
-        if (pGameEntity)
-        {
-            // Set the switch style
-            int iSwitchStyle = 2;
-            if (bSmoothTransition)
-            {
-                iSwitchStyle = 1;
-            }
-
-            // Hacky, used to follow peds
-            if (eMode == MODE_CAM_ON_A_STRING && (eType == CCLIENTPED || eType == CCLIENTPLAYER))
-                eMode = MODE_FOLLOWPED;
-
-            // Do it
-            m_pCamera->TakeControl(pGameEntity, eMode, iSwitchStyle);
-
-            // Store
-            m_pFocusedEntity = pEntity;
-            m_pFocusedGameEntity = pGameEntity;
-            m_bFixed = false;
-        }
-    }
-    else
-    {
-        // ## TODO ## : Don't attach to anything (free camera controlled by SetPosition and SetRotation)
-        // Restore the camera to the local player at the moment
-        SetFocusToLocalPlayer();
-    }
-
-    m_fRoll = 0.0f;
-    m_fFOV = DEFAULT_FOV;
-    InvalidateCachedTransforms();
+    m_pFocusedPlayer = nullptr;
+    SetEntityFocus(pEntity, eMode, bSmoothTransition);
 }
 
 void CClientCamera::SetFocus(CClientPlayer* pPlayer, eCamMode eMode, bool bSmoothTransition)
@@ -636,38 +557,59 @@ void CClientCamera::SetFocus(CClientPlayer* pPlayer, eCamMode eMode, bool bSmoot
     if (!m_pCamera)
         return;
 
-    // Should we attach to a player, or set the camera to free?
-    if (pPlayer)
+    if (!pPlayer || pPlayer->IsBeingDeleted())
     {
-        if (pPlayer->IsBeingDeleted())
-        {
-            SetFocus(reinterpret_cast<CClientEntity*>(NULL), MODE_NONE, bSmoothTransition);
-            return;
-        }
-
-        // Attach the camera to the player vehicle if in a vehicle. To the player model otherwise
-        CClientVehicle* pVehicle = pPlayer->GetOccupiedVehicle();
-        if (pVehicle)
-        {
-            SetFocus(pVehicle, eMode, bSmoothTransition);
-        }
-        else
-        {
-            // Cast it so we don't call ourselves...
-            SetFocus(static_cast<CClientEntity*>(pPlayer), eMode, bSmoothTransition);
-        }
-    }
-    else
-    {
-        SetFocus(reinterpret_cast<CClientEntity*>(NULL), MODE_NONE, bSmoothTransition);
+        SetFocusToLocalPlayer();
+        return;
     }
 
-    // Store the player we focused
     m_pFocusedPlayer = pPlayer;
+    CClientVehicle* vehicle = pPlayer->GetOccupiedVehicle();
+    SetEntityFocus(vehicle ? static_cast<CClientEntity*>(vehicle) : pPlayer, eMode, bSmoothTransition);
+}
+
+void CClientCamera::SetEntityFocus(CClientEntity* pEntity, eCamMode mode, bool smoothTransition)
+{
+    if (!pEntity || pEntity->IsBeingDeleted())
+    {
+        SetFocusToLocalPlayer();
+        return;
+    }
+
+    const bool changed = m_pFocusedEntity != pEntity;
+    const bool hadGameFocus = m_bFixed || m_pFocusedGameEntity;
+    if (changed)
+        ReleaseFocusTarget();
+
+    m_pFocusedEntity = pEntity;
+    m_pFocusedGameEntity = nullptr;
+    m_focusMode = mode;
+    m_smoothFocusTransition = smoothTransition;
+    m_bFixed = false;
     m_fRoll = 0.0f;
     m_fFOV = DEFAULT_FOV;
-    m_bFixed = false;
     InvalidateCachedTransforms();
+
+    // A first reference may synchronously stream in this target, run Lua and
+    // change focus again. Publish ownership before requesting the reference.
+    if (changed && pEntity->IsStreamingCompatibleClass())
+        static_cast<CClientStreamElement*>(pEntity)->AddStreamReference();
+
+    if (m_pFocusedEntity == pEntity && !m_pFocusedGameEntity)
+    {
+        RestoreEntity(pEntity);
+        if (!m_pFocusedGameEntity && hadGameFocus)
+            SetFocusToLocalPlayerImpl();
+    }
+}
+
+void CClientCamera::ReleaseFocusTarget()
+{
+    if (m_pFocusedEntity && m_pFocusedEntity->IsStreamingCompatibleClass())
+        static_cast<CClientStreamElement*>((CClientEntity*)m_pFocusedEntity)->RemoveStreamReference();
+
+    m_pFocusedEntity = nullptr;
+    m_pFocusedGameEntity = nullptr;
 }
 
 void CClientCamera::SetFocus(CVector* vecTarget, bool bSmoothTransition)
@@ -685,12 +627,8 @@ void CClientCamera::SetFocus(CVector* vecTarget, bool bSmoothTransition)
 
     *vecTarget = sanitizedTarget;
 
-    if (m_pFocusedEntity && m_pFocusedEntity->IsStreamingCompatibleClass())
-        static_cast<CClientStreamElement*>((CClientEntity*)m_pFocusedEntity)->RemoveStreamReference();
-    m_pFocusedEntity = nullptr;
-    m_pFocusedGameEntity = nullptr;
+    ReleaseFocusTarget();
     m_pFocusedPlayer = nullptr;
-    m_bInvalidated = false;
 
     int iSwitchStyle = 2;
     if (bSmoothTransition)
@@ -711,13 +649,8 @@ void CClientCamera::SetFocusToLocalPlayer()
 
 void CClientCamera::Reset()
 {
-    // Remove stream reference from the previous target
-    if (m_pFocusedEntity && m_pFocusedEntity->IsStreamingCompatibleClass())
-        static_cast<CClientStreamElement*>((CClientEntity*)m_pFocusedEntity)->RemoveStreamReference();
-
-    m_pFocusedPlayer = NULL;
-    m_pFocusedEntity = NULL;
-    m_pFocusedGameEntity = NULL;
+    ReleaseFocusTarget();
+    m_pFocusedPlayer = nullptr;
     m_bFixed = false;
     m_fRoll = 0.0f;
     m_fFOV = DEFAULT_FOV;
@@ -741,47 +674,40 @@ void CClientCamera::UnreferenceEntity(CClientEntity* pEntity)
     {
         SetFocusToLocalPlayerImpl();
 
-        // Remove stream reference from the previous target
-        if (m_pFocusedEntity && m_pFocusedEntity->IsStreamingCompatibleClass())
-            static_cast<CClientStreamElement*>((CClientEntity*)m_pFocusedEntity)->RemoveStreamReference();
-
-        m_pFocusedEntity = NULL;
-        m_pFocusedGameEntity = NULL;
-        m_bInvalidated = false;
+        ReleaseFocusTarget();
     }
 }
 
 void CClientCamera::UnreferencePlayer(CClientPlayer* pPlayer)
 {
     if (m_pFocusedPlayer == pPlayer)
-    {
-        SetFocusToLocalPlayerImpl();
-        m_pFocusedPlayer = NULL;
-    }
+        SetFocusToLocalPlayer();
 }
 
 void CClientCamera::InvalidateEntity(CClientEntity* pEntity)
 {
-    if (!m_bInvalidated)
+    if (m_pFocusedEntity == pEntity && m_pFocusedGameEntity)
     {
-        if (m_pFocusedEntity && m_pFocusedEntity == pEntity)
-        {
-            SetFocusToLocalPlayerImpl();
-            m_bInvalidated = true;
-        }
+        m_pFocusedGameEntity = nullptr;
+        SetFocusToLocalPlayerImpl();
     }
 }
 
 void CClientCamera::RestoreEntity(CClientEntity* pEntity)
 {
-    if (m_bInvalidated)
-    {
-        if (m_pFocusedEntity && m_pFocusedEntity == pEntity)
-        {
-            SetFocus(pEntity, MODE_CAM_ON_A_STRING);
-            m_bInvalidated = false;
-        }
-    }
+    if (!pEntity || m_pFocusedEntity != pEntity || m_pFocusedGameEntity)
+        return;
+
+    CEntity* gameEntity = pEntity->GetGameEntity();
+    if (!gameEntity)
+        return;
+
+    eCamMode mode = m_focusMode;
+    if (mode == MODE_CAM_ON_A_STRING && (pEntity->GetType() == CCLIENTPED || pEntity->GetType() == CCLIENTPLAYER))
+        mode = MODE_FOLLOWPED;
+    m_pCamera->TakeControl(gameEntity, mode, m_smoothFocusTransition ? 1 : 2);
+    m_pFocusedGameEntity = gameEntity;
+    InvalidateCachedTransforms();
 }
 
 void CClientCamera::SetCameraVehicleViewMode(eVehicleCamMode eMode)
@@ -898,26 +824,22 @@ void CClientCamera::SetTargetEntity(CClientEntity* pEntity)
 
 CClientEntity* CClientCamera::GetTargetEntity()
 {
-    CClientEntity* pReturn = NULL;
-    if (m_pCamera)
-    {
-        CCam* pCam = m_pCamera->GetCam(m_pCamera->GetActiveCam());
-        if (!pCam)
-            return nullptr;
+    return m_pCamera ? GetTargetEntity(m_pCamera->GetCam(m_pCamera->GetActiveCam())) : nullptr;
+}
 
-        CEntity* pEntity = pCam->GetTargetEntity();
-        if (pEntity && g_pGame)
-        {
-            CPools* pPools = g_pGame->GetPools();
-            if (pPools)
-            {
-                CEntitySAInterface* pInterface = pEntity->GetInterface();
-                if (pInterface)
-                    pReturn = pPools->GetClientEntity(reinterpret_cast<DWORD*>(pInterface));
-            }
-        }
-    }
-    return pReturn;
+CClientEntity* CClientCamera::GetTargetEntity(CCam* row)
+{
+    CEntity* target = row ? row->GetTargetEntity() : nullptr;
+    CPools*  pools = target && g_pGame ? g_pGame->GetPools() : nullptr;
+    if (!pools)
+        return nullptr;
+
+    // The common ped wrapper already identifies its pool row. DE peds have
+    // no Classic interface to pass through the native entity lookup.
+    if (auto* ped = dynamic_cast<CPed*>(target))
+        return pools->GetPedClientEntity(ped);
+    auto* native = target->GetInterface();
+    return native ? pools->GetClientEntity(reinterpret_cast<DWORD*>(native)) : nullptr;
 }
 
 bool CClientCamera::StaticProcessFixedCamera(CCam* pCam)

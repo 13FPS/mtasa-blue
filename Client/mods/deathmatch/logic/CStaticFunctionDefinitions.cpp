@@ -5116,7 +5116,7 @@ bool CStaticFunctionDefinitions::SetCameraMatrix(const CVector& vecPosition, CVe
 
 bool CStaticFunctionDefinitions::SetCameraTarget(CClientEntity* pEntity)
 {
-    if (!m_pCamera || !pEntity)
+    if (!m_pCamera || !m_pCamera->HasGameCamera() || !pEntity)
         return false;
 
     if (pEntity->IsBeingDeleted())
@@ -5134,8 +5134,6 @@ bool CStaticFunctionDefinitions::SetCameraTarget(CClientEntity* pEntity)
             }
             else
             {
-                // TODO: stream in the player here (needs to be done through the streamer)
-
                 // Put the focus on that player
                 m_pCamera->SetFocus(pPlayer, MODE_CAM_ON_A_STRING, false);
             }
@@ -5144,8 +5142,6 @@ bool CStaticFunctionDefinitions::SetCameraTarget(CClientEntity* pEntity)
         case CCLIENTPED:
         case CCLIENTVEHICLE:
         {
-            // Reset camera focus and remove all references
-            m_pCamera->Reset();
             // Put the focus on entity
             m_pCamera->SetFocus(pEntity, MODE_CAM_ON_A_STRING, false);
             break;
@@ -5159,11 +5155,7 @@ bool CStaticFunctionDefinitions::SetCameraTarget(CClientEntity* pEntity)
 
 bool CStaticFunctionDefinitions::SetCameraTarget(const CVector& vecTarget)
 {
-    if (!m_pCamera)
-        return false;
-
-    m_pCamera->SetOrbitTarget(vecTarget);
-    return true;
+    return m_pCamera && m_pCamera->SetOrbitTarget(vecTarget);
 }
 
 bool CStaticFunctionDefinitions::SetCameraInterior(unsigned char ucInterior)

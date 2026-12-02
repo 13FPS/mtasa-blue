@@ -66,6 +66,9 @@ private:
     unsigned short          m_usStreamReferences, m_usStreamReferencesScript;
 
 protected:
+    bool GetStreamInDoubleSided();
+    void PublishStreamIn();
+
     CClientStreamer* m_pStreamer;
     bool             m_bStreamedIn;
     bool             m_bAttemptingToStreamIn;

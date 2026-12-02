@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -28,14 +29,22 @@ struct Scenario
 {
     bool pools = true, init = true, model = true, gameLoaded = true, connected = true;
     bool associate = true, matchingSlot = true, hasIntelligence = true, hasTasks = true, withdrawStream = false;
-    int references = 0, registrations = 0, invalidations = 0, pedReads = 0, restored = 0;
+    int references = 0, registrations = 0, invalidations = 0, restored = 0;
     int streamEvents = 0, attemptsRefused = 0, created = 0, deleted = 0, resets = 0;
     int watchdog = 0, notices = 0, initialized = 0, buffers = 0, dialogs = 0, unloads = 0;
-    int nativeResets = 0, animations = 0, vehicleReleases = 0;
+    int nativeResets = 0, animations = 0, vehicleReleases = 0, handleReads = 0, analogResets = 0;
+    bool poolUnavailable = false;
     bool throwAdd = false, throwTasks = false, throwRender = false, requested = true;
     int remoteAdds = 0, remoteRemoves = 0, storageAdds = 0, streamOutEvents = 0;
+    std::function<void(const std::string&)> onConfigure;
     std::function<void()> onAcquire, onTasks, onStream, onFocus, onDialog, onNotice, onVehicleRelease;
 } scenario;
+
+static void Configure(const char* stage)
+{
+    if (scenario.onConfigure)
+        scenario.onConfigure(stage);
+}
 
 struct CVector { CVector(float, float, float) {} };
 struct Tasks {};
@@ -57,13 +66,14 @@ struct CPlayerPed : CPed
     void* stored = nullptr;
     unsigned long model = 16;
     Intelligence* GetPedIntelligence() { return scenario.hasIntelligence ? &intelligence : nullptr; }
-    void SetStoredPointer(void* owner) { stored = owner; }
+    void SetStoredPointer(void* owner) { stored = owner; if (owner) Configure("stored"); }
     void* GetStoredPointer() const { return stored; }
-    unsigned long GetModelIndex() const { return model; }
-    void SetModelIndex(unsigned long value) { model = value; }
-    void SetLanding(bool) {}
-    void SetFightingStyle(int, int) {}
-    void SetMoveAnim(int) {}
+    unsigned long GetModelIndex() const { Configure("model-read"); return model; }
+    void SetModelIndex(unsigned long value) { model = value; Configure("model-write"); }
+    void SetLanding(bool) { Configure("landing"); }
+    void SetFightingStyle(int, int) { Configure("style"); }
+    void SetMoveAnim(int) { Configure("move"); }
+    void SetArmor(float) { Configure("armor"); }
     void SetInitialState() { ++scenario.nativeResets; }
 };
 enum { BLOCKING };
@@ -88,7 +98,8 @@ struct CModelInfo
 };
 static CPlayerPed native, other;
 static CPed plainPed;
-struct Row { CPed* pEntity = &native; CClientPed* pClientEntity = nullptr; };
+template<typename T> struct SClientEntity { T* pEntity = &native; CClientPed* pClientEntity = nullptr; };
+using Row = SClientEntity<CPed>;
 struct Pools
 {
     Row row;
@@ -110,13 +121,14 @@ struct Pools
     Row* GetPed(size_t slot)
     {
         Expect(slot == 0, "local registry slot must be zero");
-        ++scenario.pedReads;
+        if (scenario.poolUnavailable) throw std::runtime_error("row unavailable");
         return &row;
     }
     CPed* GetPedFromRef(DWORD handleId)
     {
         Expect(handleId == 1, "local game handle must be one");
-        ++scenario.pedReads;
+        ++scenario.handleReads;
+        if (scenario.poolUnavailable) throw std::runtime_error("handle unavailable");
         return handle;
     }
     void InvalidateLocalPlayerClientEntity()
@@ -207,7 +219,7 @@ struct ClientServices
     void InvalidateEntity(CClientPed*) {}
     bool RequestForStreamIn(unsigned short, CClientPed*) { return scenario.requested; }
     int GetDimension() const { return 0; }
-    void RestoreEntity(CClientPed*) { ++scenario.restored; }
+    void RestoreEntity(CClientPed*) { Configure("restore"); ++scenario.restored; }
     void RemoveAll() {}
     void DoPulse() {}
     void ResetCameraClip() {}
@@ -242,6 +254,7 @@ struct CClientStreamElement
     virtual ~CClientStreamElement() = default;
     virtual void StreamIn(bool) = 0;
     virtual void StreamOut() = 0;
+    virtual void SetPosition(const CVector&) {}
     bool m_bStreamedIn = false, m_bAttemptingToStreamIn = false;
     std::uint32_t m_lastStreamOutTime{};
     std::vector<CClientStreamElement*> m_AttachedEntities;
@@ -250,17 +263,22 @@ struct CClientStreamElement
     void NotifyUnableToCreate();
     void CallEvent(const char* event, CLuaArguments&, bool)
     {
-        Expect(std::string(event) == "onClientElementStreamOut", "unexpected event");
-        ++scenario.streamOutEvents;
-    }
-    void NotifyCreate()
-    {
+        if (std::string(event) == "onClientElementStreamOut")
+        {
+            ++scenario.streamOutEvents;
+            return;
+        }
+        Expect(std::string(event) == "onClientElementStreamIn", "unexpected event");
         ++scenario.streamEvents;
-        m_bStreamedIn = true;
-        m_bAttemptingToStreamIn = false;
         if (scenario.onStream) scenario.onStream();
         if (scenario.withdrawStream) m_bStreamedIn = false;
     }
+    bool m_bDoubleSidedInit = false, m_bDoubleSided = false;
+    bool IsDoubleSided() { Configure("backface-read"); return m_bDoubleSided; }
+    void SetDoubleSided(bool value) { Configure("backface-write"); m_bDoubleSided = value; m_bDoubleSidedInit = true; }
+    bool GetStreamInDoubleSided();
+    void PublishStreamIn();
+    void NotifyCreate();
 };
 using uint = unsigned int;
 struct CClientObject : CClientStreamElement { bool IsLowLod() const { return false; } };
@@ -298,6 +316,14 @@ struct CClientPed : CClientStreamElement
     int m_FightingStyle = 0, m_MoveAnim = 0;
     unsigned long m_ulModel = 0;
     void _CreateLocalModel();
+    void FinishLocalConstructor();
+    float GetMaxHealth() { Configure("max-health"); return 100.0f; }
+    void SetHealth(float) { Configure("health"); }
+    bool m_armorLocked = false;
+    float m_armor = 0;
+#include "constructor-ops.inl"
+    void SetPosition(const CVector&, bool, bool) { Configure("position"); }
+    void RemoveAllWeapons() { Configure("weapons"); }
     void _DestroyLocalModel();
     void ReleaseLocalModel();
     bool HasLocalModel() const;
@@ -327,21 +353,22 @@ struct CClientPed : CClientStreamElement
     CModelInfo* m_pUnconfirmedSkin = nullptr;
     std::shared_ptr<CClientModel> m_unconfirmedClientModel;
     bool RetainRequestedModel(const char*, CModelInfo*&, std::shared_ptr<CClientModel>&);
-    bool m_destroyingPed = false;
+    bool m_destroyingPed = false, m_initializingLocalModel = false, m_bPendingRebuildPlayer = false;
     static void ReleaseModelReference(CModelInfo*, std::exception_ptr&);
     void ResolveUnconfirmedSkin(bool);
     bool AcquireRequestedModel(const char*);
     void ReleaseLoadedModel();
-    void SetHasJetPack(bool) {}
-    void RebuildModel() {}
+    void SetHasJetPack(bool) { Configure("jetpack"); }
+    void RebuildModel() { m_bPendingRebuildPlayer = true; Configure("rebuild"); }
     CPlayerPed* GetGamePlayer() { return m_pPlayerPed; }
     bool IsStreamedIn() const { return m_bStreamedIn; }
     void NotifyUnableToCreate() { CClientStreamElement::NotifyUnableToCreate(); ++scenario.attemptsRefused; }
 };
 
+struct CClientPad { static void InitAnalogControlStates() { ++scenario.analogResets; } };
 struct CClientPlayer : CClientPed
 {
-    CClientPlayer(ClientServices*, int, bool) { ++scenario.created; _CreateLocalModel(); }
+    CClientPlayer(ClientServices*, int, bool) { ++scenario.created; FinishLocalConstructor(); }
     ~CClientPlayer()
     {
         BeginDestruction();
@@ -389,6 +416,68 @@ static void CheckPed(const std::string& name)
     CClientPed ped, previous;
     pools.row.pClientEntity = &previous;
     native.stored = &previous;
+    if (name.rfind("configure-", 0) == 0)
+    {
+        const std::string operation = name.substr(10);
+        const bool transfer = operation == "transfer" || operation == "transfer-backface";
+        const bool refusedPool = operation == "registry-refusal";
+        const bool reenter = operation == "restream";
+        const char* stage = operation == "transfer-backface" ? "backface-read" : transfer ? "model-write" : reenter || refusedPool ? "rebuild" : operation.c_str();
+        bool hit = false;
+        int laterCalls = 0;
+        scenario.onConfigure = [&](const std::string& current)
+        {
+            if (hit)
+            {
+                ++laterCalls;
+                return;
+            }
+            if (current != stage)
+                return;
+            hit = true;
+            if (refusedPool)
+            {
+                scenario.poolUnavailable = true;
+                return;
+            }
+            if (transfer)
+            {
+                pools.row.pClientEntity = &previous;
+                native.stored = &previous;
+                return;
+            }
+            if (reenter)
+            {
+                ped.StreamIn(false);
+                Expect(!ped.IsStreamedIn() && !scenario.streamEvents, "configuration exposed a partial player");
+                return;
+            }
+            throw std::runtime_error("local player configuration refused");
+        };
+        ped._CreateLocalModel();
+        Expect(hit, "requested setup stage did not run");
+        if (reenter)
+        {
+            Expect(ped.HasLocalModel() && ped.IsStreamedIn() && scenario.streamEvents == 1 && scenario.references == 1,
+                   "reentrant stream lost readiness or published twice");
+            return;
+        }
+        Expect(!laterCalls, "continued configuring a refused or transferred local player");
+        Expect(!ped.GetGamePlayer() && !ped.m_pTaskManager && !ped.m_pLoadedModelInfo && !ped.m_bPendingRebuildPlayer && !ped.IsStreamedIn(),
+               "configuration failure published a partial player");
+        Expect(!scenario.references && !scenario.streamEvents && !scenario.restored && pedManager.m_StreamedIn.empty() && scenario.attemptsRefused == 1,
+               "configuration failure leaked a model or registration");
+        const auto* expectedOwner = transfer ? &previous : nullptr;
+        Expect(pools.row.pClientEntity == expectedOwner && native.stored == expectedOwner && scenario.invalidations == int(!transfer),
+               "configuration failure cleared the wrong association");
+        scenario.onConfigure = {};
+        scenario.poolUnavailable = false;
+        ped._CreateLocalModel();
+        Expect(ped.HasLocalModel() && ped.IsStreamedIn() && pools.row.pClientEntity == &ped && native.stored == &ped && scenario.references == 1 &&
+                   scenario.restored == 1 && scenario.streamEvents == 1 && pedManager.m_StreamedIn.size() == 1,
+               "local player failed to recover on a later successful setup");
+        return;
+    }
     if (name.rfind("cleanup-", 0) == 0)
     {
         ped._CreateLocalModel();
@@ -481,7 +570,7 @@ static void CheckPed(const std::string& name)
     Expect(native.stored == &previous && native.model == 16, "modified an unadmitted wrapper");
     const bool reachedRegistration = scenario.pools && scenario.model;
     const bool reachedLookup = reachedRegistration && scenario.init;
-    Expect(scenario.registrations == int(reachedRegistration) && !!scenario.pedReads == reachedLookup, "unexpected pool registration or lookup");
+    Expect(scenario.registrations == int(reachedRegistration) && !!scenario.handleReads == reachedLookup, "unexpected pool registration or lookup");
     const bool ownedAssociation = reachedLookup && scenario.associate;
     Expect(scenario.invalidations == int(ownedAssociation), "wrong association invalidated");
     Expect(pools.row.pClientEntity == (ownedAssociation ? nullptr : &previous), "pool contains a stale or overwritten owner");
@@ -513,12 +602,22 @@ static void CheckGame(const std::string& name)
     const bool transferred = name == "transferred-during-stream";
     if (transferred)
     {
+        scenario.onConfigure = [&](const std::string&) { Expect(native.stored != &replacementOwner, "constructor touched player after ownership transferred"); };
         scenario.onStream = [&] { pools.row.pClientEntity = &replacementOwner; native.stored = &replacementOwner; };
     }
     const bool lostHandle = name == "lost-handle-during-stream";
     if (lostHandle)
         scenario.onStream = [] { pools.handle = nullptr; native.model = 17; };
     const bool validateStartup = name.rfind("startup-", 0) == 0;
+    const bool refusedConfiguration = name == "startup-throw-style" || name == "startup-throw-backface" ||
+                                      name == "startup-throw-armor" || name == "startup-throw-position";
+    if (refusedConfiguration)
+        scenario.onConfigure = [&](const std::string& stage)
+        {
+            const auto operation = name == "startup-throw-backface" ? "backface-write" : name.substr(14);
+            if (stage == operation)
+                throw std::runtime_error("player configuration refused");
+        };
     const bool replacedDuringLookup = name == "startup-reassigned-task-refusal" || name == "startup-reassigned-task-success";
     if (replacedDuringLookup)
         scenario.onTasks = [&] { pools.row.pClientEntity = &replacementOwner; native.stored = &replacementOwner; };
@@ -542,6 +641,7 @@ static void CheckGame(const std::string& name)
     game.DoPulses();
     if (refuse)
     {
+        Expect(scenario.analogResets == 1, "constructor did not initialize independent analog state");
         gate.EnterJoined();
         Expect(!gate.accepted && !game.m_pLocalPlayer && !scenario.watchdog && !scenario.notices && !scenario.initialized && !scenario.buffers,
                "failed local startup advanced the session");
@@ -555,9 +655,9 @@ static void CheckGame(const std::string& name)
                    "handle loss must release the CPU registration without resetting the stale native ped");
         if (validateStartup)
         {
-            Expect(!scenario.restored && !scenario.streamEvents && !scenario.nativeResets && native.model == 16,
+            Expect(!scenario.restored && !scenario.streamEvents && !scenario.nativeResets && native.model == (refusedConfiguration ? 0ul : 16ul),
                    "refused or reassigned startup ped was modified or published");
-            Expect(scenario.registrations == int(!scenario.throwRender) && scenario.invalidations == int(name == "startup-throw-task"),
+            Expect(scenario.registrations == int(!scenario.throwRender) && scenario.invalidations == int(name == "startup-throw-task" || refusedConfiguration),
                    "startup refusal must clear only the candidate's own association");
         }
         if (name == "reentrant-refusal") Expect(entered, "model callback did not run");
@@ -662,6 +762,13 @@ static void CheckRemotePed(const std::string& name)
 
 int main(int argc, char** argv)
 {
+    // A prior noexcept adapter terminates the child. Keep the historical
+    // reproduction deterministic and distinguish it from a failed assertion.
+    std::set_terminate([]
+    {
+        std::fputs("std::terminate during player startup\n", stderr);
+        std::_Exit(86);
+    });
     try
     {
         if (argc != 2) return 2;

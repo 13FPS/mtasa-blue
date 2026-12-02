@@ -137,11 +137,17 @@ void CClientStreamElement::InternalStreamOut()
 
 void CClientStreamElement::NotifyCreate()
 {
-    // Update common atrributes
-    if (!m_bDoubleSidedInit)
-        m_bDoubleSided = IsDoubleSided();
-    SetDoubleSided(m_bDoubleSided);
+    SetDoubleSided(GetStreamInDoubleSided());
+    PublishStreamIn();
+}
 
+bool CClientStreamElement::GetStreamInDoubleSided()
+{
+    return m_bDoubleSidedInit ? m_bDoubleSided : IsDoubleSided();
+}
+
+void CClientStreamElement::PublishStreamIn()
+{
     m_bStreamedIn = true;
     m_bAttemptingToStreamIn = false;
 

@@ -192,7 +192,7 @@ public:
     virtual CSphere GetWorldBoundingSphere();
 
     void GetPosition(CVector& vecPosition) const;
-    void SetPosition(const CVector& vecPosition) noexcept { SetPosition(vecPosition, true, true); }
+    void SetPosition(const CVector& vecPosition) override { SetPosition(vecPosition, true, true); }
     void SetPosition(const CVector& vecPosition, bool bResetInterpolation, bool bAllowGroundLoadFreeze = true);
 
     void SetInterior(unsigned char ucInterior);
@@ -285,8 +285,8 @@ public:
     float GetHealth();
     void  SetHealth(float fHealth);
     void  InternalSetHealth(float fHealth);
-    float GetArmor() const noexcept;
-    void  SetArmor(float armor) noexcept;
+    float GetArmor() const;
+    void  SetArmor(float armor);
     float GetOxygenLevel();
     void  SetOxygenLevel(float fOxygen);
 
@@ -843,6 +843,7 @@ public:
     CPlayerPed*                   m_pUnconfirmedSkinOwner = nullptr;
     unsigned long                 m_unconfirmedSkinId = 0;
     bool                          m_settingLocalSkin = false;
+    bool                          m_initializingLocalModel = false;
     bool                          m_destroyingPed = false;
 
     bool m_hasSyncedAnim{};

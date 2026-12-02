@@ -271,12 +271,6 @@ void CClientPed::Init(CClientManager* pManager, unsigned long ulModelID, bool bI
 
         // Init default analog control states
         CClientPad::InitAnalogControlStates();
-
-        // Give full health, no armor, no weapons and put him at a safe location
-        SetHealth(GetMaxHealth());
-        SetArmor(0);
-        RemoveAllWeapons();
-        SetPosition(CVector(2488.562f, -1662.40f, 23.335f));
     }
     else
     {
@@ -1864,7 +1858,7 @@ void CClientPed::InternalSetHealth(float fHealth)
     }
 }
 
-float CClientPed::GetArmor() const noexcept
+float CClientPed::GetArmor() const
 {
     if (m_armorLocked)
         return m_armor;
@@ -1875,7 +1869,7 @@ float CClientPed::GetArmor() const noexcept
     return m_armor;
 }
 
-void CClientPed::SetArmor(float armor) noexcept
+void CClientPed::SetArmor(float armor)
 {
     if (m_armorLocked)
         return;
@@ -3962,70 +3956,121 @@ void CClientPed::_CreateModel()
 
 void CClientPed::_CreateLocalModel()
 {
-    CPools*       pools = nullptr;
-    CPlayerPed*   player = nullptr;
-    CTaskManager* tasks = nullptr;
-    // GTA's local ped occupies registry slot 0 and has handle 1. The SDK can
-    // replace its current association during the task-manager lookup.
-    auto ownedPlayer = [&]() -> CPlayerPed*
+    CPools*              pools = nullptr;
+    SClientEntity<CPed>* row = nullptr;
+    CPlayerPed*          player = nullptr;
+    // Both pool backends keep their indexed SDK rows in a fixed array. Keep
+    // slot zero before registering so cleanup never needs a native handle read.
+    auto configure = [&]
     {
-        if (!pools || pools != g_pGame->GetPools())
-            return nullptr;
-        auto* candidate = dynamic_cast<CPlayerPed*>(pools->GetPedFromRef(1));
-        auto* row = pools->GetPed(size_t{0});
-        return row && row->pEntity == candidate && row->pClientEntity == this ? candidate : nullptr;
+        if (!AcquireRequestedModel("CClientPed::_CreateLocalModel"))
+            return false;
+        pools = g_pGame->GetPools();
+        row = pools ? pools->GetPed(size_t{0}) : nullptr;
+        if (!row || pools != g_pGame->GetPools() || !g_pGame->InitLocalPlayer(this) || pools != g_pGame->GetPools())
+            return false;
+
+        player = dynamic_cast<CPlayerPed*>(pools->GetPedFromRef(1));
+        auto ownsSlot = [&] { return player && pools == g_pGame->GetPools() && row->pEntity == player && row->pClientEntity == this; };
+        if (!ownsSlot())
+            return false;
+        // A provider can give up or transfer the local actor from inside a
+        // getter or setter. Recheck before the next operation uses the wrapper.
+        auto requireOwner = [&]
+        {
+            if (!ownsSlot() || pools->GetPedFromRef(1) != player || !ownsSlot())
+                throw std::runtime_error("Local player association changed during setup");
+        };
+        auto* intelligence = player->GetPedIntelligence();
+        requireOwner();
+        auto* tasks = intelligence ? intelligence->GetTaskManager() : nullptr;
+        if (!tasks)
+            return false;
+        requireOwner();
+
+        m_pPlayerPed = player;
+        m_pTaskManager = tasks;
+        player->SetStoredPointer(this);
+        requireOwner();
+        const auto model = player->GetModelIndex();
+        requireOwner();
+        if (model != m_ulModel)
+        {
+            player->SetModelIndex(m_ulModel);
+            requireOwner();
+        }
+        player->SetLanding(false);
+        requireOwner();
+        player->SetFightingStyle(m_FightingStyle, 6);
+        requireOwner();
+        player->SetMoveAnim(m_MoveAnim);
+        requireOwner();
+        SetHasJetPack(m_bHasJetPack);
+        requireOwner();
+        RebuildModel();
+        requireOwner();
+        // A stream-in handler can transfer the ped. Finish the constructor's
+        // native defaults before Lua first sees the player.
+        const float maxHealth = GetMaxHealth();
+        requireOwner();
+        SetHealth(maxHealth);
+        requireOwner();
+        SetArmor(0);
+        requireOwner();
+        RemoveAllWeapons();
+        requireOwner();
+        SetPosition(CVector(2488.562f, -1662.40f, 23.335f));
+        requireOwner();
+        const bool doubleSided = GetStreamInDoubleSided();
+        requireOwner();
+        SetDoubleSided(doubleSided);
+        requireOwner();
+        m_pManager->RestoreEntity(this);
+        requireOwner();
+        return true;
     };
+
+    m_initializingLocalModel = true;
+    bool ready = false;
     try
     {
-        if (AcquireRequestedModel("CClientPed::_CreateLocalModel"))
+        ready = configure();
+    }
+    catch (const std::runtime_error& error)
+    {
+        OutputDebugLine(error.what());
+    }
+    if (!ready)
+    {
+        if (row && pools == g_pGame->GetPools() && row->pClientEntity == this)
         {
-            pools = g_pGame->GetPools();
-            if (pools && g_pGame->InitLocalPlayer(this))
-            {
-                player = ownedPlayer();
-                auto* intelligence = player ? player->GetPedIntelligence() : nullptr;
-                tasks = intelligence ? intelligence->GetTaskManager() : nullptr;
-                if (tasks && ownedPlayer() != player)
-                    tasks = nullptr;
-            }
-            else
-                pools = nullptr;
-        }
-    }
-    catch (const std::runtime_error&)
-    {
-        // A DE provider refusal follows the normal local-player startup failure path.
-        tasks = nullptr;
-    }
-    if (!tasks)
-    {
-        auto* row = pools && pools == g_pGame->GetPools() ? pools->GetPed(size_t{0}) : nullptr;
-        if (row && row->pClientEntity == this)
+            if (m_pPlayerPed && row->pEntity == m_pPlayerPed && m_pPlayerPed->GetStoredPointer() == this)
+                m_pPlayerPed->SetStoredPointer(nullptr);
             pools->InvalidateLocalPlayerClientEntity();
-        ReleaseLoadedModel();
+        }
+        m_pPlayerPed = nullptr;
+        m_pTaskManager = nullptr;
+        m_bPendingRebuildPlayer = false;
+        try
+        {
+            ReleaseLoadedModel();
+        }
+        catch (const std::runtime_error& error)
+        {
+            OutputDebugLine(error.what());
+        }
+        m_initializingLocalModel = false;
         NotifyUnableToCreate();
         return;
     }
-
-    m_pPlayerPed = player;
-    m_pTaskManager = tasks;
-    m_pPlayerPed->SetStoredPointer(this);
-
-    if (m_pPlayerPed->GetModelIndex() != m_ulModel)
-        m_pPlayerPed->SetModelIndex(m_ulModel);
-
-    m_pPlayerPed->SetLanding(false);
-    m_pPlayerPed->SetFightingStyle(m_FightingStyle, 6);
-    m_pPlayerPed->SetMoveAnim(m_MoveAnim);
-    SetHasJetPack(m_bHasJetPack);
-    RebuildModel();
-    m_pManager->RestoreEntity(this);
-    NotifyCreate();
+    m_initializingLocalModel = false;
+    m_pManager->GetPedManager()->OnCreation(this);
+    PublishStreamIn();
 }
 
 bool CClientPed::HasLocalModel() const
 {
-    if (!m_bIsLocalPlayer || !m_pPlayerPed || !m_pLoadedModelInfo)
+    if (!m_bIsLocalPlayer || m_initializingLocalModel || !m_pPlayerPed || !m_pLoadedModelInfo)
         return false;
     auto* pools = g_pGame->GetPools();
     return pools && pools->GetPedFromRef(1) == m_pPlayerPed && pools->GetPedClientEntity(m_pPlayerPed) == this;

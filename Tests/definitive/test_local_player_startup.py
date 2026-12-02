@@ -25,7 +25,12 @@ CASES = ("init-refusal", "missing-pools", "pool-replaced", "missing-ped", "wrong
          "remote-missing-tasks", "remote-throw-add", "remote-throw-tasks", "remote-model-refusal",
          "remote-recreate-failure", "remote-recreate-model-refusal", "remote-reentrant-recreate",
          "remote-throw-render", "remote-recreate-throw-render", "startup-throw-task", "startup-throw-render",
-         "startup-reassigned-task-refusal", "startup-reassigned-task-success")
+         "startup-reassigned-task-refusal", "startup-reassigned-task-success", "startup-throw-style", "startup-throw-backface",
+         "startup-throw-armor", "startup-throw-position",
+         "configure-stored", "configure-model-read", "configure-model-write", "configure-landing", "configure-style", "configure-move",
+         "configure-jetpack", "configure-rebuild", "configure-backface-read", "configure-backface-write", "configure-restore",
+         "configure-transfer", "configure-transfer-backface", "configure-registry-refusal", "configure-restream",
+         "configure-max-health", "configure-health", "configure-armor", "configure-weapons", "configure-position")
 
 
 def method(source, owner, name):
@@ -43,13 +48,18 @@ def between(source, begin, end):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-commit", help="Run this fixture against a historical commit")
-    commit = parser.parse_args().source_commit
+    parser.add_argument("--arch", choices=("x86", "x64"), help="Target MSVC architecture (default: x64)")
+    args = parser.parse_args()
+    commit = args.source_commit
+    if args.arch and os.name != "nt":
+        parser.error("--arch selects an MSVC target on Windows")
+    arch = args.arch or ("x64" if os.name == "nt" else platform.machine())
     if commit and not re.fullmatch(r"[0-9a-fA-F]{7,40}", commit):
         parser.error("Expected a hexadecimal commit ID")
     output = ROOT / "Build/mta-local-player-startup" / uuid4().hex
     output.mkdir(parents=True)
     runner = Path(__file__)
-    receipt = {"sourceCommit": commit, "platform": platform.system(), "machine": platform.machine(),
+    receipt = {"sourceCommit": commit, "platform": platform.system(), "target": arch, "machine": platform.machine(),
                "sourceHashes": {runner.name: hashlib.sha256(runner.read_bytes()).hexdigest()}, "scenarios": {}}
 
     def read_source(name):
@@ -60,6 +70,7 @@ def main():
         return data.decode("utf-8-sig").replace("\r\n", "\n")
 
     ped = read_source("CClientPed.cpp")
+    ped_header = read_source("CClientPed.h")
     ped_manager = read_source("CClientPedManager.cpp")
     stream = read_source("CClientStreamElement.cpp")
     game = read_source("CClientGame.cpp")
@@ -85,6 +96,12 @@ def main():
     parts += [method(ped, "CClientPed", name) for name in ("AcquireRequestedModel", "ReleaseLoadedModel", "_CreateLocalModel",
                                                           "_DestroyLocalModel", "StreamIn", "NotifyCreate")]
     parts += [method(stream, "CClientStreamElement", name) for name in ("InternalStreamIn", "InternalStreamOut", "NotifyUnableToCreate")]
+    constructor = ped[ped.index("        // Init the local player"):].split("\n    }", 1)[0]
+    parts.append("void CClientPed::FinishLocalConstructor()\n{\n" + constructor + "\n}")
+    parts.append(method(ped, "CClientPed", "SetArmor"))
+    for helper in ("NotifyCreate", "GetStreamInDoubleSided", "PublishStreamIn"):
+        if f"CClientStreamElement::{helper}(" in stream:
+            parts.append(method(stream, "CClientStreamElement", helper))
     # Property restoration after a valid remote ped has been published is independent
     # of acquiring or rejecting the new ped. Keep the real pool, task, and stream-event calls.
     remote = method(ped, "CClientPed", "_CreateModel")
@@ -103,6 +120,11 @@ def main():
         receipt["sourceHashes"][fixture.name] = hashlib.sha256(fixture.read_bytes()).hexdigest()
         shutil.copyfile(fixture, work / fixture.name)
         (work / "production.inl").write_text("\n\n".join(parts), encoding="utf-8")
+        # Exercise the actual exception specifications: a noexcept wrapper around
+        # a refusing SDK call otherwise terminates before startup can unwind.
+        armor = next(line.strip() for line in ped_header.splitlines() if "SetArmor(float armor)" in line)
+        position = next(line.strip() for line in ped_header.splitlines() if "SetPosition(const CVector& vecPosition)" in line)
+        (work / "constructor-ops.inl").write_text(armor + "\n" + position + "\n", encoding="utf-8")
         returns = event.split(" ", 1)[0]
         (work / "declaration.inl").write_text(f"{returns} Event_OnIngame();\n", encoding="utf-8")
         if "enum class IngameStartup" in game_header:
@@ -119,7 +141,7 @@ def main():
                                           "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
                                           "-property", "installationPath"], text=True).strip()
             developer = Path(vs) / "Common7/Tools/VsDevCmd.bat"
-            (work / "build.cmd").write_text(f'@echo off\ncall "{developer}" -no_logo -arch=x64 -host_arch=x64\n'
+            (work / "build.cmd").write_text(f'@echo off\ncall "{developer}" -no_logo -arch={arch} -host_arch=x64\n'
                                             f'if errorlevel 1 exit /b 1\ncl /nologo /std:c++17 /EHsc {fixture.name} /Fe:test.exe\n')
             build = [os.environ["COMSPEC"], "/d", "/c", "build.cmd"]
             executable = work / "test.exe"

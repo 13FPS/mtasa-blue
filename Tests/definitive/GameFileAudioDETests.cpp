@@ -113,10 +113,127 @@ void CheckArchiveFailures(const std::filesystem::path& root)
     std::puts("SFX status and 2D/3D playback checked with missing, malformed, truncated and mixed banks");
 }
 
+void CheckCooked(const std::filesystem::path& root, const std::filesystem::path& expected)
+{
+    SelectRoot(root);
+    Game             game;
+    CAudioContainer* sdk = game.GetAudioContainer();
+    Check(sdk && sdk == game.GetAudioContainer() && sdk->ValidateContainer(AUDIO_LOOKUP_FEET), "cooked FEET status through CGame");
+    for (unsigned index = 0; index != 3; ++index)
+    {
+        void*    data = nullptr;
+        unsigned length = 0;
+        bool     ok = index == 2 ? sdk->GetRadioAudioData(RADIO_STREAM_POLICE, 1, data, length) : sdk->GetAudioData(AUDIO_LOOKUP_FEET, index, 0, data, length);
+        std::unique_ptr<unsigned char[]> owner(static_cast<unsigned char*>(data));
+        const auto                       reference = audio_files_fixture::ReadBytes(expected / (std::to_string(index) + ".ogg"));
+        Check(ok && owner && length == reference.size() && std::equal(reference.begin(), reference.end(), owner.get()),
+              "exact cooked Ogg bytes for authored index");
+        std::printf("Matched cooked Ogg entry %u (%u bytes)\n", index, length);
+    }
+
+    int      sentinel = 0;
+    void*    data = &sentinel;
+    unsigned length = 47;
+    Check(!sdk->GetAudioData(AUDIO_LOOKUP_FEET, -1, 0, data, length) && !sdk->GetAudioData(AUDIO_LOOKUP_FEET, 0, -1, data, length) &&
+              !sdk->GetAudioData(AUDIO_LOOKUP_FEET, 0, 900, data, length) && !sdk->GetAudioData(AUDIO_LOOKUP_FEET, 900, 0, data, length) &&
+              !sdk->GetRadioAudioData(RADIO_STREAM_POLICE, 900, data, length) && data == &sentinel && length == 47,
+          "out-of-range SFX and radio preserve caller outputs");
+
+#ifdef MTA_TEST_BASS_DECODE
+    Check(BASS_Init(0, 44100, 0, nullptr, nullptr) != 0, "start BASS without an output device");
+    sfx_playback_fixture::Run(game, true, true);
+    Check(BASS_Free() != 0, "release BASS");
+#else
+    sfx_playback_fixture::Run(game, false, true);
+#endif
+}
+
+void CheckCookedCatalog(const std::filesystem::path& root, const std::filesystem::path& expected)
+{
+    SelectRoot(root);
+    Game                       game;
+    sfx_playback_fixture::Game settings{game};
+    sfx_playback_fixture::g_pGame = &settings;
+    sfx_playback_fixture::CClientSoundManager manager;
+    manager.InitializeArchiveStatus();
+#ifdef MTA_TEST_BASS_DECODE
+    Check(BASS_Init(0, 44100, 0, nullptr, nullptr) != 0, "start BASS without an output device");
+#endif
+    std::ifstream plan(expected / "slots.txt");
+    Check(plan.good(), "open the independently selected authored slots");
+    int      id, group, bank, index, referenceId;
+    unsigned tested = 0;
+    while (plan >> id >> group >> bank >> index >> referenceId)
+    {
+        const bool radio = group >= AUDIO_LOOKUP_RADIO;
+        auto       container = radio ? AUDIO_LOOKUP_RADIO : static_cast<eAudioLookupIndex>(group);
+        auto*      sound = radio ? manager.PlayGTASFX3D(container, bank, index, {}, false) : manager.PlayGTASFX(container, bank, index, false);
+        if (referenceId < 0)
+        {
+            unsigned char sentinel = 0;
+            void*         data = &sentinel;
+            unsigned      length = 61;
+            auto*         audio = game.GetAudioContainer();
+            const bool    read = radio ? audio->GetRadioAudioData(static_cast<eRadioStreamIndex>(bank), index, data, length)
+                                       : audio->GetAudioData(container, bank, index, data, length);
+            Check(!sound && !read && data == &sentinel && length == 61, "missing or null authored slot preserved outputs");
+            std::printf("Rejected source slot %d\n", id);
+        }
+        else
+        {
+            const auto reference = audio_files_fixture::ReadBytes(expected / (std::to_string(referenceId) + ".ogg"));
+            Check(sound && manager.buffer && manager.length == reference.size() && std::equal(reference.begin(), reference.end(), manager.buffer.get()),
+                  "catalog sample matched original Ogg page sequence");
+            std::printf("Matched source slot %d (%u bytes)\n", id, manager.length);
+#ifdef MTA_TEST_BASS_DECODE
+            sfx_playback_fixture::Decode(manager, BASS_CTYPE_STREAM_OGG);
+#endif
+        }
+        ++tested;
+    }
+    Check(plan.eof() && tested, "exercised the selected authored slots");
+#ifdef MTA_TEST_BASS_DECODE
+    Check(BASS_Free() != 0, "release BASS");
+#endif
+    sfx_playback_fixture::g_pGame = nullptr;
+}
+
+void CheckRejectedCooked(const std::filesystem::path& root, bool laterSampleAvailable)
+{
+    SelectRoot(root);
+    Game     game;
+    auto*    sdk = game.GetAudioContainer();
+    int      sentinel = 0;
+    void*    data = &sentinel;
+    unsigned length = 47;
+    Check(!sdk->GetAudioData(AUDIO_LOOKUP_FEET, 0, 0, data, length) && data == &sentinel && length == 47, "invalid cooked target preserves output");
+    Check(sdk->ValidateContainer(AUDIO_LOOKUP_FEET) == laterSampleAvailable, "cooked archive status reflects remaining valid samples");
+    if (laterSampleAvailable)
+    {
+        Check(sdk->GetAudioData(AUDIO_LOOKUP_FEET, 0, 1, data, length) && length > 4, "next sample retains its authored index after a null reference");
+        std::unique_ptr<unsigned char[]> owner(static_cast<unsigned char*>(data));
+    }
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     try
     {
+        if (argc == 4 && std::wstring(argv[1]) == L"--cooked-catalog")
+        {
+            CheckCookedCatalog(argv[2], argv[3]);
+            return 0;
+        }
+        if (argc == 4 && (std::wstring(argv[1]) == L"--cooked" || std::wstring(argv[1]) == L"--synthetic-cooked"))
+        {
+            CheckCooked(argv[2], argv[3]);
+            return 0;
+        }
+        if (argc == 4 && std::wstring(argv[1]) == L"--reject-cooked")
+        {
+            CheckRejectedCooked(argv[2], std::wstring(argv[3]) == L"mixed");
+            return 0;
+        }
         if (argc == 2)
         {
             SelectRoot(argv[1]);

@@ -4,6 +4,7 @@
  * PURPOSE: Supply file-based sound effects and radio to the DE game SDK
  ****************************************************************************/
 #pragma once
+#include "CCookedAudioContainerDE.h"
 #include <game/CAudioContainerFiles.h>
 #include <cstdlib>
 #include <memory>
@@ -20,8 +21,16 @@ namespace mta::game_de
         {
             // The sound manager can borrow this pointer for the game lifetime.
             // Bind once so a later launch setting cannot mix two archives in one session.
-            std::call_once(bindAudio, [this] { audio.emplace(ConfiguredAudioRoot(), MtaGame::CAudioContainerFiles::SfxValidation::RequireIndexedSound); });
-            return &*audio;
+            std::call_once(bindAudio,
+                           [this]
+                           {
+                               const auto root = ConfiguredAudioRoot();
+                               if (CCookedAudioContainerDE::IsCookedRoot(root))
+                                   container = &cooked.emplace(root);
+                               else
+                                   container = &archives.emplace(root, MtaGame::CAudioContainerFiles::SfxValidation::RequireIndexedSound);
+                           });
+            return container;
         }
 
     protected:
@@ -36,12 +45,12 @@ namespace mta::game_de
                 throw std::bad_alloc();
             const std::unique_ptr<wchar_t, decltype(&std::free)> storage(value, &std::free);
             const std::filesystem::path                          root = value ? value : L"";
-            // DE's packaged audio uses a different layout. Only open compatible
-            // loose archives if the launcher explicitly selected an absolute directory.
             return root.is_absolute() ? root : std::filesystem::path{};
         }
 
         std::once_flag                               bindAudio;
-        std::optional<MtaGame::CAudioContainerFiles> audio;
+        std::optional<MtaGame::CAudioContainerFiles> archives;
+        std::optional<CCookedAudioContainerDE>       cooked;
+        CAudioContainer*                             container{};
     };
 }

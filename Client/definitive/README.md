@@ -89,17 +89,33 @@ control, unsupported primary key, ambiguous GTA row or conflicting on-foot key
 stops the export. Keys can be shared across independent contexts such as driving
 and rhythm minigames. GTA reads the edited keyboard layout at its next launch.
 
-### Sound effects and radio from a classic installation
+### Sound effects and radio
 
-The DE game SDK accepts an optional `MTA_DE_AUDIO_ROOT` environment variable.
-Set it to an absolute directory containing compatible classic San Andreas
-`CONFIG`, `SFX` and `STREAMS` directories to select that source for sound
-effects and radio. The SDK reads this setting the first time the game object
-requests an audio container. With no source selected, those reads return
-unavailable. This command exercises both readers outside GTA.
+The DE game SDK reads sound effects and radio from the installed game's cooked
+audio packages. Use UnrealPak to extract the audio into a separate directory.
+The two Windows Steam PAKs use different mount points. These commands apply
+the second PAK's audio at its original mount point alongside the base files.
+Set `$unrealPak` to the UnrealPak executable from your Unreal Engine installation
+and `$paks` to the game's `Gameface\Content\Paks` directory.
 
 ```powershell
-python Tests/definitive/test_game_file_audio_de.py --audio-root 'D:\Games\GTA San Andreas\audio'
+$stage = 'D:\MTA-DE-audio'
+& $unrealPak "$paks\pakchunk0-WindowsNoEditor.pak" -Extract $stage '-Filter=Gameface/Content/SanAndreas/Audio/*'
+& $unrealPak "$paks\pakchunk1-WindowsNoEditor.pak" -Extract "$stage\Gameface\Content" '-Filter=SanAndreas/Audio/*'
+$env:MTA_DE_AUDIO_ROOT = "$stage\Gameface\Content\SanAndreas\Audio"
+python Tests/definitive/test_game_file_audio_de.py --cooked-root $env:MTA_DE_AUDIO_ROOT --all-cooked-groups --decode
+```
+
+The reader follows the bank's authored order and reads inline and split-file
+Vorbis streams. A missing track returns unavailable at its original index.
+The audio container binds to the absolute directory at its first request in
+each game session. Start the client from the same environment to use it.
+
+A classic installation can also supply loose `CONFIG`, `SFX` and `STREAMS`
+archives. Select its audio directory with the same environment variable.
+
+```powershell
+python Tests/definitive/test_game_file_audio_de.py --audio-root 'D:\Games\GTA San Andreas\audio' --decode
 ```
 
 ### Experimental launcher

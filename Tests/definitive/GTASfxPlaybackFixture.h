@@ -68,31 +68,35 @@ namespace sfx_playback_fixture
 #include "GTASfxPlayback.generated.inl"
 
 #ifdef MTA_TEST_BASS_DECODE
-    inline void Decode(const CClientSoundManager& output, DWORD expectedType)
+    inline void Decode(const CClientSoundManager& output, DWORD expectedType, DWORD rate = 0, DWORD channels = 0)
     {
         const HSTREAM channel = BASS_StreamCreateFile(BASS_FILE_MEM, output.buffer.get(), 0, output.length, BASS_STREAM_DECODE);
         Check(channel != 0, "BASS opened the in-memory archive sample");
         BASS_CHANNELINFO info{};
         Check(BASS_ChannelGetInfo(channel, &info) && info.ctype == expectedType && info.freq && info.chans, "decoded stream type, channels and frequency");
+        Check((!rate || info.freq == rate) && (!channels || info.chans == channels), "decoded sample matches authored frequency and channel count");
         std::array<short, 8192> samples{};
-        unsigned                decoded = 0;
+        QWORD                   total = 0;
         bool                    signal = false;
-        while (!signal && decoded < 1024 * 1024)
+        const QWORD             expected = BASS_ChannelGetLength(channel, BASS_POS_BYTE);
+        Check(expected != static_cast<QWORD>(-1) && expected > 0, "BASS reports a decoded stream length");
+        for (;;)
         {
             const DWORD count = BASS_ChannelGetData(channel, samples.data(), sizeof(samples));
             if (!count || count == static_cast<DWORD>(-1))
                 break;
             Check(count <= sizeof(samples) && count % (info.chans * sizeof(short)) == 0, "whole PCM frames");
-            decoded += count;
-            signal = std::any_of(samples.begin(), samples.begin() + count / sizeof(short), [](short value) { return value != 0; });
+            total += count;
+            if (!signal)
+                signal = std::any_of(samples.begin(), samples.begin() + count / sizeof(short), [](short value) { return value != 0; });
         }
-        Check(BASS_StreamFree(channel) && signal, "decoded non-silent PCM");
-        std::printf("%s: %u Hz, %u channel(s), %u decoded frames with signal\n", expectedType == BASS_CTYPE_STREAM_OGG ? "Ogg" : "WAVE", info.freq, info.chans,
-                    decoded / static_cast<unsigned>(info.chans * sizeof(short)));
+        Check(BASS_StreamFree(channel) && signal && total == expected, "complete non-silent PCM through the reported end of stream");
+        std::printf("%s: %u Hz, %u channel(s), %llu decoded frames with signal\n", expectedType == BASS_CTYPE_STREAM_OGG ? "Ogg" : "WAVE", info.freq,
+                    info.chans, static_cast<unsigned long long>(total / (info.chans * sizeof(short))));
     }
 #endif
 
-    inline void Run(CGame& game, bool installed)
+    inline void Run(CGame& game, bool installed, bool cooked = false)
     {
         Game settings{game};
         g_pGame = &settings;
@@ -115,14 +119,15 @@ namespace sfx_playback_fixture
         }
 #ifdef MTA_TEST_BASS_DECODE
         if (installed)
-            Decode(manager, BASS_CTYPE_STREAM_WAV_PCM);
+            Decode(manager, cooked ? BASS_CTYPE_STREAM_OGG : BASS_CTYPE_STREAM_WAV_PCM, cooked ? 16000 : 0, cooked ? 1 : 0);
 #else
         (void)installed;
+        (void)cooked;
 #endif
         Check(manager.PlayGTASFX3D(AUDIO_LOOKUP_RADIO, RADIO_STREAM_POLICE, 1, position, false) != nullptr, "radio bypasses SFX bank validation");
 #ifdef MTA_TEST_BASS_DECODE
         if (installed)
-            Decode(manager, BASS_CTYPE_STREAM_OGG);
+            Decode(manager, BASS_CTYPE_STREAM_OGG, cooked ? 48000 : 0, cooked ? 2 : 0);
 #endif
         const unsigned reads = settings.volumeReads;
         manager.m_aValidatedSFX[AUDIO_LOOKUP_FEET] = false;

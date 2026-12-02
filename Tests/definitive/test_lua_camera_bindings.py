@@ -92,11 +92,17 @@ def main():
     parser.add_argument("--arch", choices=("x64", "x86"), default="x64")
     parser.add_argument("--clip-reference", help="Replace only the two Lua clip callbacks with their definitions from this Git commit")
     parser.add_argument("--services-reference", help="Run the camera service checks against these historical Lua callbacks")
+    parser.add_argument("--publication-reference", nargs=2, metavar=("SERVICE", "COMMIT"),
+                        help="Replace the matrix or shake publication path with the implementation from this commit")
     args = parser.parse_args()
     if args.services_reference and not re.fullmatch(r"[a-fA-F0-9]{7,40}", args.services_reference):
         parser.error("Expected a hexadecimal commit ID")
     if args.clip_reference and not re.fullmatch(r"[0-9a-fA-F]{7,40}", args.clip_reference):
         parser.error("Expected a hexadecimal commit ID")
+    if args.publication_reference:
+        service, revision = args.publication_reference
+        if service not in ("matrix", "shake") or not re.fullmatch(r"[a-fA-F0-9]{7,40}", revision):
+            parser.error("Expected matrix or shake and a hexadecimal commit ID")
     output = ROOT / "Build/mta-lua-camera-bindings" / uuid4().hex
     output.mkdir(parents=True)
     scratch = ROOT / "Build/tmp/lua-camera-bindings"
@@ -140,10 +146,27 @@ def main():
                 historical = subprocess.check_output(["git", "show", revision + ":" + callback_path], cwd=ROOT)
                 clip = historical.decode("utf-8-sig").replace("\r\n", "\n")
                 record.update(clipReference=revision, clipReferenceSourceSha256=hashlib.sha256(historical).hexdigest())
-            for name, function in (("fadeCamera", "FadeCamera"), ("getCameraClip", "GetCameraClip"), ("setCameraClip", "SetCameraClip")):
+            for name, function in (("fadeCamera", "FadeCamera"), ("getCameraClip", "GetCameraClip"), ("setCameraClip", "SetCameraClip"),
+                                   ("setCameraMatrix", "SetCameraMatrix"), ("shakeCamera", "ArgumentParser<ShakeCamera>"),
+                                   ("resetShakeCamera", "ArgumentParser<ResetShakeCamera>")):
                 if f'{{"{name}", {function}}}' not in callbacks:
                     raise ValueError("Missing Lua registration for " + name)
-            static = source("Client/mods/deathmatch/logic/CStaticFunctionDefinitions.cpp")
+            for name in ("Position", "Rotation"):
+                if f'lua_classfunction(luaVM, "set{name}", OOP_SetCamera{name});' not in callbacks:
+                    raise ValueError("Missing camera class setter for " + name)
+            static_path = "Client/mods/deathmatch/logic/CStaticFunctionDefinitions.cpp"
+            static = source(static_path)
+            matrix, shake = static, callbacks
+            if args.publication_reference:
+                service, revision = args.publication_reference
+                path = static_path if service == "matrix" else callback_path
+                original = subprocess.check_output(["git", "show", f"{revision}:{path}"], cwd=ROOT)
+                historical = original.decode("utf-8-sig").replace("\r\n", "\n")
+                if service == "matrix":
+                    matrix = historical
+                else:
+                    shake = historical
+                record.update(publicationService=service, publicationReference=revision, publicationSha256=hashlib.sha256(original).hexdigest())
             camera = source("Client/mods/deathmatch/logic/CClientCamera.cpp")
             game = source("Client/mods/deathmatch/logic/CClientGame.h")
             manager = source("Client/mods/deathmatch/logic/CClientManager.h")
@@ -180,12 +203,19 @@ def main():
             (work / "CameraPushResult.inl").write_text("template <typename... Ts>\n" +
                 definition(parser_source, "int PushResult(lua_State* L, const std::variant<Ts...>& result)") +
                 "\ntemplate <typename T>\n" + definition(parser_source, "int PushResult(lua_State* L, const T& value)"))
+            with (work / "Binding.inl").open("a") as generated:
+                generated.write("\n" + "\n".join((
+                    definition(camera, "bool CClientCamera::ShakeCamera("), definition(camera, "bool CClientCamera::ResetShakeCamera("),
+                    definition(matrix, "bool CStaticFunctionDefinitions::SetCameraMatrix("), definition(callbacks, "int CLuaCameraDefs::SetCameraMatrix("),
+                    definition(callbacks, "int CLuaCameraDefs::OOP_SetCameraPosition("), definition(callbacks, "int CLuaCameraDefs::OOP_SetCameraRotation("),
+                    definition(shake, "bool CLuaCameraDefs::ShakeCamera("), definition(shake, "bool CLuaCameraDefs::ResetShakeCamera("))))
             reader_methods = ("CScriptArgReader(lua_State* luaVM)", "~CScriptArgReader()", "template <typename T>\n    void ReadNumber(",
-                              "template <typename T, typename U>\n    void ReadNumber(", "void ReadString(SString& outValue,", "void ReadBool(bool& bOutValue)",
+                              "template <typename T, typename U>\n    void ReadNumber(", "void ReadVector3D(CVector& outValue)", "void ReadVector3D(CVector& outValue, const CVector& vecDefault)",
+                              "bool NextIs(", "bool NextIsNumber(", "bool NextIsString(", "bool NextCouldBeNumber(", "bool NextIsVector3D()", "void ReadString(SString& outValue,", "void ReadBool(bool& bOutValue)",
                               "void ReadBool(bool& bOutValue, const bool bDefaultValue)", "void SetTypeError(", "void SetCustomError(",
                               "bool IsReadFunctionPending() const", "bool HasErrors(")
             (work / "Reader.inl").write_text("\n".join(definition(reader, sig) for sig in reader_methods))
-            for name, methods in (("Camera", {"Fade", "SetFadeColor", "GetCameraClip", "SetCameraClip"}), ("Hud", {"SetComponentVisible"})):
+            for name, methods in (("Camera", {"Fade", "SetFadeColor", "GetCameraClip", "SetCameraClip", "ShakeCamera", "ResetShakeCamera"}), ("Hud", {"SetComponentVisible"})):
                 (work / (name + ".inl")).write_text(stub_unrelated_methods(source(f"Client/sdk/game/C{name}.h"), methods))
 
             compiler = Path(env["VCTOOLSINSTALLDIR"]) / "bin/Hostx64" / args.arch / "cl.exe"

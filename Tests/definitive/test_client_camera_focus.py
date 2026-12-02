@@ -37,6 +37,7 @@ def main():
     camera = source(LOGIC + "CClientCamera.cpp")
     camera_header = source(LOGIC + "CClientCamera.h")
     functions = source(LOGIC + "CStaticFunctionDefinitions.cpp")
+    rpc = source(LOGIC + "rpc/CCameraRPCs.cpp")
     lua = source(LOGIC + "luadefs/CLuaCameraDefs.cpp")
     signatures = ["void CClientCamera::" + name for name in (
         "SetFocus(CClientEntity*", "SetFocus(CClientPlayer*", "SetFocus(CVector*", "SetFocusToLocalPlayer()", "SetFocusToLocalPlayerImpl()",
@@ -44,11 +45,14 @@ def main():
     signatures += ["CClientEntity* CClientCamera::GetTargetEntity()"]
     orbit_return = "bool" if "bool CClientCamera::SetOrbitTarget(" in camera else "void"
     signatures.append(orbit_return + " CClientCamera::SetOrbitTarget(")
+    toggle_return = "bool" if "bool CClientCamera::ToggleCameraFixedMode(" in camera else "void"
+    signatures.append(toggle_return + " CClientCamera::ToggleCameraFixedMode(")
     for name in ("void CClientCamera::SetEntityFocus(", "void CClientCamera::ReleaseFocusTarget()", "CClientEntity* CClientCamera::GetTargetEntity(CCam*"):
         if name in camera:
             signatures.append(name)
     bodies = [definition(camera, name) for name in signatures]
-    bodies += [definition(functions, "bool CStaticFunctionDefinitions::SetCameraTarget(const CVector&"),
+    bodies += [definition(rpc, "void CCameraRPCs::SetCameraMatrix("), definition(functions, "bool CStaticFunctionDefinitions::SetCameraMatrix("),
+               definition(functions, "bool CStaticFunctionDefinitions::SetCameraTarget(const CVector&"),
                definition(functions, "bool CStaticFunctionDefinitions::SetCameraTarget(CClientEntity*"),
                definition(functions, "CClientEntity* CStaticFunctionDefinitions::GetCameraTarget()"),
                definition(lua, "std::variant<CClientEntity*, bool> CLuaCameraDefs::GetCameraTarget()")]
@@ -57,7 +61,7 @@ def main():
     try:
         with tempfile.TemporaryDirectory(dir=scratch) as temp:
             work = Path(temp)
-            declarations = [line.strip() for line in camera_header.splitlines() if "SetOrbitTarget(" in line or "HasGameCamera() const" in line]
+            declarations = [line.strip() for line in camera_header.splitlines() if "SetOrbitTarget(" in line or "HasGameCamera() const" in line or "ToggleCameraFixedMode(" in line]
             (work / "CameraFocusDeclarations.inl").write_text("\n".join(declarations))
             (work / "CameraFocus.inl").write_text("\n".join(bodies), encoding="utf-8")
             env = dict(msvc_environment(args.arch), TMP=temp, TEMP=temp)
@@ -72,7 +76,7 @@ def main():
             if "execute" in record:
                 lines = (out / "execute.log").read_text().splitlines()
                 record["cases"] = {m[2]: m[1] == "PASS" for line in lines if (m := re.match(r"^(PASS|FAIL) (.+?)(?: --|$)", line))}
-                record["success"] = record["execute"] == 0 and len(record["cases"]) == 12 and all(record["cases"].values())
+                record["success"] = record["execute"] == 0 and len(record["cases"]) == 15 and all(record["cases"].values())
     finally:
         receipt = out / "result.json"
         receipt.write_text(json.dumps(record, indent=2) + "\n")

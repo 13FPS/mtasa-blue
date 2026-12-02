@@ -457,9 +457,12 @@ void CPacketHandler::Packet_ServerJoined(NetBitStreamInterface& bitStream)
     CVector vecPos(-2377, -1636, 700);
     /*m_pCamera->SetFocus ( m_pLocalPlayer, MODE_FIXED, false );
     m_pCamera->SetFocus ( &vecPos, false );*/
-    g_pClientGame->m_pCamera->ToggleCameraFixedMode(true);
-    g_pClientGame->m_pCamera->SetPosition(vecPos);
-    g_pClientGame->m_pCamera->SetFixedTarget(CVector(0, 0, 720));
+    auto* camera = g_pClientGame->m_pCamera;
+    if (camera && camera->ToggleCameraFixedMode(true) && g_pClientGame->m_pCamera == camera)
+    {
+        camera->SetPosition(vecPos);
+        camera->SetFixedTarget(CVector(0, 0, 720));
+    }
 
     // We're now joined
     g_pClientGame->m_Status = CClientGame::STATUS_JOINED;

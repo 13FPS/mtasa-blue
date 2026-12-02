@@ -319,15 +319,19 @@ struct CClientCamera
     float                       m_fRoll = 0;
     EFixedCameraMode            m_FixedCameraMode{};
     bool                        IsInFixedMode() const { return m_bFixed; }
-    void                        ToggleCameraFixedMode(bool enabled) { m_bFixed = enabled; }
-    void                        UpdateCenterOfWorldFromFixedMatrix() {}
-    void                        SetFixedTarget(const CVector&, float);
-    CMatrix                     GetInterpolatedCameraMatrix() const;
-    bool                        IsInCameraTransition() const;
-    float                       GetAccurateFOV() const;
-    void                        GetPosition(CVector& p) const;
-    void                        GetFixedTarget(CVector& p, float* roll) const;
-    bool                        GetMatrix(CMatrix&) const;
+    bool                        ToggleCameraFixedMode(bool enabled)
+    {
+        m_bFixed = enabled;
+        return true;
+    }
+    void    UpdateCenterOfWorldFromFixedMatrix() {}
+    void    SetFixedTarget(const CVector&, float);
+    CMatrix GetInterpolatedCameraMatrix() const;
+    bool    IsInCameraTransition() const;
+    float   GetAccurateFOV() const;
+    void    GetPosition(CVector& p) const;
+    void    GetFixedTarget(CVector& p, float* roll) const;
+    bool    GetMatrix(CMatrix&) const;
 };
 struct CStaticFunctionDefinitions
 {

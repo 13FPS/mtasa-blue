@@ -75,8 +75,8 @@ public:
     void           SetFocusToLocalPlayer();
     void           Reset();
 
-    void ShakeCamera(float radius, float x, float y, float z) noexcept;
-    void ResetShakeCamera() noexcept;
+    bool ShakeCamera(float radius, float x, float y, float z) noexcept;
+    bool ResetShakeCamera() noexcept;
 
     bool            HasGameCamera() const noexcept { return m_pCamera != nullptr; }
     void            SetCameraVehicleViewMode(eVehicleCamMode eMode);
@@ -88,7 +88,7 @@ public:
     void            GetCameraClip(bool& bObjects, bool& bVehicles);
 
     bool IsInFixedMode() { return m_bFixed; }
-    void ToggleCameraFixedMode(bool bEnabled);
+    bool ToggleCameraFixedMode(bool bEnabled);
 
     void           SetTargetEntity(CClientEntity* pEntity);
     CClientEntity* GetTargetEntity();

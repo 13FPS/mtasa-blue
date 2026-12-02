@@ -74,17 +74,14 @@ void CCameraRPCs::SetCameraMatrix(NetBitStreamInterface& bitStream)
             fRoll += fullCircle;
     }
 
-    // Validate camera pointer before use
-    if (!m_pCamera)
+    auto* camera = m_pCamera;
+    if (!camera || !camera->HasGameCamera() || (!camera->IsInFixedMode() && !camera->ToggleCameraFixedMode(true)) || m_pCamera != camera)
         return;
 
-    if (!m_pCamera->IsInFixedMode())
-        m_pCamera->ToggleCameraFixedMode(true);
-
     // Put the camera there
-    m_pCamera->SetPosition(vecPosition);
-    m_pCamera->SetFixedTarget(vecLookAt, fRoll);
-    m_pCamera->SetFOV(fFOV);
+    camera->SetPosition(vecPosition);
+    camera->SetFixedTarget(vecLookAt, fRoll);
+    camera->SetFOV(fFOV);
 }
 
 void CCameraRPCs::SetCameraTarget(NetBitStreamInterface& bitStream)

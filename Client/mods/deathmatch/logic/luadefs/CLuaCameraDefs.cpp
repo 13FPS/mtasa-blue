@@ -517,14 +517,10 @@ int CLuaCameraDefs::OOP_SetCameraPosition(lua_State* luaVM)
     CScriptArgReader argStream(luaVM);
     argStream.ReadVector3D(vecPosition);
 
-    if (!argStream.HasErrors())
+    auto* pCamera = m_pManager ? m_pManager->GetCamera() : nullptr;
+    if (!argStream.HasErrors() && vecPosition.IsValid() && pCamera && pCamera->HasGameCamera() &&
+        (pCamera->IsInFixedMode() || pCamera->ToggleCameraFixedMode(true)))
     {
-        CClientCamera* pCamera = m_pManager->GetCamera();
-        if (!pCamera->IsInFixedMode())
-        {
-            pCamera->ToggleCameraFixedMode(true);
-        }
-
         pCamera->SetPosition(vecPosition);
 
         lua_pushboolean(luaVM, true);
@@ -549,14 +545,10 @@ int CLuaCameraDefs::OOP_SetCameraRotation(lua_State* luaVM)
     CScriptArgReader argStream(luaVM);
     argStream.ReadVector3D(vecRotation);
 
-    if (!argStream.HasErrors())
+    auto* pCamera = m_pManager ? m_pManager->GetCamera() : nullptr;
+    if (!argStream.HasErrors() && vecRotation.IsValid() && pCamera && pCamera->HasGameCamera() &&
+        (pCamera->IsInFixedMode() || pCamera->ToggleCameraFixedMode(true)))
     {
-        CClientCamera* pCamera = m_pManager->GetCamera();
-        if (!pCamera->IsInFixedMode())
-        {
-            pCamera->ToggleCameraFixedMode(true);
-        }
-
         pCamera->SetRotationDegrees(vecRotation);
 
         lua_pushboolean(luaVM, true);
@@ -573,22 +565,29 @@ const SString& CLuaCameraDefs::GetElementType()
 
 bool CLuaCameraDefs::ShakeCamera(float radius, std::optional<float> x, std::optional<float> y, std::optional<float> z) noexcept
 {
+    auto* manager = m_pManager;
+    auto* camera = manager ? manager->GetCamera() : nullptr;
+    if (!camera || !camera->HasGameCamera())
+        return false;
     if (!x || !y || !z)
     {
-        const auto* player = CStaticFunctionDefinitions::GetLocalPlayer();
-        CVector     out;
+        auto*       players = manager->GetPlayerManager();
+        const auto* player = players ? players->GetLocalPlayer() : nullptr;
+        if (!player)
+            return false;
+        CVector out;
         player->GetPosition(out);
+        if (m_pManager != manager || manager->GetCamera() != camera)
+            return false;
         x = out.fX;
         y = out.fY;
         z = out.fZ;
     }
-    m_pManager->GetCamera()->ShakeCamera(radius, *x, *y, *z);
-
-    return true;
+    return camera->ShakeCamera(radius, *x, *y, *z);
 }
 
 bool CLuaCameraDefs::ResetShakeCamera() noexcept
 {
-    m_pManager->GetCamera()->ResetShakeCamera();
-    return true;
+    auto* camera = m_pManager ? m_pManager->GetCamera() : nullptr;
+    return camera && camera->ResetShakeCamera();
 }

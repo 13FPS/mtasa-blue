@@ -291,9 +291,9 @@ bool CClientCamera::GetMatrix(CMatrix& Matrix) const
 
 bool CClientCamera::SetMatrix(const CMatrix& Matrix)
 {
-    // Switch to fixed mode if required
-    if (!IsInFixedMode())
-        ToggleCameraFixedMode(true);
+    if (!m_pCamera || !Matrix.vPos.IsValid() || !Matrix.vRight.IsValid() || !Matrix.vUp.IsValid() || !Matrix.vFront.IsValid() ||
+        (!m_bFixed && !ToggleCameraFixedMode(true)))
+        return false;
 
     m_matFixedMatrix = Matrix;
     EnsureOrthonormal(m_matFixedMatrix);
@@ -316,8 +316,8 @@ void CClientCamera::SetPosition(const CVector& vecPosition)
         return;
 
     // Switch to fixed mode if required
-    if (!IsInFixedMode())
-        ToggleCameraFixedMode(true);
+    if (!IsInFixedMode() && !ToggleCameraFixedMode(true))
+        return;
 
     // Update cached matrix position and world center lazily
     m_matFixedMatrix.vPos = vecPosition;
@@ -362,8 +362,8 @@ void CClientCamera::SetRotationRadians(const CVector& vecRotation)
         return;
 
     // Switch to fixed mode if required
-    if (!IsInFixedMode())
-        ToggleCameraFixedMode(true);
+    if (!IsInFixedMode() && !ToggleCameraFixedMode(true))
+        return;
 
     CVector vecUseRotation = CVector(PI_2, PI_2, PI_2) - vecRotation;
     m_FixedCameraMode = EFixedCameraMode::ROTATION;
@@ -412,8 +412,8 @@ void CClientCamera::SetFixedTarget(const CVector& vecPosition, float fRoll)
         return;
 
     // Switch to fixed mode if required
-    if (!IsInFixedMode())
-        ToggleCameraFixedMode(true);
+    if (!IsInFixedMode() && !ToggleCameraFixedMode(true))
+        return;
 
     float normalizedRoll = 0.0f;
     if (std::isfinite(fRoll))
@@ -595,6 +595,13 @@ void CClientCamera::SetEntityFocus(CClientEntity* pEntity, eCamMode mode, bool s
     if (changed && pEntity->IsStreamingCompatibleClass())
         static_cast<CClientStreamElement*>(pEntity)->AddStreamReference();
 
+    if (!m_pCamera || !m_pManager || m_pManager->GetCamera() != this)
+    {
+        ReleaseFocusTarget();
+        m_pFocusedPlayer = nullptr;
+        return;
+    }
+
     if (m_pFocusedEntity == pEntity && !m_pFocusedGameEntity)
     {
         RestoreEntity(pEntity);
@@ -764,22 +771,32 @@ void CClientCamera::GetCameraClip(bool& bObjects, bool& bVehicles)
     m_pCamera->GetCameraClip(bObjects, bVehicles);
 }
 
-void CClientCamera::ToggleCameraFixedMode(bool bEnabled)
+bool CClientCamera::ToggleCameraFixedMode(bool bEnabled)
 {
+    if (!m_pCamera || !m_pManager || m_pManager->GetCamera() != this)
+        return false;
+
     if (bEnabled)
     {
-        CClientPlayer*  pLocalPlayer = m_pManager->GetPlayerManager()->GetLocalPlayer();
+        auto*           playerManager = m_pManager->GetPlayerManager();
+        CClientPlayer*  pLocalPlayer = playerManager ? playerManager->GetLocalPlayer() : nullptr;
         CClientVehicle* pLocalVehicle = NULL;
 
         // Get the local vehicle, if any
         if (pLocalPlayer)
             pLocalVehicle = pLocalPlayer->GetOccupiedVehicle();
 
+        CClientEntity* expected = pLocalVehicle ? static_cast<CClientEntity*>(pLocalVehicle) : pLocalPlayer;
         // Use the local vehicle, otherwise use the local player
         if (pLocalVehicle)
             SetFocus(pLocalVehicle, MODE_FIXED, false);
         else
             SetFocus(pLocalPlayer, MODE_FIXED, false);
+
+        // Focusing the player or vehicle can synchronously stream it in and run
+        // a Lua callback that changes the active camera or its target.
+        if (m_pManager->GetCamera() != this || !m_pCamera || m_bFixed || m_pFocusedEntity != expected || (expected && m_focusMode != MODE_FIXED))
+            return false;
 
         // Set the target position
         SetFocus(&m_matFixedMatrix.vPos, false);
@@ -794,6 +811,7 @@ void CClientCamera::ToggleCameraFixedMode(bool bEnabled)
     }
 
     InvalidateCachedTransforms();
+    return m_pManager->GetCamera() == this && m_bFixed == bEnabled;
 }
 
 void CClientCamera::SetTargetEntity(CClientEntity* pEntity)
@@ -1030,18 +1048,20 @@ const CVector& CClientCamera::AcquirePulseEuler(const CMatrix& matrix) const
     return m_cachedPulseEuler;
 }
 
-void CClientCamera::ShakeCamera(float radius, float x, float y, float z) noexcept
+bool CClientCamera::ShakeCamera(float radius, float x, float y, float z) noexcept
 {
-    if (!m_pCamera)
-        return;
+    if (!m_pCamera || !std::isfinite(radius) || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
+        return false;
     m_pCamera->ShakeCamera(radius, x, y, z);
+    return true;
 }
 
-void CClientCamera::ResetShakeCamera() noexcept
+bool CClientCamera::ResetShakeCamera() noexcept
 {
     if (!m_pCamera)
-        return;
+        return false;
     m_pCamera->ResetShakeCamera();
+    return true;
 }
 
 bool CClientCamera::IsInCameraTransition() const

@@ -5088,21 +5088,24 @@ bool CStaticFunctionDefinitions::GetCameraInterior(unsigned char& ucInterior)
 
 bool CStaticFunctionDefinitions::SetCameraMatrix(const CVector& vecPosition, CVector* pvecLookAt, float fRoll, float fFOV)
 {
-    if (!m_pCamera)
+    auto* camera = m_pCamera;
+    if (!camera || !camera->HasGameCamera() || !vecPosition.IsValid() || (pvecLookAt && !pvecLookAt->IsValid()))
         return false;
 
-    if (!m_pCamera->IsInFixedMode())
-        m_pCamera->ToggleCameraFixedMode(true);
+    if (!camera->IsInFixedMode() && !camera->ToggleCameraFixedMode(true))
+        return false;
+    if (m_pCamera != camera || !camera->HasGameCamera() || !camera->IsInFixedMode())
+        return false;
 
     // Put the camera there
-    m_pCamera->SetPosition(vecPosition);
+    camera->SetPosition(vecPosition);
     if (pvecLookAt)
-        m_pCamera->SetFixedTarget(*pvecLookAt, fRoll);
+        camera->SetFixedTarget(*pvecLookAt, fRoll);
     else
     {
         CVector vecPrevLookAt;
-        m_pCamera->GetFixedTarget(vecPrevLookAt);
-        m_pCamera->SetFixedTarget(vecPrevLookAt, fRoll);
+        camera->GetFixedTarget(vecPrevLookAt);
+        camera->SetFixedTarget(vecPrevLookAt, fRoll);
     }
 
     if (!std::isfinite(fFOV) || fFOV <= 0.0f)
@@ -5110,7 +5113,7 @@ bool CStaticFunctionDefinitions::SetCameraMatrix(const CVector& vecPosition, CVe
     else if (fFOV >= 180.0f)
         fFOV = 179.0f;
 
-    m_pCamera->SetFOV(fFOV);
+    camera->SetFOV(fFOV);
     return true;
 }
 

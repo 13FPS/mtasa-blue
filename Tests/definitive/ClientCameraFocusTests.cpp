@@ -1,4 +1,5 @@
 // Exercise production camera bodies with controlled stream-in notifications, SDK rows and pool associations.
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -7,6 +8,7 @@
 #include <variant>
 
 using DWORD = unsigned long;
+using uchar = unsigned char;
 enum eCamMode
 {
     MODE_NONE,
@@ -151,6 +153,26 @@ struct CGame
     CPools* GetPools() const { return pools; }
 };
 static CGame* g_pGame = nullptr;
+struct CClientCamera;
+struct FocusManager
+{
+    CClientCamera* camera = nullptr;
+    CClientPlayer* player = nullptr;
+    CClientCamera* GetCamera() const { return camera; }
+    FocusManager*  GetPlayerManager() { return this; }
+    CClientPlayer* GetLocalPlayer() const { return player; }
+};
+struct PulseMatrix
+{
+    CVector      vPos;
+    int          marker = 0;
+    PulseMatrix& operator=(int value)
+    {
+        marker = value;
+        return *this;
+    }
+    bool operator==(int value) const { return marker == value; }
+};
 struct CClientCamera
 {
     CCamera*       m_pCamera = nullptr;
@@ -161,9 +183,12 @@ struct CClientCamera
     eCamMode       m_focusMode = MODE_NONE;
     bool           m_smoothFocusTransition = false;
     float          m_fRoll = 0.f, m_fFOV = DEFAULT_FOV;
-    int            m_matFixedMatrix = 0;
+    FocusManager*  m_pManager = nullptr;
+    PulseMatrix    m_matFixedMatrix;
     const CVector* center = nullptr;
     float          heading = 0.f;
+    uchar          syncContext = 0;
+    void           SetSyncTimeContext(uchar value) { syncContext = value; }
     void           InvalidateCachedTransforms() {}
     void           PersistViewModes() {}
     int            AcquirePulseMatrix() const { return 0; }
@@ -189,10 +214,20 @@ struct CClientCamera
     CClientEntity*        GetTargetEntity();
     static CClientEntity* GetTargetEntity(CCam*);
 #include "CameraFocusDeclarations.inl"
-    void DoPulse();
+    void    DoPulse();
+    CVector look;
+    void    SetPosition(const CVector& p) { m_matFixedMatrix.vPos = p; }
+    void    SetFixedTarget(const CVector& p, float roll)
+    {
+        look = p;
+        m_fRoll = roll;
+    }
+    void GetFixedTarget(CVector& p) { p = look; }
+    void SetFOV(float v) { m_fFOV = v; }
 };
 struct CStaticFunctionDefinitions
 {
+    static bool                  SetCameraMatrix(const CVector&, CVector*, float, float);
     static bool                  SetCameraTarget(const CVector&);
     static bool                  SetCameraTarget(CClientEntity*);
     static inline CClientCamera* m_pCamera = nullptr;
@@ -202,6 +237,30 @@ struct CLuaCameraDefs
 {
     static std::variant<CClientEntity*, bool> GetCameraTarget();
 };
+struct NetBitStreamInterface
+{
+    std::array<float, 8> values{1, 2, 3, 4, 5, 6, -15, 190};
+    unsigned             next = 0;
+    unsigned             count = 8;
+    bool                 Read(uchar& context)
+    {
+        context = 17;
+        return true;
+    }
+    bool Read(float& value)
+    {
+        if (next == count)
+            return false;
+        value = values[next++];
+        return true;
+    }
+    unsigned GetNumberOfUnreadBits() const { return (count - next) * 32; }
+};
+struct CCameraRPCs
+{
+    static inline CClientCamera* m_pCamera = nullptr;
+    static void                  SetCameraMatrix(NetBitStreamInterface&);
+};
 #include "CameraFocus.inl"
 
 struct Fixture
@@ -210,10 +269,13 @@ struct Fixture
     CEntity        gameCar, nextCar;
     CClientPlayer  player;
     CClientVehicle first, second;
+    FocusManager   manager;
     CCamera        sdk;
     CClientCamera  camera;
     Fixture()
     {
+        manager.camera = &camera;
+        camera.m_pManager = &manager;
         camera.m_pCamera = &sdk;
         g_pMultiplayer = true;
         g_pGame = nullptr;
@@ -243,6 +305,73 @@ static int Run(const char* name, Fn test)
 int main()
 {
     int failures = 0;
+    failures += Run("fixed-matrix-admission",
+                    [](Fixture& f)
+                    {
+                        CStaticFunctionDefinitions::m_pCamera = &f.camera;
+                        CVector pos(1, 2, 3), look(4, 5, 6);
+                        f.camera.m_pCamera = nullptr;
+                        Check(!CStaticFunctionDefinitions::SetCameraMatrix(pos, &look, 30, 120) && f.camera.m_matFixedMatrix.vPos == CVector() &&
+                                  f.camera.m_fFOV == DEFAULT_FOV,
+                              "unpublished game camera declined the fixed matrix before mutation");
+                        f.camera.m_pCamera = &f.sdk;
+                        CVector invalid(NAN, 1, 0);
+                        Check(!CStaticFunctionDefinitions::SetCameraMatrix(pos, &invalid, 30, 120) && !f.camera.m_bFixed, "invalid target preserved focus");
+                        Check(CStaticFunctionDefinitions::SetCameraMatrix(pos, &look, 30, 120) && f.camera.m_bFixed && f.camera.m_fRoll == 30 &&
+                                  f.camera.m_fFOV == 120 && f.camera.look == look && f.camera.m_matFixedMatrix.vPos == pos,
+                              "valid empty-player fixed mode accepted all authored fields");
+                        Check(CStaticFunctionDefinitions::SetCameraMatrix(pos, nullptr, 22, 200) && f.camera.look == look && f.camera.m_fFOV == 179 &&
+                                  f.camera.m_fRoll == 22,
+                              "an omitted target and conventional FOV clamp were preserved");
+                    });
+    failures += Run("fixed-matrix-reentrant",
+                    [](Fixture& f)
+                    {
+                        CStaticFunctionDefinitions::m_pCamera = &f.camera;
+                        f.manager.player = &f.player;
+                        f.player.game = &f.gamePed;
+                        f.second.game = &f.nextCar;
+                        f.player.onFirst = [&] { f.camera.SetFocus(&f.second, MODE_CAM_ON_A_STRING); };
+                        Check(!CStaticFunctionDefinitions::SetCameraMatrix(CVector(2, 3, 4), nullptr, 22, 120) && f.sdk.controlled == &f.nextCar &&
+                                  !f.camera.m_bFixed && f.camera.m_matFixedMatrix.vPos == CVector(),
+                              "a stream-in callback kept control of its own new target");
+                        f.camera.Reset();
+                        f.player.onFirst = [&]
+                        {
+                            f.manager.camera = nullptr;
+                            CStaticFunctionDefinitions::m_pCamera = nullptr;
+                        };
+                        const auto oldTakes = f.sdk.takes;
+                        Check(!CStaticFunctionDefinitions::SetCameraMatrix(CVector(2, 3, 4), nullptr, 22, 120) && !f.camera.m_bFixed &&
+                                  f.camera.m_fFOV == DEFAULT_FOV && f.sdk.takes == oldTakes && !f.player.refs,
+                              "a withdrawn client released its pending target without SDK control, position or FOV writes");
+                    });
+    failures +=
+        Run("rpc-fixed-matrix",
+            [](Fixture& f)
+            {
+                CCameraRPCs::m_pCamera = &f.camera;
+                NetBitStreamInterface packet;
+                f.camera.m_pCamera = nullptr;
+                CCameraRPCs::SetCameraMatrix(packet);
+                Check(f.camera.syncContext == 17 && !f.camera.m_bFixed && f.camera.m_matFixedMatrix.vPos == CVector() && f.camera.m_fFOV == DEFAULT_FOV,
+                      "unpublished RPC camera accepts sync context only");
+                f.camera.m_pCamera = &f.sdk;
+                f.manager.player = &f.player;
+                f.player.game = &f.gamePed;
+                f.second.game = &f.nextCar;
+                f.player.onFirst = [&] { f.camera.SetFocus(&f.second, MODE_CAM_ON_A_STRING); };
+                packet.next = 0;
+                CCameraRPCs::SetCameraMatrix(packet);
+                Check(f.sdk.controlled == &f.nextCar && !f.camera.m_bFixed && f.camera.m_matFixedMatrix.vPos == CVector() && f.camera.m_fFOV == DEFAULT_FOV,
+                      "packet left callback-selected focus intact");
+                f.player.onFirst = nullptr;
+                packet.next = 0;
+                CCameraRPCs::SetCameraMatrix(packet);
+                Check(f.camera.m_bFixed && f.camera.m_matFixedMatrix.vPos == CVector(1, 2, 3) && f.camera.look == CVector(4, 5, 6) && f.camera.m_fRoll == 345 &&
+                          f.camera.m_fFOV == 179,
+                      "valid packet kept position, target, roll normalization and FOV limits");
+            });
     failures += Run("pending-player",
                     [](Fixture& f)
                     {

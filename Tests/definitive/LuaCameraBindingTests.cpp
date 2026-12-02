@@ -11,6 +11,8 @@
 #include <array>
 #include <type_traits>
 #include <variant>
+#include <optional>
+#include <functional>
 #include <filesystem>
 #include <windows.h>
 #include <SharedUtil.IntTypes.h>
@@ -45,9 +47,26 @@ struct CLuaFunctionDefs
 {
     static inline Debug* m_pScriptDebugging = &debug;
 };
+struct CLuaMatrix
+{
+    CVector GetPosition() const { std::abort(); }
+    CVector GetRotation() const { std::abort(); }
+};
 class CScriptArgReader
 {
 public:
+    // These scripts call the numeric-vector overload. The matrix and vector
+    // user-data representations belong to the separate bound-element tests.
+    template <class T>
+    bool NextIsUserDataOfType() const
+    {
+        return false;
+    }
+    template <class T>
+    void ReadUserData(T*&)
+    {
+        std::abort();
+    }
 #include "Reader.inl"
     // Error text presentation is outside this fixture. Only count its delivery.
     SString    GetFullErrorMessage() { return m_bHasCustomMessage ? m_strCustomMessage : m_strErrorExpectedType; }
@@ -89,6 +108,14 @@ struct Camera : CCamera
         objectClip = objects;
         vehicleClip = vehicles;
     }
+    std::array<float, 4> shake{};
+    unsigned             shakes = 0, resets = 0;
+    void                 ShakeCamera(float radius, float x, float y, float z) noexcept override
+    {
+        shake = {radius, x, y, z};
+        ++shakes;
+    }
+    void ResetShakeCamera() noexcept override { ++resets; }
 #include "Camera.inl"
 } sdkCamera;
 struct Hud : CHud
@@ -152,23 +179,67 @@ class CClientCamera
 {
 public:
     CCamera* m_pCamera = &sdkCamera;
-    void     FadeIn(float);
-    void     FadeOut(float, unsigned char, unsigned char, unsigned char);
-    bool     ApplyFade(bool, float, unsigned char, unsigned char, unsigned char);
-    bool     SetCameraClip(bool, bool);
-    void     GetCameraClip(bool&, bool&);
+    bool     HasGameCamera() const { return m_pCamera != nullptr; }
+    bool     ShakeCamera(float, float, float, float) noexcept;
+    bool     ResetShakeCamera() noexcept;
+    bool     fixed = false, acceptFixed = true;
+    bool     IsInFixedMode() const { return fixed; }
+    bool     ToggleCameraFixedMode(bool value)
+    {
+        if (!acceptFixed)
+            return false;
+        fixed = value;
+        return true;
+    }
+    CVector position, look, rotation;
+    float   roll = 0, fov = DEFAULT_FOV;
+    void    SetPosition(const CVector& p) { position = p; }
+    void    SetRotationDegrees(const CVector& p) { rotation = p; }
+    void    SetFixedTarget(const CVector& p, float r)
+    {
+        look = p;
+        roll = r;
+    }
+    void GetFixedTarget(CVector& p) { p = look; }
+    void SetFOV(float v) { fov = v; }
+    void FadeIn(float);
+    void FadeOut(float, unsigned char, unsigned char, unsigned char);
+    bool ApplyFade(bool, float, unsigned char, unsigned char, unsigned char);
+    bool SetCameraClip(bool, bool);
+    void GetCameraClip(bool&, bool&);
 } clientCamera;
+struct LocalPlayer
+{
+    CVector               position{3, 5, 7};
+    std::function<void()> onPosition;
+    void                  GetPosition(CVector& p) const
+    {
+        p = position;
+        if (onPosition)
+            onPosition();
+    }
+};
+struct Players
+{
+    LocalPlayer* player = nullptr;
+    LocalPlayer* GetLocalPlayer() const { return player; }
+};
 struct Manager
 {
+    Players*       players = nullptr;
+    Players*       GetPlayerManager() const { return players; }
     CClientCamera* m_pCamera = &clientCamera;
 #include "Manager.inl"
 } manager;
 class CStaticFunctionDefinitions
 {
 public:
-    static inline Manager* m_pManager = &manager;
-    static bool            GetCameraInterior(unsigned char&);
-    static bool            FadeCamera(bool, float, unsigned char, unsigned char, unsigned char);
+    static inline CClientCamera* m_pCamera = &clientCamera;
+    static LocalPlayer*          GetLocalPlayer() { return manager.players ? manager.players->GetLocalPlayer() : nullptr; }
+    static bool                  SetCameraMatrix(const CVector&, CVector*, float, float);
+    static inline Manager*       m_pManager = &manager;
+    static bool                  GetCameraInterior(unsigned char&);
+    static bool                  FadeCamera(bool, float, unsigned char, unsigned char, unsigned char);
 };
 class CLuaCameraDefs : public CLuaFunctionDefs
 {
@@ -177,6 +248,11 @@ public:
     static int             FadeCamera(lua_State*);
     static int             SetCameraClip(lua_State*);
     static int             GetCameraClip(lua_State*);
+    static int             SetCameraMatrix(lua_State*);
+    static int             OOP_SetCameraPosition(lua_State*);
+    static int             OOP_SetCameraRotation(lua_State*);
+    static bool            ShakeCamera(float, std::optional<float>, std::optional<float>, std::optional<float>) noexcept;
+    static bool            ResetShakeCamera() noexcept;
 #include "CameraServiceDeclarations.inl"
 };
 #include "Binding.inl"
@@ -269,6 +345,64 @@ static void CheckCameraServices(lua_State* lua)
     game.info = nullptr;
 }
 
+static void CheckFixedMatrixAndShake(lua_State* lua)
+{
+    Register(lua, "setCameraMatrix", CLuaCameraDefs::SetCameraMatrix);
+    Register(lua, "setPosition", CLuaCameraDefs::OOP_SetCameraPosition);
+    Register(lua, "setRotation", CLuaCameraDefs::OOP_SetCameraRotation);
+    Register(lua, "shakeCamera",
+             [](lua_State* state)
+             {
+                 const auto coordinate = [&](int slot) -> std::optional<float>
+                 { return lua_isnoneornil(state, slot) ? std::nullopt : std::optional<float>{static_cast<float>(lua_tonumber(state, slot))}; };
+                 return CameraResults{}.PushResult(
+                     state, CLuaCameraDefs::ShakeCamera(static_cast<float>(lua_tonumber(state, 1)), coordinate(2), coordinate(3), coordinate(4)));
+             });
+    Register(lua, "resetShakeCamera", GetServiceValue<CLuaCameraDefs::ResetShakeCamera>);
+    clientCamera.m_pCamera = nullptr;
+    Call(lua, "return setCameraMatrix(1,2,3,4,5,6,17,99)", false);
+    Call(lua, "return setPosition(9,8,7)", false);
+    Call(lua, "return setRotation(6,5,4)", false);
+    Call(lua, "return shakeCamera(5,1,2,3)", false);
+    Call(lua, "return resetShakeCamera()", false);
+    Check(!clientCamera.fixed && clientCamera.position == CVector() && clientCamera.fov == DEFAULT_FOV && !sdkCamera.shakes && !sdkCamera.resets,
+          "unpublished camera preserved pose, FOV and shake");
+    clientCamera.m_pCamera = &sdkCamera;
+    clientCamera.acceptFixed = false;
+    Call(lua, "return setPosition(9,8,7)", false);
+    Call(lua, "return setRotation(6,5,4)", false);
+    Check(clientCamera.position == CVector() && clientCamera.rotation == CVector(), "declined fixed mode retained both OOP fields");
+    clientCamera.acceptFixed = true;
+    Call(lua, "return setPosition(9,8,7)", true);
+    Call(lua, "return setRotation(6,5,4)", true);
+    Check(clientCamera.position == CVector(9, 8, 7) && clientCamera.rotation == CVector(6, 5, 4), "OOP vectors reached the camera");
+    Call(lua, "return setCameraMatrix(1,2,3,4,5,6,17,99)", true);
+    Check(clientCamera.position == CVector(1, 2, 3) && clientCamera.look == CVector(4, 5, 6) && clientCamera.roll == 17 && clientCamera.fov == 99,
+          "fixed matrix preserved Lua position, look-at, roll and FOV");
+    Call(lua, "return setCameraMatrix(10,11,12)", true);
+    Check(clientCamera.position == CVector(10, 11, 12) && clientCamera.look == CVector(4, 5, 6) && clientCamera.roll == 0 && clientCamera.fov == 70,
+          "omitted target kept its old look-at and default camera parameters");
+    Call(lua, "return shakeCamera(4)", false);
+    Players players;
+    manager.players = &players;
+    Call(lua, "return shakeCamera(4,19)", false);
+    Call(lua, "return shakeCamera(0,1,2,3)", true);
+    Check(sdkCamera.shake == std::array<float, 4>{0, 1, 2, 3}, "explicit coordinates preserve the SDK's zero-radius policy");
+    LocalPlayer local;
+    players.player = &local;
+    Call(lua, "return shakeCamera(4,19)", true);
+    Check(sdkCamera.shake == std::array<float, 4>{4, 3, 5, 7}, "incomplete coordinates use the complete local-player position");
+    CClientCamera replacement;
+    local.onPosition = [&] { manager.m_pCamera = &replacement; };
+    Call(lua, "return shakeCamera(2)", false);
+    manager.m_pCamera = &clientCamera;
+    local.onPosition = [&] { clientCamera.m_pCamera = nullptr; };
+    Call(lua, "return shakeCamera(2)", false);
+    clientCamera.m_pCamera = &sdkCamera;
+    Call(lua, "return resetShakeCamera()", true);
+    Check(sdkCamera.shakes == 2 && sdkCamera.resets == 1, "withdrawn or replaced receivers got no shake");
+    manager.players = nullptr;
+}
 int main()
 {
     std::array<wchar_t, 32768> loaded{};
@@ -346,6 +480,7 @@ int main()
     Check(sdkCamera.clipWrites == 4 && sdkCamera.clipReads == 5 && !sdkCamera.objects && sdkCamera.vehicles,
           "absent SDK camera, client camera or manager never changes clipping");
     CheckCameraServices(lua);
+    CheckFixedMatrixAndShake(lua);
     lua_close(lua);
     std::printf("passed %u checks across %u Lua scripts, %zu-bit\n", checks, scriptCalls, sizeof(void*) * 8);
 }

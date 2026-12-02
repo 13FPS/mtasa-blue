@@ -595,11 +595,7 @@ bool CClientSound::IsPanEnabled()
 
 DWORD CClientSound::GetLevelData()
 {
-    if (m_pAudio)
-    {
-        return m_pAudio->GetLevelData();
-    }
-    return 0;
+    return m_pAudio ? m_pAudio->GetLevelData() : static_cast<DWORD>(-1);
 }
 
 float CClientSound::GetSoundBPM()

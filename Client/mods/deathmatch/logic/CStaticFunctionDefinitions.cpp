@@ -8351,25 +8351,25 @@ bool CStaticFunctionDefinitions::SetSoundPanEnabled(CClientSound& Sound, bool bE
     return Sound.SetPanEnabled(bEnabled);
 }
 
+static bool UnpackSoundLevel(DWORD packed, DWORD& left, DWORD& right)
+{
+    // BASS reserves all bits set for a failed read. A silent channel reports two zero peaks.
+    if (packed == static_cast<DWORD>(-1))
+        return false;
+    left = LOWORD(packed);
+    right = HIWORD(packed);
+    return true;
+}
+
 bool CStaticFunctionDefinitions::GetSoundLevelData(CClientSound& Sound, DWORD& dwLeft, DWORD& dwRight)
 {
-    DWORD dwData = Sound.GetLevelData();
-    dwLeft = LOWORD(dwData);
-    dwRight = HIWORD(dwData);
-    return dwData != 0;
+    return UnpackSoundLevel(Sound.GetLevelData(), dwLeft, dwRight);
 }
 
 bool CStaticFunctionDefinitions::GetSoundLevelData(CClientPlayer& Player, DWORD& dwLeft, DWORD& dwRight)
 {
-    CClientPlayerVoice* pVoice = Player.GetVoice();
-    if (pVoice != NULL && pVoice->IsActive())
-    {
-        DWORD dwData = pVoice->GetLevelData();
-        dwLeft = LOWORD(dwData);
-        dwRight = HIWORD(dwData);
-        return dwData != 0;
-    }
-    return false;
+    CClientPlayerVoice* voice = Player.GetVoice();
+    return voice && voice->IsActive() && UnpackSoundLevel(voice->GetLevelData(), dwLeft, dwRight);
 }
 
 bool CStaticFunctionDefinitions::GetSoundBPM(CClientSound& Sound, float& fBPM)

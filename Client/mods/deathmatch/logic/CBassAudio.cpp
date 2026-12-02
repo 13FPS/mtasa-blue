@@ -13,6 +13,7 @@
 
 #include <StdInc.h>
 #include "CBassAudio.h"
+#include "BassWaveData.h"
 #include "CSoundStreamConnections.h"
 #include <tags.h>
 #include <bassmix.h>
@@ -1009,37 +1010,12 @@ float* CBassAudio::GetFFTData(int iLength)
 
 float* CBassAudio::GetWaveData(int iLength)
 {
-    if (m_pSound)
-    {
-        long lFlags = 0;
-        if (iLength == 128 || iLength == 256 || iLength == 512 || iLength == 1024 || iLength == 2048 || iLength == 4096 || iLength == 8192 || iLength == 16384)
-        {
-            lFlags = 4 * iLength | BASS_DATA_FLOAT;
-        }
-        else
-            return NULL;
-
-        float* pData = new float[iLength];
-        if (BASS_ChannelGetData(m_pSound, pData, lFlags) != -1)
-            return pData;
-        else
-        {
-            delete[] pData;
-            return NULL;
-        }
-    }
-    return NULL;
+    return BassWaveData::Read(m_pSound, iLength);
 }
 
 DWORD CBassAudio::GetLevelData()
 {
-    if (m_pSound)
-    {
-        DWORD dwData = BASS_ChannelGetLevel(m_pSound);
-        if (dwData != 0)
-            return dwData;
-    }
-    return 0;
+    return m_pSound ? BASS_ChannelGetLevel(m_pSound) : static_cast<DWORD>(-1);
 }
 
 float CBassAudio::GetSoundBPM(const void* data, unsigned int length)

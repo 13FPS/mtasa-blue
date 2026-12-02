@@ -353,17 +353,7 @@ auto CLuaAudioDefs::GetSoundWaveData(std::variant<CClientSound*, CClientPlayer*>
 {
     using ResultType = std::variant<std::unordered_map<int, float>, bool>;
 
-    float* waveData = nullptr;
-
-    if (auto* soundElement = std::get_if<CClientSound*>(&sound))
-        waveData = (*soundElement)->GetWaveData(length);
-    else if (auto* player = std::get_if<CClientPlayer*>(&sound))
-    {
-        CClientPlayerVoice* voice = (*player)->GetVoice();
-        if (voice && voice->IsActive())
-            waveData = voice->GetWaveData(length);
-    }
-
+    std::unique_ptr<float[]> waveData(std::visit([&](auto* element) { return CStaticFunctionDefinitions::GetSoundWaveData(*element, length); }, sound));
     if (!waveData)
         return ResultType{false};
 
@@ -373,32 +363,16 @@ auto CLuaAudioDefs::GetSoundWaveData(std::variant<CClientSound*, CClientPlayer*>
     for (int i = 0; i < length; i++)
         data.emplace(i, waveData[i]);
 
-    // Deallocate our data array here after it's used.
-    delete[] waveData;
-    return ResultType{data};
+    return ResultType{std::move(data)};
 }
 
 auto CLuaAudioDefs::GetSoundLevelData(std::variant<CClientSound*, CClientPlayer*> sound)
 {
     using ResultType = std::variant<CLuaMultiReturn<std::uint32_t, std::uint32_t>, bool>;
 
-    if (auto* soundElement = std::get_if<CClientSound*>(&sound))
-    {
-        std::uint32_t levelData = (*soundElement)->GetLevelData();
-        if (levelData != 0)
-            return ResultType{CLuaMultiReturn<std::uint32_t, std::uint32_t>{LOWORD(levelData), HIWORD(levelData)}};
-    }
-    else if (auto* player = std::get_if<CClientPlayer*>(&sound))
-    {
-        CClientPlayerVoice* voice = (*player)->GetVoice();
-        if (voice && voice->IsActive())
-        {
-            std::uint32_t levelData = voice->GetLevelData();
-            if (levelData != 0)
-                return ResultType{CLuaMultiReturn<std::uint32_t, std::uint32_t>{LOWORD(levelData), HIWORD(levelData)}};
-        }
-    }
-
+    DWORD left, right;
+    if (std::visit([&](auto* element) { return CStaticFunctionDefinitions::GetSoundLevelData(*element, left, right); }, sound))
+        return ResultType{CLuaMultiReturn<std::uint32_t, std::uint32_t>{left, right}};
     return ResultType{false};
 }
 

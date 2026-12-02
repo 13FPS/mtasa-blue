@@ -13,6 +13,8 @@
 #include <vector>
 #include <windows.h>
 #include <bass.h>
+#include <BassWaveData.h>
+#include <CLuaMultiReturn.h>
 extern "C"
 {
 #include <lua.h>
@@ -23,11 +25,15 @@ struct CBassAudio
 {
     HSTREAM m_pSound{};
     float*  GetFFTData(int);
+    float*  GetWaveData(int);
+    DWORD   GetLevelData();
 };
 struct CClientSound
 {
     CBassAudio* m_pAudio{};
     float*      GetFFTData(int);
+    float*      GetWaveData(int);
+    DWORD       GetLevelData();
 };
 struct CClientPlayerVoice
 {
@@ -35,6 +41,8 @@ struct CClientPlayerVoice
     bool    active = true;
     bool    IsActive() { return active; }
     float*  GetFFTData(int);
+    float*  GetWaveData(int);
+    DWORD   GetLevelData();
 };
 struct CClientPlayer
 {
@@ -45,11 +53,17 @@ struct CStaticFunctionDefinitions
 {
     static float* GetSoundFFTData(CClientSound&, int, int);
     static float* GetSoundFFTData(CClientPlayer&, int, int);
+    static float* GetSoundWaveData(CClientSound&, int);
+    static float* GetSoundWaveData(CClientPlayer&, int);
+    static bool   GetSoundLevelData(CClientSound&, DWORD&, DWORD&);
+    static bool   GetSoundLevelData(CClientPlayer&, DWORD&, DWORD&);
 };
 using Source = std::variant<CClientSound*, CClientPlayer*>;
 struct CLuaAudioDefs
 {
     static auto GetSoundFFTData(Source, int, std::optional<int>);
+    static auto GetSoundWaveData(Source, int);
+    static auto GetSoundLevelData(Source);
 };
 #include "FftMethods.inl"
 namespace lua
@@ -69,26 +83,43 @@ static void Require(bool ok, const char* message)
         throw std::runtime_error(message);
 }
 
-static int Invoke(lua_State* vm)
+static Source Element(lua_State* vm)
 {
     // The full client obtains these two element pointers from its Lua element manager.
     const void* element = lua_touserdata(vm, 1);
     if (element != &sound && element != &player)
-        return luaL_error(vm, "unknown test element");
-    const Source source = element == &sound ? Source(&sound) : Source(&player);
+        luaL_error(vm, "unknown test element");
+    return element == &sound ? Source(&sound) : Source(&player);
+}
+static int Invoke(lua_State* vm)
+{
+    const Source source = Element(vm);
     const int    length = luaL_checkint(vm, 2);
     const auto   bands = lua_isnoneornil(vm, 3) ? std::nullopt : std::optional<int>(luaL_checkint(vm, 3));
     return ResultWriter{}.PushResult(vm, CLuaAudioDefs::GetSoundFFTData(source, length, bands));
+}
+static int InvokeWave(lua_State* vm)
+{
+    return ResultWriter{}.PushResult(vm, CLuaAudioDefs::GetSoundWaveData(Element(vm), luaL_checkint(vm, 2)));
+}
+static int InvokeLevel(lua_State* vm)
+{
+    return ResultWriter{}.PushResult(vm, CLuaAudioDefs::GetSoundLevelData(Element(vm)));
+}
+static void RunQuery(lua_State* vm, const std::string& script)
+{
+    lua_settop(vm, 0);
+    Require(luaL_loadstring(vm, script.c_str()) == 0 && lua_pcall(vm, 0, LUA_MULTRET, 0) == 0, "could not run Lua sound query");
 }
 
 static void Query(lua_State* vm, HSTREAM decoder, int length, std::optional<int> bands, const char* element)
 {
     if (decoder)
         Require(BASS_ChannelSetPosition(decoder, 0, BASS_POS_BYTE), "could not rewind the PCM source");
-    lua_settop(vm, 0);
     std::string script = std::string("return getSoundFFTData(") + element + "," + std::to_string(length);
     script += bands ? "," + std::to_string(*bands) + ")" : ")";
-    Require(luaL_loadstring(vm, script.c_str()) == 0 && lua_pcall(vm, 0, LUA_MULTRET, 0) == 0 && lua_gettop(vm) == 1, "Lua FFT query failed");
+    RunQuery(vm, script);
+    Require(lua_gettop(vm) == 1, "Lua FFT query failed");
 }
 
 static void ExpectFalse(lua_State* vm, int length, int bands, const char* element)
@@ -99,15 +130,15 @@ static void ExpectFalse(lua_State* vm, int length, int bands, const char* elemen
 
 static std::vector<float> Table(lua_State* vm, int size)
 {
-    Require(lua_type(vm, 1) == LUA_TTABLE, "expected a Lua FFT table");
+    Require(lua_gettop(vm) == 1 && lua_type(vm, 1) == LUA_TTABLE, "expected one Lua sample table");
     std::vector<float> values(size);
     int                count = 0;
     lua_pushnil(vm);
     while (lua_next(vm, 1))
     {
         const auto key = lua_tonumber(vm, -2);
-        Require(lua_type(vm, -2) == LUA_TNUMBER && key >= 0 && key < size && std::floor(key) == key, "FFT table key out of range");
-        Require(lua_type(vm, -1) == LUA_TNUMBER && std::isfinite(lua_tonumber(vm, -1)), "invalid FFT magnitude");
+        Require(lua_type(vm, -2) == LUA_TNUMBER && key >= 0 && key < size && std::floor(key) == key, "sample table key out of range");
+        Require(lua_type(vm, -1) == LUA_TNUMBER && std::isfinite(lua_tonumber(vm, -1)), "invalid sample value");
         values[static_cast<size_t>(key)] = static_cast<float>(lua_tonumber(vm, -1));
         ++count;
         lua_pop(vm, 1);
@@ -149,6 +180,106 @@ static bool StagedModule(const wchar_t* name)
     return n && n < 32768 && std::filesystem::equivalent(path, name);
 }
 
+static bool ReturnedFalse(lua_State* vm)
+{
+    return lua_gettop(vm) == 1 && lua_type(vm, 1) == LUA_TBOOLEAN && !lua_toboolean(vm, 1);
+}
+
+static bool CheckWaveAndLevel(lua_State* vm, CBassAudio& audio, CClientPlayerVoice& voice, bool levelsOnly)
+{
+    sound.m_pAudio = &audio;
+    player.voice = &voice;
+    voice.active = true;
+    bool passed = true;
+    for (const std::string element : {"sound", "player"})
+    {
+        auto&      handle = element == "sound" ? audio.m_pSound : voice.m_pBassPlaybackStream;
+        const auto wave = [&](int length) { RunQuery(vm, "return getSoundWaveData(" + element + "," + std::to_string(length) + ")"); };
+        const auto level = [&] { RunQuery(vm, "return getSoundLevelData(" + element + ")"); };
+        const auto checkLevel = [&](const char* test, int left, int right)
+        {
+            level();
+            const int  count = lua_gettop(vm);
+            const bool ok = left < 0 ? ReturnedFalse(vm)
+                                     : count == 2 && lua_type(vm, 1) == LUA_TNUMBER && lua_type(vm, 2) == LUA_TNUMBER && lua_tonumber(vm, 1) == left &&
+                                           lua_tonumber(vm, 2) == right;
+            std::printf("%s level %s %s count=%d first=%s left=%g right=%g\n", ok ? "PASS" : "FAIL", element.c_str(), test, count,
+                        lua_typename(vm, lua_type(vm, 1)), static_cast<double>(lua_tonumber(vm, 1)), static_cast<double>(lua_tonumber(vm, 2)));
+            return ok;
+        };
+        const auto open = [&](const char* file)
+        {
+            handle = BASS_StreamCreateFile(BASS_FILE_NAME, file, 0, 0, BASS_STREAM_DECODE);
+            Require(handle != 0, "could not open PCM decoder");
+        };
+        open("stereo.wav");
+        passed &= checkLevel("stereo", 1600, 3200);
+        passed &= checkLevel("exhausted", -1, -1);
+        if (!levelsOnly)
+        {
+            for (int length = 128; length <= 16384; length *= 2)
+            {
+                Require(BASS_ChannelSetPosition(handle, 0, BASS_POS_BYTE), "could not rewind short stereo file");
+                wave(length);
+                const auto values = Table(vm, length);
+                for (int i = 0; i < length; ++i)
+                    Require(values[i] == (i >= 50 ? 0.f : (i % 2 == 0 ? 1600.f : -3200.f) / 32768.f), "short waveform lost PCM or padded incorrectly");
+                wave(length);
+                Require(ReturnedFalse(vm), "exhausted wave must be unavailable");
+            }
+        }
+        Require(BASS_StreamFree(handle), "release short stereo decoder");
+        open("silence.wav");
+        passed &= checkLevel("silence", 0, 0);
+        if (!levelsOnly)
+        {
+            wave(128);
+            const auto samples = Table(vm, 128);
+            Require(std::all_of(samples.begin(), samples.end(), [](float value) { return value == 0.f; }), "silent waveform contains signal");
+            const auto before = BASS_ChannelGetPosition(handle, BASS_POS_BYTE);
+            wave(129);
+            Require(ReturnedFalse(vm) && BASS_ChannelGetPosition(handle, BASS_POS_BYTE) == before, "invalid length consumed PCM");
+        }
+        if (element == "sound")
+        {
+            sound.m_pAudio = nullptr;
+            passed &= checkLevel("no-audio-object", -1, -1);
+            sound.m_pAudio = &audio;
+        }
+        else
+        {
+            voice.active = false;
+            passed &= checkLevel("inactive-voice", -1, -1);
+            voice.active = true;
+            player.voice = nullptr;
+            passed &= checkLevel("no-voice", -1, -1);
+            player.voice = &voice;
+        }
+        Require(BASS_StreamFree(handle), "release silence decoder");
+        handle = 0;
+        passed &= checkLevel("no-channel", -1, -1);
+        if (!levelsOnly)
+        {
+            wave(128);
+            Require(ReturnedFalse(vm), "missing wave channel reported data");
+            handle = BASS_StreamCreate(32768, 1, BASS_STREAM_DECODE, STREAMPROC_PUSH, nullptr);
+            Require(handle != 0, "open a pending PCM stream");
+            wave(128);
+            Require(ReturnedFalse(vm), "empty push stream supplied waveform bytes");
+            const short queued[] = {-2400, 800, 1600, -3200};
+            Require(BASS_StreamPutData(handle, queued, sizeof(queued)) != static_cast<DWORD>(-1), "could not supply delayed PCM");
+            wave(128);
+            const auto values = Table(vm, 128);
+            for (size_t i = 0; i < values.size(); ++i)
+                Require(values[i] == (i < 4 ? queued[i] / 32768.f : 0.f), "delayed PCM or zero tail differs");
+            Require(BASS_StreamFree(handle), "release pending stream");
+            handle = 0;
+            std::printf("PASS wave %s partial, exhausted, silence, invalid, missing, pending and resumed\n", element.c_str());
+        }
+    }
+    return passed;
+}
+
 int main(int argc, char** argv)
 {
     try
@@ -158,11 +289,14 @@ int main(int argc, char** argv)
         auto* vm = luaL_newstate(nullptr);
         Require(vm != nullptr, "Lua state failed");
         lua_register(vm, "getSoundFFTData", Invoke);
+        lua_register(vm, "getSoundWaveData", InvokeWave);
+        lua_register(vm, "getSoundLevelData", InvokeLevel);
         lua_pushlightuserdata(vm, &sound);
         lua_setglobal(vm, "sound");
         lua_pushlightuserdata(vm, &player);
         lua_setglobal(vm, "player");
         const bool         control = argc == 2 && std::string(argv[1]) == "--upper-band-control";
+        const bool         levelsOnly = argc == 2 && std::string(argv[1]) == "--level-control";
         bool               lostPeak = false;
         CBassAudio         audio;
         CClientPlayerVoice voice;
@@ -170,6 +304,8 @@ int main(int argc, char** argv)
         player.voice = &voice;
         for (const bool silence : {false, true})
         {
+            if (levelsOnly)
+                break;
             const char* file = silence ? "silence.wav" : "tone.wav";
             audio.m_pSound = BASS_StreamCreateFile(BASS_FILE_NAME, file, 0, 0, BASS_STREAM_DECODE);
             voice.m_pBassPlaybackStream = BASS_StreamCreateFile(BASS_FILE_NAME, file, 0, 0, BASS_STREAM_DECODE);
@@ -209,9 +345,10 @@ int main(int argc, char** argv)
             if (control)
                 break;
         }
+        const bool levelsPassed = control || CheckWaveAndLevel(vm, audio, voice, levelsOnly);
         lua_close(vm);
         Require(BASS_Free(), "release BASS");
-        return lostPeak ? 1 : 0;
+        return !lostPeak && levelsPassed ? 0 : 1;
     }
     catch (const std::exception& e)
     {

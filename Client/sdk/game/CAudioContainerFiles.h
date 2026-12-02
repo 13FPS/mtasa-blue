@@ -17,7 +17,12 @@ namespace MtaGame
     class CAudioContainerFiles final : public CAudioContainer
     {
     public:
-        explicit CAudioContainerFiles(std::filesystem::path audioRoot);
+        enum class SfxValidation
+        {
+            Classic,
+            RequireIndexedSound,
+        };
+        explicit CAudioContainerFiles(std::filesystem::path audioRoot, SfxValidation validation = SfxValidation::Classic);
         bool GetAudioData(eAudioLookupIndex lookupIndex, int bankIndex, int audioIndex, void*& memory, unsigned int& length) override;
         bool ValidateContainer(eAudioLookupIndex lookupIndex) override;
         bool GetRadioAudioData(eRadioStreamIndex streamIndex, int trackIndex, void*& memory, unsigned int& length) override;
@@ -32,9 +37,11 @@ namespace MtaGame
             std::uint32_t length;
         };
         void                                    LoadLookup();
+        bool                                    HasReadableSound(eAudioLookupIndex index) const;
         std::filesystem::path                   SfxPath(eAudioLookupIndex index) const;
         std::filesystem::path                   RadioPath(eRadioStreamIndex index) const;
         std::filesystem::path                   m_audioRoot;
+        SfxValidation                           m_validation;
         std::array<std::vector<LookupEntry>, 9> m_entries;
         bool                                    m_lookupValid = false;
     };

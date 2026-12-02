@@ -62,6 +62,57 @@ void CheckAvailable(CGame& game, bool fixture)
     std::printf("Police radio Ogg: %u bytes\n", length);
 }
 
+void CheckArchiveStatus(const std::filesystem::path& root, bool available, int bank = 0, int sample = 0)
+{
+    SelectRoot(root);
+    Game                       game;
+    sfx_playback_fixture::Game settings{game};
+    sfx_playback_fixture::g_pGame = &settings;
+    sfx_playback_fixture::CClientSoundManager manager;
+    manager.InitializeArchiveStatus();
+    Check(manager.GetSFXStatus(AUDIO_LOOKUP_FEET) == available, "cached FEET status agrees with the indexed archive");
+    Check(!manager.GetSFXStatus(AUDIO_LOOKUP_GENRL), "unconfigured GENRL unavailable");
+    Check((manager.PlayGTASFX(AUDIO_LOOKUP_FEET, bank, sample, false) != nullptr) == available, "2D playback agrees with FEET status");
+    Check((manager.PlayGTASFX3D(AUDIO_LOOKUP_FEET, bank, sample, {}, false) != nullptr) == available, "3D playback agrees with FEET status");
+    sfx_playback_fixture::g_pGame = nullptr;
+}
+
+void CheckArchiveFailures(const std::filesystem::path& root)
+{
+    using namespace audio_files_fixture;
+    const auto lookup = root / "CONFIG" / "BankLkup.dat";
+    const auto archive = root / "SFX" / "FEET";
+    CreateSfx(root, {{1, 2}}, {22050});
+    const auto indexed = ReadBytes(lookup);
+    std::filesystem::remove(lookup);
+    CheckArchiveStatus(root, false);
+    WriteBytes(lookup, {0});
+    CheckArchiveStatus(root, false);
+    auto otherContainer = indexed;
+    otherContainer[0] = AUDIO_LOOKUP_GENRL;
+    WriteBytes(lookup, otherContainer);
+    CheckArchiveStatus(root, false);
+    CreateSfx(root, {{}, {1}, {1, 2}}, {22050, 22050, 0});
+    CheckArchiveStatus(root, false);
+    CreateSfx(root, {{1, 2}}, {22050});
+    std::filesystem::resize_file(archive, SfxHeaderBytes + 1);
+    CheckArchiveStatus(root, false);
+    CreateSfx(root, {{}, {5, 6}}, {0, 11025}, AUDIO_LOOKUP_FEET, 13);
+    auto good = ReadBytes(lookup);
+    auto banks = good;
+    SetU32(banks, 4, 0xffffffff);
+    banks.insert(banks.end(), good.begin(), good.end());
+    WriteBytes(lookup, banks);
+    CheckArchiveStatus(root, true, 1, 1);
+    SelectRoot(root);
+    Game     mixed;
+    void*    memory = nullptr;
+    unsigned length = 99;
+    Check(!mixed.GetAudioContainer()->GetAudioData(AUDIO_LOOKUP_FEET, 1, 0, memory, length) && !memory && length == 99,
+          "unplayable entry in an available archive preserves caller outputs");
+    std::puts("SFX status and 2D/3D playback checked with missing, malformed, truncated and mixed banks");
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     try
@@ -103,6 +154,7 @@ int wmain(int argc, wchar_t** argv)
         CheckUnavailable(missing);
         Game next;
         CheckUnavailable(next);
+        CheckArchiveFailures(path / "status");
         return 0;
     }
     catch (const std::exception& failure)

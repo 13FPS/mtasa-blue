@@ -20,7 +20,7 @@ namespace mta::game_de
         {
             // The sound manager can borrow this pointer for the game lifetime.
             // Bind once so a later launch setting cannot mix two archives in one session.
-            std::call_once(bindAudio, [this] { audio.emplace(ConfiguredAudioRoot()); });
+            std::call_once(bindAudio, [this] { audio.emplace(ConfiguredAudioRoot(), MtaGame::CAudioContainerFiles::SfxValidation::RequireIndexedSound); });
             return &*audio;
         }
 

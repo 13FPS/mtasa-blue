@@ -49,6 +49,9 @@ def main():
         work = Path(folder)
         # Compile the production public methods against the test's captured sound output.
         source = manager.read_text()
+        start = source.index("    auto* audio = g_pGame->GetAudioContainer();")
+        end = source.index("    OpenAudioStreamingSession(", start)
+        (work / "GTASfxStatus.generated.inl").write_text(source[start:end])
         start = source.index("static void SetInitialGTASFXVolume(")
         end = source.index("int CClientSoundManager::GetFxEffectFromName(", start)
         (work / "GTASfxPlayback.generated.inl").write_text(source[start:end])

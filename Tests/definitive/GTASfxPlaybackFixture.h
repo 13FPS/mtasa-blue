@@ -59,6 +59,10 @@ namespace sfx_playback_fixture
         CClientSound* PlayGTASFX(eAudioLookupIndex, int, int, bool);
         CClientSound* PlayGTASFX3D(eAudioLookupIndex, int, int, const CVector&, bool);
         bool          GetSFXStatus(eAudioLookupIndex);
+        void          InitializeArchiveStatus()
+        {
+#include "GTASfxStatus.generated.inl"
+        }
     };
 
 #include "GTASfxPlayback.generated.inl"
@@ -93,7 +97,8 @@ namespace sfx_playback_fixture
         Game settings{game};
         g_pGame = &settings;
         CClientSoundManager manager;
-        manager.m_aValidatedSFX[AUDIO_LOOKUP_FEET] = game.GetAudioContainer()->ValidateContainer(AUDIO_LOOKUP_FEET);
+        manager.InitializeArchiveStatus();
+        Check(manager.GetSFXStatus(AUDIO_LOOKUP_FEET), "sound manager published the selected archive");
         const CVector position(3, -2, 1);
         struct Gain
         {

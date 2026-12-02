@@ -9,6 +9,7 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <utility>
 namespace MtaGame
 {
@@ -34,6 +35,23 @@ namespace MtaGame
         {
             return static_cast<std::uint32_t>(bytes[0]) | (static_cast<std::uint32_t>(bytes[1]) << 8) | (static_cast<std::uint32_t>(bytes[2]) << 16) |
                    (static_cast<std::uint32_t>(bytes[3]) << 24);
+        }
+        struct SoundRange
+        {
+            std::uint32_t offset;
+            std::uint32_t length;
+            std::uint16_t rate;
+
+            // Each mono PCM frame needs two bytes and a playback frequency.
+            bool HasPcm() const noexcept { return length >= 2 && rate != 0; }
+        };
+        std::optional<SoundRange> GetSoundRange(const unsigned char* sound, bool last, std::uint32_t bankLength) noexcept
+        {
+            const auto offset = Read32(sound);
+            const auto end = last ? bankLength : Read32(sound + SoundBytes);
+            if (end < offset || end > bankLength || end - offset > 2 * 1024 * 1024)
+                return std::nullopt;
+            return SoundRange{offset, end - offset, Read16(sound + 8)};
         }
         void Write16(unsigned char* bytes, std::uint16_t value) noexcept
         {
@@ -100,7 +118,8 @@ namespace MtaGame
             return true;
         }
     }
-    CAudioContainerFiles::CAudioContainerFiles(std::filesystem::path audioRoot) : m_audioRoot(std::move(audioRoot))
+    CAudioContainerFiles::CAudioContainerFiles(std::filesystem::path audioRoot, SfxValidation validation)
+        : m_audioRoot(std::move(audioRoot)), m_validation(validation)
     {
         // With no configured archive source, never search the process working directory.
         if (!m_audioRoot.empty())
@@ -165,17 +184,12 @@ namespace MtaGame
         const auto count = Read32(header.data());
         if (count > MaximumSounds || audioIndex < 0 || static_cast<std::uint32_t>(audioIndex) >= count)
             return false;
-        const auto* sound = header.data() + 4 + static_cast<std::size_t>(audioIndex) * SoundBytes;
-        const auto  offset = Read32(sound);
-        if (offset > lookup.length)
+        const auto sound = GetSoundRange(header.data() + 4 + static_cast<std::size_t>(audioIndex) * SoundBytes,
+                                         static_cast<std::uint32_t>(audioIndex) + 1 == count, lookup.length);
+        if (!sound || (m_validation == SfxValidation::RequireIndexedSound && !sound->HasPcm()))
             return false;
-        const auto end = static_cast<std::uint32_t>(audioIndex) + 1 < count ? Read32(sound + SoundBytes) : lookup.length;
-        if (end < offset || end > lookup.length)
-            return false;
-        const auto rawLength = end - offset;
-        if (rawLength > 2 * 1024 * 1024)
-            return false;
-        auto buffer = std::make_unique<unsigned char[]>(WaveHeaderBytes + rawLength);
+        const auto rawLength = sound->length;
+        auto       buffer = std::make_unique<unsigned char[]>(WaveHeaderBytes + rawLength);
         // Exact fixed-width RIFF PCM representation, independent of host
         // unsigned-long width or structure packing. The caller still owns the
         // final new[] buffer and receives no output on any read failure.
@@ -185,22 +199,53 @@ namespace MtaGame
         Write32(buffer.get() + 16, 16);
         Write16(buffer.get() + 20, 1);
         Write16(buffer.get() + 22, 1);
-        const auto rate = Read16(sound + 8);
+        const auto rate = sound->rate;
         Write32(buffer.get() + 24, rate);
         Write32(buffer.get() + 28, static_cast<std::uint32_t>(rate) * 2);
         Write16(buffer.get() + 32, 2);
         Write16(buffer.get() + 34, 16);
         std::memcpy(buffer.get() + 36, "data", 4);
         Write32(buffer.get() + 40, rawLength);
-        if (!ReadAt(stream, static_cast<std::uint64_t>(lookup.offset) + BankHeaderBytes + offset, buffer.get() + WaveHeaderBytes, rawLength))
+        if (!ReadAt(stream, static_cast<std::uint64_t>(lookup.offset) + BankHeaderBytes + sound->offset, buffer.get() + WaveHeaderBytes, rawLength))
             return false;
         memory = buffer.release();
         length = static_cast<unsigned int>(WaveHeaderBytes + rawLength);
         return true;
     }
+    bool CAudioContainerFiles::HasReadableSound(eAudioLookupIndex index) const
+    {
+        const auto numeric = static_cast<std::size_t>(index);
+        if (!m_lookupValid || numeric >= m_entries.size() || m_entries[numeric].empty())
+            return false;
+        std::ifstream stream(SfxPath(index), std::ios::binary | std::ios::ate);
+        const auto    end = stream.tellg();
+        if (end < 0)
+            return false;
+        const auto&                                entries = m_entries[numeric];
+        std::array<unsigned char, BankHeaderBytes> header{};
+        // Playback accepts bank IDs 0 through 255. Inspect the same header and
+        // payload bounds without reading or allocating a sample at startup.
+        for (std::size_t bank = 0; bank < entries.size() && bank <= 0xff; ++bank)
+        {
+            const auto& entry = entries[bank];
+            if (!ReadAt(stream, entry.offset, header.data(), header.size()))
+                continue;
+            const auto count = Read32(header.data());
+            if (count > MaximumSounds)
+                continue;
+            for (std::uint32_t i = 0; i < count; ++i)
+            {
+                const auto sound = GetSoundRange(header.data() + 4 + i * SoundBytes, i + 1 == count, entry.length);
+                if (sound && sound->HasPcm() &&
+                    static_cast<std::uint64_t>(entry.offset) + BankHeaderBytes + sound->offset + sound->length <= static_cast<std::uint64_t>(end))
+                    return true;
+            }
+        }
+        return false;
+    }
     bool CAudioContainerFiles::ValidateContainer(eAudioLookupIndex lookupIndex)
     {
-        if (m_audioRoot.empty())
+        if (m_audioRoot.empty() || (m_validation == SfxValidation::RequireIndexedSound && !HasReadableSound(lookupIndex)))
             return false;
 #ifdef MTA_DEBUG
         (void)lookupIndex;

@@ -10,7 +10,25 @@
 
 #include <StdInc.h>
 
-unsigned char m_ucNextPacketID = 0;
+#include <stdexcept>
+#include <type_traits>
+
+namespace
+{
+    // Legacy 0xFE records have no length field. On foot only the header is
+    // present. In a vehicle the payload is 19 floats followed by the raw pad.
+    struct LocalVehicleRecord
+    {
+        CMatrix          matrix;
+        CVector          moveSpeed;
+        CVector          turnSpeed;
+        float            health;
+        CControllerState controls;
+    };
+    static_assert(std::is_trivially_copyable_v<LocalVehicleRecord>);
+    static_assert(sizeof(CVector) == 3 * sizeof(float) && sizeof(CMatrix) == 4 * sizeof(CVector));
+    static_assert(sizeof(CControllerState) == 48 && sizeof(LocalVehicleRecord) == 19 * sizeof(float) + 48);
+}
 
 CClientPacketRecorder::CClientPacketRecorder(CClientManager* pManager)
 {
@@ -116,7 +134,7 @@ void CClientPacketRecorder::Stop()
     // Delete the filename
     if (m_szFilename)
     {
-        delete m_szFilename;
+        delete[] m_szFilename;
         m_szFilename = NULL;
     }
 
@@ -201,141 +219,64 @@ void CClientPacketRecorder::RecordPacket(unsigned char ucPacketID, NetBitStreamI
 
 void CClientPacketRecorder::RecordLocalData(CClientPlayer* pLocalPlayer)
 {
-    if (m_bRecording && m_szFilename)
+    if (!m_bRecording || !m_szFilename || !pLocalPlayer)
+        return;
+
+    FILE* file = fopen(m_szFilename, "ab");
+    if (!file)
+        return;
+    const long stamp = m_bFrameBased ? m_lFrames - m_lRelative : CClientTime::GetTime() - m_lRelative;
+    if (fwrite(&stamp, sizeof(stamp), 1, file) == 1 && fputc(0xFE, file) != EOF)
     {
-        // Open our file
-        FILE* pFile = fopen(m_szFilename, "ab+");
-        if (pFile)
+        if (CClientVehicle* vehicle = pLocalPlayer->GetOccupiedVehicle())
         {
-            // Write our timestamp
-            if (m_bFrameBased)
-            {
-                long lFrameStamp = m_lFrames - m_lRelative;
-                fwrite(&lFrameStamp, sizeof(long), 1, pFile);
-            }
-            else
-            {
-                long lTimeStamp = CClientTime::GetTime() - m_lRelative;
-                fwrite(&lTimeStamp, sizeof(long), 1, pFile);
-            }
-            //          fwrite ( &ulTimeStamp, sizeof ( unsigned long ), 1, pFile );
-
-            // Write the packet ID
-            fputc(0xFE, pFile);
-
-            // Grab the vehicle
-            CClientVehicle* pVehicle = pLocalPlayer->GetOccupiedVehicle();
-            if (pVehicle)
-            {
-                // Read out the matrix, movespeed and turnspeed
-                CMatrix matVehicle;
-                CVector vecMoveSpeed;
-                CVector vecTurnSpeed;
-                pVehicle->GetMatrix(matVehicle);
-                pVehicle->GetMoveSpeed(vecMoveSpeed);
-                pVehicle->GetTurnSpeed(vecTurnSpeed);
-                float fHealth = pVehicle->GetHealth();
-
-                // Write it
-                fwrite(&matVehicle.vRight.fX, sizeof(float), 1, pFile);
-                fwrite(&matVehicle.vRight.fY, sizeof(float), 1, pFile);
-                fwrite(&matVehicle.vRight.fZ, sizeof(float), 1, pFile);
-
-                fwrite(&matVehicle.vFront.fX, sizeof(float), 1, pFile);
-                fwrite(&matVehicle.vFront.fY, sizeof(float), 1, pFile);
-                fwrite(&matVehicle.vFront.fZ, sizeof(float), 1, pFile);
-
-                fwrite(&matVehicle.vUp.fX, sizeof(float), 1, pFile);
-                fwrite(&matVehicle.vUp.fY, sizeof(float), 1, pFile);
-                fwrite(&matVehicle.vUp.fZ, sizeof(float), 1, pFile);
-
-                fwrite(&matVehicle.vPos.fX, sizeof(float), 1, pFile);
-                fwrite(&matVehicle.vPos.fY, sizeof(float), 1, pFile);
-                fwrite(&matVehicle.vPos.fZ, sizeof(float), 1, pFile);
-
-                fwrite(&vecMoveSpeed.fX, sizeof(float), 1, pFile);
-                fwrite(&vecMoveSpeed.fY, sizeof(float), 1, pFile);
-                fwrite(&vecMoveSpeed.fZ, sizeof(float), 1, pFile);
-
-                fwrite(&vecTurnSpeed.fX, sizeof(float), 1, pFile);
-                fwrite(&vecTurnSpeed.fY, sizeof(float), 1, pFile);
-                fwrite(&vecTurnSpeed.fZ, sizeof(float), 1, pFile);
-                fwrite(&fHealth, sizeof(float), 1, pFile);
-
-                // Write the controller state
-                CControllerState cs;
-                g_pGame->GetPad()->GetCurrentControllerState(&cs);
-                fwrite(&cs, sizeof(CControllerState), 1, pFile);
-            }
-
-            // Close the file
-            fclose(pFile);
+            LocalVehicleRecord record{};
+            vehicle->GetMatrix(record.matrix);
+            vehicle->GetMoveSpeed(record.moveSpeed);
+            vehicle->GetTurnSpeed(record.turnSpeed);
+            record.health = vehicle->GetHealth();
+            CClientPad::ReadLocalState(record.controls);
+            fwrite(&record, sizeof(record), 1, file);
         }
     }
+    const bool failed = ferror(file) != 0;
+    if (fclose(file) != 0 || failed)
+        Stop();
 }
 
-void CClientPacketRecorder::ReadLocalData(FILE* pFile)
+bool CClientPacketRecorder::ReadLocalData(FILE* file)
 {
-    // Grab the local player
-    CClientPlayer* pPlayer = m_pManager->GetPlayerManager()->GetLocalPlayer();
-    if (pPlayer)
+    CClientPlayer*  player = m_pManager->GetPlayerManager()->GetLocalPlayer();
+    CClientVehicle* vehicle = player ? player->GetOccupiedVehicle() : nullptr;
+    if (!vehicle)
+        return true;
+
+    LocalVehicleRecord record;
+    if (fread(&record, sizeof(record), 1, file) != 1)
+        return false;
+
+    vehicle->SetMatrix(record.matrix);
+    vehicle->SetMoveSpeed(record.moveSpeed);
+    vehicle->SetTurnSpeed(record.turnSpeed);
+    vehicle->SetHealth(record.health);
+
+    CControllerState previous;
+    if (CPad* pad = CClientPad::ReadLocalState(previous))
     {
-        // Grab the vehicle
-        CClientVehicle* pVehicle = pPlayer->GetOccupiedVehicle();
-        if (pVehicle)
+        try
         {
-            // Temp vars
-            CMatrix matVehicle;
-            CVector vecMoveSpeed;
-            CVector vecTurnSpeed;
-            float   fHealth;
-
-            // Read it out
-            fread(&matVehicle.vRight.fX, sizeof(float), 1, pFile);
-            fread(&matVehicle.vRight.fY, sizeof(float), 1, pFile);
-            fread(&matVehicle.vRight.fZ, sizeof(float), 1, pFile);
-
-            fread(&matVehicle.vFront.fX, sizeof(float), 1, pFile);
-            fread(&matVehicle.vFront.fY, sizeof(float), 1, pFile);
-            fread(&matVehicle.vFront.fZ, sizeof(float), 1, pFile);
-
-            fread(&matVehicle.vUp.fX, sizeof(float), 1, pFile);
-            fread(&matVehicle.vUp.fY, sizeof(float), 1, pFile);
-            fread(&matVehicle.vUp.fZ, sizeof(float), 1, pFile);
-
-            fread(&matVehicle.vPos.fX, sizeof(float), 1, pFile);
-            fread(&matVehicle.vPos.fY, sizeof(float), 1, pFile);
-            fread(&matVehicle.vPos.fZ, sizeof(float), 1, pFile);
-
-            fread(&vecMoveSpeed.fX, sizeof(float), 1, pFile);
-            fread(&vecMoveSpeed.fY, sizeof(float), 1, pFile);
-            fread(&vecMoveSpeed.fZ, sizeof(float), 1, pFile);
-
-            fread(&vecTurnSpeed.fX, sizeof(float), 1, pFile);
-            fread(&vecTurnSpeed.fY, sizeof(float), 1, pFile);
-            fread(&vecTurnSpeed.fZ, sizeof(float), 1, pFile);
-            fread(&fHealth, sizeof(float), 1, pFile);
-
-            CControllerState cs;
-            fread(&cs, sizeof(CControllerState), 1, pFile);
-
-            // Set the data
-            pVehicle->SetMatrix(matVehicle);
-            pVehicle->SetMoveSpeed(vecMoveSpeed);
-            pVehicle->SetTurnSpeed(vecTurnSpeed);
-            pVehicle->SetHealth(fHealth);
-
-            // Set the controller state
-            CControllerState csLast;
-            g_pGame->GetPad()->Disable(true);
-            g_pGame->GetPad()->GetCurrentControllerState(&csLast);
-            g_pGame->GetPad()->SetLastControllerState(&csLast);
-            g_pGame->GetPad()->SetCurrentControllerState(&cs);
+            pad->Disable(true);
         }
+        catch (const std::runtime_error&)
+        {
+            return true;
+        }
+        if (CClientPad::WriteLocalState(pad, previous, true))
+            CClientPad::WriteLocalState(pad, record.controls);
     }
+    return true;
 }
 
-bool bHack = false;
 void CClientPacketRecorder::DoPulse()
 {
     // Count the frame
@@ -351,83 +292,57 @@ void CClientPacketRecorder::DoPulse()
         {
             // Load the file
             FILE* pFile = fopen(m_szFilename, "rb");
-            if (pFile)
+            if (!pFile)
             {
-                // Seek to our current offset + the bytes occupied by the time?
-                fseek(pFile, m_ulCurrentOffset, SEEK_SET);
+                Stop();
+                return;
+            }
 
-                unsigned long ulTimeStamp;
-                fread(&ulTimeStamp, sizeof(unsigned long), 1, pFile);
-
-                // Reached end of file?
-                if (feof(pFile))
+            unsigned long timeStamp;
+            bool          valid = fseek(pFile, m_ulCurrentOffset, SEEK_SET) == 0 && fread(&timeStamp, sizeof(timeStamp), 1, pFile) == 1;
+            const int     packetID = valid ? fgetc(pFile) : EOF;
+            if (packetID == 0xFE)
+            {
+                valid = ReadLocalData(pFile);
+            }
+            else if (packetID == EOF || packetID == 0xFD)
+            {
+                valid = false;
+            }
+            else
+            {
+                unsigned long size;
+                valid = fread(&size, sizeof(size), 1, pFile) == 1;
+                auto* stream = valid && g_pNet ? g_pNet->AllocateNetBitStream() : nullptr;
+                if (stream)
                 {
-                    fclose(pFile);
-                    Stop();
-                    return;
-                }
-
-                // Read out the packet id
-                unsigned char ucPacketID = static_cast<unsigned char>(fgetc(pFile));
-
-                // Is it 0xFE (local player data) or 0xFF (local keys)?
-                if (ucPacketID == 0xFE)
-                {
-                    ReadLocalData(pFile);
+                    for (unsigned long i = 0; i < size; ++i)
+                    {
+                        const int byte = fgetc(pFile);
+                        if (byte == EOF)
+                        {
+                            valid = false;
+                            break;
+                        }
+                        stream->Write(static_cast<char>(byte));
+                    }
+                    if (valid)
+                        m_pfnPacketHandler(static_cast<unsigned char>(packetID), *stream);
+                    g_pNet->DeallocateNetBitStream(stream);
                 }
                 else
-                {
-                    // Raise a breakpoint?
-                    if (ucPacketID == 0xFD)
-                    {
-                        assert(false);
-                        Stop();
-                        return;
-                    }
-
-                    // Read out number of bytes in the packet
-                    unsigned long ulSize = 0;
-                    fread(&ulSize, sizeof(unsigned long), 1, pFile);
-
-                    // Create a bitstream
-                    NetBitStreamInterface* pBitStream = g_pNet->AllocateNetBitStream();
-                    if (pBitStream)
-                    {
-                        // Write the filedata to the bitstream
-                        for (unsigned long i = 0; i < ulSize; i++)
-                        {
-                            char c = static_cast<char>(fgetc(pFile));
-                            pBitStream->Write(c);
-                        }
-
-                        // Send it to the packethandler
-                        // g_pCore->GetConsole()->Printf("(time: %u, current: %u) %u\n",ulTimeStamp,lCurTime,ucPacketID);
-                        m_pfnPacketHandler(ucPacketID, *pBitStream);
-
-                        // Destroy the bitstream
-                        g_pNet->DeallocateNetBitStream(pBitStream);
-                    }
-                }
-
-                // Remember the new offset and read out the time for the next packet
-                m_ulCurrentOffset = ftell(pFile);
-                fread(&m_lNextPacketTime, sizeof(long), 1, pFile);
-                m_ucNextPacketID = static_cast<unsigned char>(fgetc(pFile));
-                // g_pCore->GetConsole()->Printf("next time: %u\n",m_lNextPacketTime);
-
-                // Reached end of file?
-                int iTemp = 0;
-                fread(&iTemp, sizeof(int), 1, pFile);
-                if (feof(pFile))
-                {
-                    fclose(pFile);
-                    Stop();
-                    return;
-                }
-
-                // Close the file
-                fclose(pFile);
+                    valid = false;
             }
+
+            const long next = ftell(pFile);
+            valid = valid && next >= 0 && fread(&m_lNextPacketTime, sizeof(m_lNextPacketTime), 1, pFile) == 1;
+            fclose(pFile);
+            if (!valid || !m_bPlaying)
+            {
+                Stop();
+                return;
+            }
+            m_ulCurrentOffset = static_cast<unsigned long>(next);
         }
     }
 }

@@ -40,7 +40,7 @@ public:
     void RecordLocalData(CClientPlayer* pLocalPlayer);
 
 private:
-    void ReadLocalData(FILE* pFile);
+    bool ReadLocalData(FILE* file);
 
     void DoPulse();
 

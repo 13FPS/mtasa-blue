@@ -409,8 +409,7 @@ void CNetAPI::DoPulse()
                 if (!pVehicle || pPlayer->GetOccupiedVehicleSeat() == 0)
                 {
                     // Disable our controls (swap with a blank controller state)
-                    CControllerState state;
-                    g_pCore->GetGame()->GetPad()->SetCurrentControllerState(&state);
+                    CClientPad::WriteLocalState(CClientPad::GetLocalPad(), CControllerState());
 
                     // Grab our vehicle
                     CClientVehicle* pVehicle = pPlayer->GetOccupiedVehicle();

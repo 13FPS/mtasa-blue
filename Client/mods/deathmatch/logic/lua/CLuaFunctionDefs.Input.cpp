@@ -20,6 +20,9 @@ int CLuaFunctionDefs::GetCursorPosition(lua_State* luaVM)
     {
         lua_pushnumber(luaVM, (double)vecCursor.fX);
         lua_pushnumber(luaVM, (double)vecCursor.fY);
+        // The visible cursor remains usable before the game publishes its view.
+        if (!vecWorld.IsValid())
+            return 2;
         lua_pushnumber(luaVM, (double)vecWorld.fX);
         lua_pushnumber(luaVM, (double)vecWorld.fY);
         lua_pushnumber(luaVM, (double)vecWorld.fZ);

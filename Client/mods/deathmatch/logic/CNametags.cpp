@@ -10,6 +10,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <core/CCameraProjection.h>
 #include <game/CColPoint.h>
 
 using std::list;
@@ -50,10 +51,6 @@ void CNametags::DoPulse()
     if (!m_bVisible)
         return;
 
-    // Grab the resolution width and height
-    static float fResWidth = static_cast<float>(g_pCore->GetGraphics()->GetViewportWidth());
-    static float fResHeight = static_cast<float>(g_pCore->GetGraphics()->GetViewportHeight());
-
     // Got any players that are not local?
     if (m_pPlayerManager->Count() <= 1 && !bRenderOwn)
         return;
@@ -63,6 +60,12 @@ void CNametags::DoPulse()
     // Grab the local player
     CClientPlayer* pLocalPlayer = m_pPlayerManager->GetLocalPlayer();
     if (!pLocalPlayer)
+        return;
+
+    CCamera* camera = g_pGame ? g_pGame->GetCamera() : nullptr;
+    CWorld*  world = g_pGame ? g_pGame->GetWorld() : nullptr;
+    CMatrix  CameraMatrix;
+    if (!world || !camera || !camera->GetMatrix(&CameraMatrix) || !CameraMatrix.vPos.IsValid())
         return;
 
     CClientVehicle* pSniperTargetedVehicle = NULL;
@@ -90,7 +93,7 @@ void CNametags::DoPulse()
         flags.bSeeThroughStuff = true;
         flags.bIgnoreSomeObjectsForCamera = false;
         flags.bShootThroughStuff = true;
-        g_pGame->GetWorld()->ProcessLineOfSight(&vecOrigin, &vecTarget, &pColPoint, &pEntity, flags);
+        world->ProcessLineOfSight(&vecOrigin, &vecTarget, &pColPoint, &pEntity, flags);
         if (pColPoint)
             pColPoint->Destroy();
 
@@ -130,9 +133,6 @@ void CNametags::DoPulse()
     CVehicle*       pLocalGameVehicle = NULL;
     if (pLocalVehicle)
         pLocalGameVehicle = pLocalVehicle->GetGameVehicle();
-
-    CMatrix CameraMatrix;
-    g_pGame->GetCamera()->GetMatrix(&CameraMatrix);
 
     // Remove collision from our local vehicle (if we have one)
     if (pLocalVehicle)
@@ -174,7 +174,7 @@ void CNametags::DoPulse()
             flags.bCheckVehicles = true;
             flags.bCheckPeds = false;
             flags.bCheckObjects = true;
-            bCollision = g_pCore->GetGame()->GetWorld()->ProcessLineOfSight(&CameraMatrix.vPos, &vecPlayerPosition, &pColPoint, &pGameEntity, flags);
+            bCollision = world->ProcessLineOfSight(&CameraMatrix.vPos, &vecPlayerPosition, &pColPoint, &pGameEntity, flags);
             if (!bCollision || (pGameEntity && pPlayerVehicle && pGameEntity == pPlayerVehicle->GetGameEntity()))
             {
                 pPlayer->SetNametagDistance(sqrt(fDistanceExp));
@@ -234,10 +234,7 @@ void CNametags::DrawTagForPlayer(CClientPlayer* pPlayer, unsigned char ucAlpha)
     if (pPlayer->GetInterior() != m_ucInterior)
         return;
 
-    // Grab the resolution width and height
     CGraphicsInterface* pGraphics = g_pCore->GetGraphics();
-    static float        fResWidth = static_cast<float>(pGraphics->GetViewportWidth());
-    static float        fResHeight = static_cast<float>(pGraphics->GetViewportHeight());
 
     // Get the position
     CVector vecPosition;
@@ -246,7 +243,12 @@ void CNametags::DrawTagForPlayer(CClientPlayer* pPlayer, unsigned char ucAlpha)
     // Calculate where the player is on our screen
     CVector vecScreenPosition;
     vecPosition.fZ += 0.3f;
-    pGraphics->CalcScreenCoors(&vecPosition, &vecScreenPosition);
+    if (!MtaCameraProjection::ScreenFromWorld(pGraphics, vecPosition, vecScreenPosition))
+        return;
+    const float fResWidth = static_cast<float>(pGraphics->GetViewportWidth());
+    const float fResHeight = static_cast<float>(pGraphics->GetViewportHeight());
+    if (fResWidth == 0 || fResHeight == 0)
+        return;
 
     // Grab health and max health
     float fMaxHealth = pPlayer->GetMaxHealth();

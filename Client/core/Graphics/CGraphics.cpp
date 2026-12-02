@@ -10,6 +10,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <core/CCameraProjection.h>
 #include <game/CSettings.h>
 #include <memory>
 #include "DXHook/CProxyDirect3DDevice9.h"
@@ -663,6 +664,11 @@ void CGraphics::CheckModes(EDrawModeType newDrawMode, EBlendModeType newBlendMod
 
 void CGraphics::CalcWorldCoors(CVector* vecScreen, CVector* vecWorld)
 {
+#if defined(_WIN64)
+    // The DE renderer has not published the game view/projection to Core.
+    if (vecWorld)
+        *vecWorld = MtaCameraProjection::Unavailable();
+#else
     // Get the static view matrix as D3DXMATRIX
     D3DXMATRIXA16 m((float*)(0xB6FA2C));
 
@@ -684,10 +690,15 @@ void CGraphics::CalcWorldCoors(CVector* vecScreen, CVector* vecWorld)
     vecWorld->fX = vecScreen->fZ * minv._31 + vecScreen->fY * minv._21 + vecScreen->fX * minv._11 + minv._41;
     vecWorld->fY = vecScreen->fZ * minv._32 + vecScreen->fY * minv._22 + vecScreen->fX * minv._12 + minv._42;
     vecWorld->fZ = vecScreen->fZ * minv._33 + vecScreen->fY * minv._23 + vecScreen->fX * minv._13 + minv._43;
+#endif
 }
 
 void CGraphics::CalcScreenCoors(CVector* vecWorld, CVector* vecScreen)
 {
+#if defined(_WIN64)
+    if (vecScreen)
+        *vecScreen = MtaCameraProjection::Unavailable();
+#else
     /** C++-ifyed function 0x71DA00, formerly called by CHudSA::CalcScreenCoors **/
 
     // Get the static view matrix as D3DXMATRIX
@@ -706,6 +717,7 @@ void CGraphics::CalcScreenCoors(CVector* vecWorld, CVector* vecScreen)
     float fRecip = 1.0f / vecScreen->fZ;
     vecScreen->fX *= fRecip * (*dwLenX);
     vecScreen->fY *= fRecip * (*dwLenY);
+#endif
 }
 
 unsigned int CGraphics::GetViewportWidth()

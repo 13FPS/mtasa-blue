@@ -10,6 +10,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <core/CCameraProjection.h>
 #include <net/SyncStructures.h>
 #include <core/CStreamingMemorySettings.h>
 #include <game/C3DMarkers.h>
@@ -81,6 +82,23 @@ CVector             g_vecBulletFireEndPosition;
 #define MIN_CLIENT_REQ_ON_MOUSE_BUTTON_DOWN "1.7.0-7.26369"
 
 static constexpr long long TIME_DISCORD_UPDATE_RATE = 15000;
+
+static void PushCursorWorldPosition(CLuaArguments& arguments, const CVector& position)
+{
+    if (position.IsValid())
+    {
+        arguments.PushNumber(position.fX);
+        arguments.PushNumber(position.fY);
+        arguments.PushNumber(position.fZ);
+    }
+    else
+    {
+        // Screen-only events retain their argument positions for local Lua handlers.
+        arguments.PushNil();
+        arguments.PushNil();
+        arguments.PushNil();
+    }
+}
 
 CClientGame::CClientGame(bool bLocalPlay) : m_ServerInfo(new CServerInfo())
 {
@@ -2416,59 +2434,35 @@ bool CClientGame::ProcessMessageForCursorEvents(HWND hwnd, UINT uMsg, WPARAM wPa
                     int iX = GET_X_LPARAM(lParam);
                     int iY = GET_Y_LPARAM(lParam);
 
-                    CVector2D vecResolution = g_pCore->GetGUI()->GetResolution();
-
-                    /*
-                    // (IJs) why are these relative? it doesn't make sense
-                    CVector2D vecCursorPosition ( ( ( float ) iX ) / vecResolution.fX,
-                                                  ( ( float ) iY ) / vecResolution.fY );
-                    */
-
                     CVector2D vecCursorPosition((float)iX, (float)iY);
 
-                    CVector vecOrigin, vecTarget, vecScreen((float)iX, (float)iY, 300.0f);
-                    g_pCore->GetGraphics()->CalcWorldCoors(&vecScreen, &vecTarget);
-
-                    // Grab the camera position
-                    CCamera* pCamera = g_pGame->GetCamera();
-                    CCam*    pCam = pCamera->GetCam(pCamera->GetActiveCam());
-                    CMatrix  matCamera;
-                    pCamera->GetMatrix(&matCamera);
-                    vecOrigin = matCamera.vPos;
-
-                    CColPoint* pColPoint = NULL;
-                    CEntity*   pGameEntity = NULL;
-
-                    // Grab the collision point/entity
-                    bool bCollision = g_pGame->GetWorld()->ProcessLineOfSight(&vecOrigin, &vecTarget, &pColPoint, &pGameEntity);
-
-                    CVector        vecCollision;
+                    CVector        vecCollision, vecScreen((float)iX, (float)iY, 300.0f);
                     ElementID      CollisionEntityID = INVALID_ELEMENT_ID;
                     CClientEntity* pCollisionEntity = NULL;
-                    if (bCollision && pColPoint)
+                    if (CStaticFunctionDefinitions::GetWorldFromScreenPosition(vecScreen, vecCollision) && g_pGame)
                     {
-                        vecCollision = pColPoint->GetPosition();
-                        if (pGameEntity)
+                        CCamera* pCamera = g_pGame->GetCamera();
+                        CWorld*  pWorld = g_pGame->GetWorld();
+                        CMatrix  matCamera;
+                        if (pCamera && pWorld && pCamera->GetMatrix(&matCamera) && matCamera.vPos.IsValid())
                         {
-                            CPools*        pPools = g_pGame->GetPools();
-                            CClientEntity* pEntity = pPools->GetClientEntity((DWORD*)pGameEntity->GetInterface());
-                            if (pEntity)
+                            CColPoint* pColPoint = nullptr;
+                            CEntity*   pGameEntity = nullptr;
+                            if (pWorld->ProcessLineOfSight(&matCamera.vPos, &vecCollision, &pColPoint, &pGameEntity) && pColPoint)
                             {
-                                pCollisionEntity = pEntity;
-                                if (!pEntity->IsLocalEntity())
-                                    CollisionEntityID = pEntity->GetID();
+                                vecCollision = pColPoint->GetPosition();
+                                if (pGameEntity)
+                                {
+                                    CPools* pools = g_pGame->GetPools();
+                                    if (pools)
+                                        pCollisionEntity = pools->GetClientEntity(reinterpret_cast<DWORD*>(pGameEntity->GetInterface()));
+                                    if (pCollisionEntity && !pCollisionEntity->IsLocalEntity())
+                                        CollisionEntityID = pCollisionEntity->GetID();
+                                }
                             }
+                            if (pColPoint)
+                                pColPoint->Destroy();
                         }
-                    }
-                    else
-                    {
-                        vecCollision = vecTarget;
-                    }
-
-                    // Destroy the colpoint so we don't get a leak
-                    if (pColPoint)
-                    {
-                        pColPoint->Destroy();
                     }
 
                     const char* szButton = NULL;
@@ -2502,22 +2496,13 @@ bool CClientGame::ProcessMessageForCursorEvents(HWND hwnd, UINT uMsg, WPARAM wPa
                     }
                     if (szButton && szState)
                     {
-                        if (std::isnan(vecCollision.fX))
-                            vecCollision.fX = 0;
-                        if (std::isnan(vecCollision.fY))
-                            vecCollision.fY = 0;
-                        if (std::isnan(vecCollision.fZ))
-                            vecCollision.fZ = 0;
-
                         // Call the event for the client
                         CLuaArguments Arguments;
                         Arguments.PushString(szButton);
                         Arguments.PushString(szState);
                         Arguments.PushNumber(vecCursorPosition.fX);
                         Arguments.PushNumber(vecCursorPosition.fY);
-                        Arguments.PushNumber(vecCollision.fX);
-                        Arguments.PushNumber(vecCollision.fY);
-                        Arguments.PushNumber(vecCollision.fZ);
+                        PushCursorWorldPosition(Arguments, vecCollision);
                         if (pCollisionEntity)
                             Arguments.PushElement(pCollisionEntity);
                         else
@@ -2525,28 +2510,23 @@ bool CClientGame::ProcessMessageForCursorEvents(HWND hwnd, UINT uMsg, WPARAM wPa
                         m_pRootEntity->CallEvent("onClientClick", Arguments, false);
 
                         // Send the button, cursor position, 3d position and the entity collided with
-                        CBitStream bitStream;
-
-                        SMouseButtonSync button;
-                        button.data.ucButton = ucButtonHit;
-                        bitStream.pBitStream->Write(&button);
-
-                        bitStream.pBitStream->WriteCompressed(static_cast<unsigned short>(vecCursorPosition.fX));
-                        bitStream.pBitStream->WriteCompressed(static_cast<unsigned short>(vecCursorPosition.fY));
-
-                        SPositionSync position(false);
-                        position.data.vecPosition = vecCollision;
-                        bitStream.pBitStream->Write(&position);
-
-                        if (CollisionEntityID != INVALID_ELEMENT_ID)
+                        if (vecCollision.IsValid())
                         {
-                            bitStream.pBitStream->WriteBit(true);
-                            bitStream.pBitStream->Write(CollisionEntityID);
-                        }
-                        else
-                            bitStream.pBitStream->WriteBit(false);
+                            CBitStream       bitStream;
+                            SMouseButtonSync button;
+                            button.data.ucButton = ucButtonHit;
+                            bitStream.pBitStream->Write(&button);
 
-                        m_pNetAPI->RPC(CURSOR_EVENT, bitStream.pBitStream);
+                            bitStream.pBitStream->WriteCompressed(static_cast<unsigned short>(vecCursorPosition.fX));
+                            bitStream.pBitStream->WriteCompressed(static_cast<unsigned short>(vecCursorPosition.fY));
+                            SPositionSync position(false);
+                            position.data.vecPosition = vecCollision;
+                            bitStream.pBitStream->Write(&position);
+                            bitStream.pBitStream->WriteBit(CollisionEntityID != INVALID_ELEMENT_ID);
+                            if (CollisionEntityID != INVALID_ELEMENT_ID)
+                                bitStream.pBitStream->Write(CollisionEntityID);
+                            m_pNetAPI->RPC(CURSOR_EVENT, bitStream.pBitStream);
+                        }
 
                         if (strcmp(szState, "down") == 0)
                         {
@@ -2559,9 +2539,7 @@ bool CClientGame::ProcessMessageForCursorEvents(HWND hwnd, UINT uMsg, WPARAM wPa
                                 DoubleClickArguments.PushString(szButton);
                                 DoubleClickArguments.PushNumber(vecCursorPosition.fX);
                                 DoubleClickArguments.PushNumber(vecCursorPosition.fY);
-                                DoubleClickArguments.PushNumber(vecCollision.fX);
-                                DoubleClickArguments.PushNumber(vecCollision.fY);
-                                DoubleClickArguments.PushNumber(vecCollision.fZ);
+                                PushCursorWorldPosition(DoubleClickArguments, vecCollision);
                                 if (pCollisionEntity)
                                     DoubleClickArguments.PushElement(pCollisionEntity);
                                 else
@@ -2587,13 +2565,17 @@ bool CClientGame::ProcessMessageForCursorEvents(HWND hwnd, UINT uMsg, WPARAM wPa
             static int iPreviousX = 0, iPreviousY = 0;
             if (iX != iPreviousX || iY != iPreviousY)
             {
+                auto* gui = g_pCore->GetGUI();
+                if (!gui)
+                    break;
+                CVector2D vecResolution = gui->GetResolution();
+                if (!std::isfinite(vecResolution.fX) || !std::isfinite(vecResolution.fY) || vecResolution.fX <= 0 || vecResolution.fY <= 0)
+                    break;
                 iPreviousX = iX, iPreviousY = iY;
-
-                CVector2D vecResolution = g_pCore->GetGUI()->GetResolution();
                 CVector2D vecCursorPosition(((float)iX) / vecResolution.fX, ((float)iY) / vecResolution.fY);
 
                 CVector vecTarget, vecScreen((float)iX, (float)iY, 300.0f);
-                g_pCore->GetGraphics()->CalcWorldCoors(&vecScreen, &vecTarget);
+                CStaticFunctionDefinitions::GetWorldFromScreenPosition(vecScreen, vecTarget);
 
                 // Call the onClientCursorMove event
                 CLuaArguments Arguments;
@@ -2601,9 +2583,7 @@ bool CClientGame::ProcessMessageForCursorEvents(HWND hwnd, UINT uMsg, WPARAM wPa
                 Arguments.PushNumber((double)vecCursorPosition.fY);
                 Arguments.PushNumber((double)iX);
                 Arguments.PushNumber((double)iY);
-                Arguments.PushNumber((double)vecTarget.fX);
-                Arguments.PushNumber((double)vecTarget.fY);
-                Arguments.PushNumber((double)vecTarget.fZ);
+                PushCursorWorldPosition(Arguments, vecTarget);
                 m_pRootEntity->CallEvent("onClientCursorMove", Arguments, false);
             }
             break;
@@ -3076,7 +3056,8 @@ void CClientGame::DrawWeaponsyncData(CClientPlayer* pPlayer)
             pPlayer->GetPosition(vecPosition);
 
             vecPosition.fZ += 1.0f;
-            g_pCore->GetGraphics()->CalcScreenCoors(&vecPosition, &vecScreenPosition);
+            if (!MtaCameraProjection::ScreenFromWorld(g_pCore->GetGraphics(), vecPosition, vecScreenPosition))
+                return;
 
             SString strTemp;
             int     yoffset;

@@ -10,6 +10,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <core/CCameraProjection.h>
 #include <game/CAnimManager.h>
 #include <game/CClock.h>
 #include <game/CColPoint.h>
@@ -5188,17 +5189,14 @@ bool CStaticFunctionDefinitions::GetCursorPosition(CVector2D& vecCursor, CVector
 {
     if (m_pClientGame->AreCursorEventsEnabled() || GUIGetInputEnabled() || g_pCore->GetConsole()->IsVisible() || g_pCore->IsChatInputEnabled())
     {
-        tagPOINT point;
-        GetCursorPos(&point);
-
-        HWND hookedWindow = g_pCore->GetHookedWindow();
-
-        tagPOINT windowPos = {0};
-        ClientToScreen(hookedWindow, &windowPos);
-
-        CVector2D vecResolution = g_pCore->GetGUI()->GetResolution();
-        point.x -= windowPos.x;
-        point.y -= windowPos.y;
+        HWND  hookedWindow = g_pCore->GetHookedWindow();
+        auto* gui = g_pCore->GetGUI();
+        POINT point;
+        if (!gui || !hookedWindow || !GetCursorPos(&point) || !ScreenToClient(hookedWindow, &point))
+            return false;
+        CVector2D vecResolution = gui->GetResolution();
+        if (!std::isfinite(vecResolution.fX) || !std::isfinite(vecResolution.fY) || vecResolution.fX <= 0 || vecResolution.fY <= 0)
+            return false;
         if (point.x < 0)
             point.x = 0;
         else if (point.x > (long)vecResolution.fX)
@@ -5211,7 +5209,7 @@ bool CStaticFunctionDefinitions::GetCursorPosition(CVector2D& vecCursor, CVector
         vecCursor = CVector2D(((float)point.x) / vecResolution.fX, ((float)point.y) / vecResolution.fY);
 
         CVector vecScreen((float)((int)point.x), (float)((int)point.y), 300.0f);
-        g_pCore->GetGraphics()->CalcWorldCoors(&vecScreen, &vecWorld);
+        GetWorldFromScreenPosition(vecScreen, vecWorld);
 
         return true;
     }
@@ -6625,17 +6623,18 @@ bool CStaticFunctionDefinitions::IsWaterDrawnLast(bool& bOutEnabled)
 
 bool CStaticFunctionDefinitions::GetWorldFromScreenPosition(CVector& vecScreen, CVector& vecWorld)
 {
-    g_pCore->GetGraphics()->CalcWorldCoors(&vecScreen, &vecWorld);
-
-    return true;
+    return MtaCameraProjection::WorldFromScreen(g_pCore ? g_pCore->GetGraphics() : nullptr, vecScreen, vecWorld);
 }
 
 bool CStaticFunctionDefinitions::GetScreenFromWorldPosition(CVector& vecWorld, CVector& vecScreen, float fEdgeTolerance, bool bRelative)
 {
-    g_pCore->GetGraphics()->CalcScreenCoors(&vecWorld, &vecScreen);
-
-    float fResWidth = static_cast<float>(g_pCore->GetGraphics()->GetViewportWidth());
-    float fResHeight = static_cast<float>(g_pCore->GetGraphics()->GetViewportHeight());
+    auto* graphics = g_pCore ? g_pCore->GetGraphics() : nullptr;
+    if (!MtaCameraProjection::ScreenFromWorld(graphics, vecWorld, vecScreen))
+        return false;
+    float fResWidth = static_cast<float>(graphics->GetViewportWidth());
+    float fResHeight = static_cast<float>(graphics->GetViewportHeight());
+    if (fResWidth == 0 || fResHeight == 0)
+        return false;
 
     // Calc relative values if required
     float fToleranceX = bRelative ? fEdgeTolerance * fResWidth : fEdgeTolerance;

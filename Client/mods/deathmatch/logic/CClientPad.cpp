@@ -796,7 +796,8 @@ void CClientPad::ProcessAllToggledControls(CControllerState& cs, bool bOnFoot)
     ProcessToggledControl("special_control_up", cs, bOnFoot, g_pCore->GetKeyBinds()->IsControlEnabled("special_control_up"));
     ProcessToggledControl("special_control_down", cs, bOnFoot, g_pCore->GetKeyBinds()->IsControlEnabled("special_control_down"));
 
-    g_pGame->GetControllerConfigManager()->SuspendSteerAndFlyWithMouse(bDisableControllerLeftRight);
+    if (auto* controller = g_pGame->GetControllerConfigManager())
+        controller->SuspendSteerAndFlyWithMouse(bDisableControllerLeftRight);
 }
 
 // Clear pad data for a disabled control. Returns true if control was actually disabled.

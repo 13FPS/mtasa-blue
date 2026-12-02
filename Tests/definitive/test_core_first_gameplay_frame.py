@@ -62,7 +62,7 @@ def main():
 
         record["compile"] = run("build", command)
         if record["compile"] == 0:
-            scenarios = ("instances", "reentrant", "steam-disabled", "validate", "console", "game", "steam", "input")
+            scenarios = ("instances", "reentrant", "steam-disabled", "late-controller", "validate", "console", "game", "steam", "input")
             record["cases"] = {name: run(name, [exe, name]) for name in scenarios}
             record["success"] = not any(record["cases"].values())
     receipt = output / "result.json"

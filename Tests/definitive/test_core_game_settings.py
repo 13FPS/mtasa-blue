@@ -44,6 +44,18 @@ def main():
         dialog_fixture = fixture.with_name("MouseControlsDialogTests.inl")
         shutil.copyfile(dialog_fixture, work / dialog_fixture.name)
         record["inputs"][dialog_fixture.relative_to(ROOT).as_posix()] = hashlib.sha256(dialog_fixture.read_bytes()).hexdigest()
+        pad_fixture = fixture.with_name("ControllerPadReadinessTests.inl")
+        shutil.copyfile(pad_fixture, work / pad_fixture.name)
+        record["inputs"][pad_fixture.relative_to(ROOT).as_posix()] = hashlib.sha256(pad_fixture.read_bytes()).hexdigest()
+        pad_dir = "Client/mods/deathmatch/logic/"
+        pad = source(pad_dir + "CClientPad.cpp")
+        (work / "CClientPad.h").write_text(source(pad_dir + "CClientPad.h"))
+        (work / "CControllerState.h").write_text(source("Shared/sdk/CControllerState.h"))
+        mapping = re.search(r"static const SFixedArray<[^;]+> g_AnalogGTAControls = \{\{[^;]+;", pad).group()
+        (work / "ToggledPad.generated.inl").write_text("\n".join([mapping, *[method(pad, sig) for sig in (
+            "bool CClientPad::GetAnalogControlIndex(const char* szName, unsigned int& uiIndex)",
+            "void CClientPad::ProcessAllToggledControls(CControllerState& cs, bool bOnFoot)",
+            "bool CClientPad::ProcessToggledControl(const char* szName, CControllerState& cs, bool bOnFoot, bool bEnabled)")]]))
         core = source("Client/core/CCore.cpp")
         settings = source("Client/core/CSettings.cpp")
         load = method(settings, "void CSettings::LoadData()")
@@ -52,7 +64,9 @@ def main():
         snapshot_end = 'm_pAudioVoiceVolume->SetScrollPosition(m_fOldVoiceVolume);'
         volume_snapshot = volume_snapshot[:volume_snapshot.index(snapshot_end) + len(snapshot_end)]
         save = method(settings, "void CSettings::SaveData()")
-        controls = save[save.index("    CControllerConfigManager*"):save.index("    // Video\n")]
+        # Older revisions looked up the manager immediately before writing the prefs.
+        start = "    CControllerConfigManager*" if "    CControllerConfigManager*" in save else '    CVARS_SET("invert_mouse"'
+        controls = save[save.index(start):save.index("    // Video\n")]
         mouse = next(line for line in save.splitlines() if "gameSettings->SetMouseSensitivity(" in line)
         (work / "DialogLoad.generated.inl").write_text(controls_load + volume_snapshot)
         (work / "DialogSave.generated.inl").write_text(controls + mouse)
@@ -74,6 +88,9 @@ def main():
         for header in ("SharedUtil.Defines.h", "CVector.h", "CVector2D.h", "CVector4D.h"):
             (work / header).write_text(source("Shared/sdk/" + header), encoding="utf-8")
         (work / "ApplyGameSettings.generated.inl").write_text(method(core, "void CCore::ApplyGameSettings()"))
+        controller_method = "void CCore::ApplyControllerSettings(std::optional<float> verticalAimSlider)"
+        if controller_method in core:
+            (work / "ApplyControllerSettings.generated.inl").write_text(method(core, controller_method))
         (work / "ApplyConsoleSettings.generated.inl").write_text(method(core, "void CCore::ApplyConsoleSettings()"))
         (work / "XmlScalars.generated.inl").write_text("\n".join(method(xml, prefix) for prefix in (
             "bool CXMLNodeImpl::GetTagContent(bool& bContent)", "bool CXMLNodeImpl::GetTagContent(int& iContent)", "bool CXMLNodeImpl::GetTagContent(unsigned int& uiContent)",
@@ -126,7 +143,8 @@ def main():
         if not record["compile"]:
             record["cases"] = {case: run(case, [test, case]) for case in (
                 "saved", "unreadable", "ranges", "migration", "profile-floats", "profile-integers", "integer-startup", "controls-load", "controls-numbers",
-                "controls-defaults", "controls-invalid-nick", "controls-volumes", "console-layout", "profile-vector2d", *video_cases)}
+                "controls-defaults", "controls-invalid-nick", "controls-volumes", "controller-unavailable", "controls-unavailable",
+                "pad-controller", "console-layout", "profile-vector2d", *video_cases)}
             record["success"] = not any(record["cases"].values())
     receipt = output / "result.json"
     receipt.write_text(json.dumps(record, indent=2) + "\n")

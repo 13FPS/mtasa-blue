@@ -4977,17 +4977,42 @@ void CCore::ApplyConsoleSettings()
         pConsole->SetSize(vec);
 }
 
-void CCore::ApplyGameSettings()
+void CCore::ApplyControllerSettings(std::optional<float> verticalAimSlider)
 {
     CControllerConfigManager* pController = m_pGame->GetControllerConfigManager();
-    CGameSettings*            pGameSettings = m_pGame->GetSettings();
+    if (!pController)
+    {
+        // Settings can open before the game publishes its controller. Keep an
+        // untouched raw value, even if it falls outside the slider's range.
+        if (verticalAimSlider &&
+            *verticalAimSlider != CControllerConfigManager::NormalizeVerticalAimSensitivity(CVARS_GET_VALUE<float>("vertical_aim_sensitivity", 0.0015f)))
+            CVARS_SET("vertical_aim_sensitivity", CControllerConfigManager::DenormalizeVerticalAimSensitivity(*verticalAimSlider));
+        m_controllerSettingsPending = true;
+        return;
+    }
 
-    // An empty or malformed XML value can leave the output of Get untouched.
-    // Each setting must start from its own default on the first gameplay frame.
     pController->SetMouseInverted(CVARS_GET_VALUE<bool>("invert_mouse", false));
     pController->SetFlyWithMouse(CVARS_GET_VALUE<bool>("fly_with_mouse", false));
     pController->SetSteerWithMouse(CVARS_GET_VALUE<bool>("steer_with_mouse", false));
     pController->SetClassicControls(CVARS_GET_VALUE<bool>("classic_controls", false));
+    if (verticalAimSlider)
+    {
+        pController->SetVerticalAimSensitivity(*verticalAimSlider);
+        CVARS_SET("vertical_aim_sensitivity", pController->GetVerticalAimSensitivityRawValue());
+    }
+    else
+        pController->SetVerticalAimSensitivityRawValue(CVARS_GET_VALUE<float>("vertical_aim_sensitivity", 0.0015f));
+    pController->SetVerticalAimSensitivitySameAsHorizontal(CVARS_GET_VALUE<bool>("use_mouse_sensitivity_for_aiming", false));
+    m_controllerSettingsPending = false;
+}
+
+void CCore::ApplyGameSettings()
+{
+    ApplyControllerSettings();
+    CGameSettings* pGameSettings = m_pGame->GetSettings();
+
+    // An empty or malformed XML value can leave the output of Get untouched.
+    // Each setting must start from its own default on the first gameplay frame.
     pGameSettings->SetVolumetricShadowsEnabled(CVARS_GET_VALUE<bool>("volumetric_shadows", false));
 
     int aspectRatio = CVARS_GET_VALUE<int>("aspect_ratio", ASPECT_RATIO_AUTO);
@@ -5007,8 +5032,6 @@ void CCore::ApplyGameSettings()
     pGameSettings->ResetPedsLODDistance();
     pGameSettings->ResetCoronaReflectionsEnabled();
     pGameSettings->SetDynamicPedShadowsEnabled(CVARS_GET_VALUE<bool>("dynamic_ped_shadows", false));
-    pController->SetVerticalAimSensitivityRawValue(CVARS_GET_VALUE<float>("vertical_aim_sensitivity", 0.0015f));
-    pController->SetVerticalAimSensitivitySameAsHorizontal(CVARS_GET_VALUE<bool>("use_mouse_sensitivity_for_aiming", false));
     const float masterVolume = CVARS_GET_VALUE<float>("mastervolume", 1.0f);
     // Settings imports unsaved channels from the game. Preserve their original volume until then.
     float channelVolume;
@@ -5695,7 +5718,7 @@ void CCore::DoPostFramePulse()
         m_bDestroyMessageBox = false;
     }
 
-    if (m_firstFrameStep != FirstFrameStep::Complete)
+    if (m_firstFrameStep != FirstFrameStep::Complete || m_controllerSettingsPending)
     {
         auto step = std::exchange(m_firstFrameStep, FirstFrameStep::Running);
         try
@@ -5723,7 +5746,10 @@ void CCore::DoPostFramePulse()
                 if (allowSteamClient)
                     m_steamClient->Connect();
             }
-            m_pGUI->SelectInputHandlers(INPUT_CORE);
+            if (step == FirstFrameStep::Complete)
+                ApplyControllerSettings();
+            else
+                m_pGUI->SelectInputHandlers(INPUT_CORE);
         }
         catch (...)
         {

@@ -23,6 +23,7 @@ struct Host
     void         Connect() { Call("steam"); }
     void         SelectInputHandlers(int) { Call("input"); }
     bool         allowSteam = true;
+    bool         controllerReady = true;
     template <class T>
     T GetValue(const char*, T)
     {
@@ -46,11 +47,21 @@ struct CCore
     Host* m_steamClient = &host;
     Host* m_pGUI = &host;
     bool  m_bQuitOnPulse = false, m_bDestroyMessageBox = false;
+    bool  m_controllerSettingsPending = false;
     void  Quit() { throw std::logic_error("unexpected Quit"); }
     void  RemoveMessageBox() { throw std::logic_error("unexpected RemoveMessageBox"); }
     void  ApplyConsoleSettings() { host.Call("console"); }
-    void  ApplyGameSettings() { host.Call("game"); }
-    void  DoPostFramePulse();
+    void  ApplyGameSettings()
+    {
+        host.Call("game");
+        m_controllerSettingsPending = !host.controllerReady;
+    }
+    void ApplyControllerSettings()
+    {
+        host.Call("controller");
+        m_controllerSettingsPending = !host.controllerReady;
+    }
+    void DoPostFramePulse();
 };
 #include "FirstGameplayFrame.generated.inl"
 
@@ -68,6 +79,21 @@ int main(int argc, char** argv)
         CCore next;
         next.DoPostFramePulse();
         expected = "validate console game steam input frame frame validate console game steam input frame";
+    }
+    else if (scenario == "late-controller")
+    {
+        host.controllerReady = false;
+        core.DoPostFramePulse();
+        core.DoPostFramePulse();
+        host.controllerReady = true;
+        host.callback = [&](std::string_view stage)
+        {
+            if (stage == "controller")
+                core.DoPostFramePulse();
+        };
+        core.DoPostFramePulse();
+        core.DoPostFramePulse();
+        expected = "validate console game steam input frame controller frame controller frame frame";
     }
     else if (scenario == "steam-disabled")
     {

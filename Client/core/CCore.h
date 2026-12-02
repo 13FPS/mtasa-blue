@@ -17,6 +17,7 @@ class CSettings;
 #pragma once
 
 #include "version.h"
+#include <optional>
 
 #include "CClientVariables.h"
 #include "CCommands.h"
@@ -174,6 +175,7 @@ public:
     // Configuration
     void ApplyConsoleSettings();
     void ApplyGameSettings();
+    void ApplyControllerSettings(std::optional<float> verticalAimSlider = std::nullopt);
     void UpdateRecentlyPlayed();
 
     // Net
@@ -478,6 +480,7 @@ private:
         Complete
     };
     FirstFrameStep    m_firstFrameStep = FirstFrameStep::ValidateCVars;
+    bool              m_controllerSettingsPending = false;
     unsigned short    m_menuFrame{};
     bool              m_isNetworkReady{};
     bool              m_bCrashDumpEncryptionDone{};

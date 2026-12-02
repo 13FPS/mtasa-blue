@@ -31,11 +31,10 @@ namespace mouse_dialog
         CMainMenu  menu;
         CMainMenu* GetMainMenu() { return &menu; }
     };
-    struct CCore : CSingleton<CCore>
+    struct CCore : ::CCore, CSingleton<CCore>
     {
-        Game*      game{};
         int        errors{};
-        Game*      GetGame() { return game; }
+        Game*      GetGame() { return m_pGame; }
         CKeyBinds* GetKeyBinds() { std::abort(); }
         bool       IsValidNick(const char* nick) { return *nick != '\0'; }
         void       ShowMessageBox(const char*, const char*, int) { ++errors; }
@@ -76,7 +75,7 @@ namespace mouse_dialog
         void SaveData()
         {
             ++saves;
-            auto* gameSettings = g_pCore->game->GetSettings();
+            auto* gameSettings = g_pCore->GetGame()->GetSettings();
 #include "DialogSave.generated.inl"
         }
         bool OnControlsDefaultClick(CGUIElement*);
@@ -91,12 +90,38 @@ namespace mouse_dialog
 bool TestMouseDialog(std::string_view name, Game& game)
 {
     using mouse_dialog::g_pCore;
-    g_pCore->game = &game;
+    g_pCore->m_pGame = &game;
     auto& c = game.controller;
     c.inverted = c.flight = c.steering = c.classic = c.sameAim = true;
     c.aim = 0.002f;
     mouse_dialog::CSettings ui;
 
+    if (name == "controls-unavailable")
+    {
+        game.hasController = false;
+        CVARS_SET("vertical_aim_sensitivity", 0.01f);
+        ui.LoadData();
+        if (ui.m_pVerticalAimSensitivity.position != 1.f || !ui.m_pInvertMouse.selected)
+            return false;
+        ui.m_pInvertMouse.SetSelected(false);
+        ui.m_pMouseSensitivity.SetScrollPosition(0.25f);
+        ui.SaveData();
+        if (!g_pCore->m_controllerSettingsPending || CVARS_GET_VALUE<bool>("invert_mouse", true) || game.settings.mouse != 0.25f ||
+            CVARS_GET_VALUE<float>("vertical_aim_sensitivity", 0) != 0.01f)
+            return false;
+        ui.m_pVerticalAimSensitivity.SetScrollPosition(0.75f);
+        ui.SaveData();
+        const float expected = 0.000312f + (0.002688f - 0.000312f) * 0.75f;
+        if (std::abs(CVARS_GET_VALUE<float>("vertical_aim_sensitivity", 0) - expected) > 1e-8f || c.aim != 0.002f)
+            return false;
+        game.hasController = true;
+#if __has_include("ApplyControllerSettings.generated.inl")
+        g_pCore->ApplyControllerSettings();
+        return !g_pCore->m_controllerSettingsPending && !c.inverted && c.sameAim && std::abs(c.aim - expected) < 1e-8f;
+#else
+        return false;
+#endif
+    }
     if (name == "controls-volumes")
     {
         ui.LoadData();

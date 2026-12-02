@@ -4598,20 +4598,13 @@ void CSettings::SaveData()
 
     CVARS_SET("auto_refresh_browser", m_pAutoRefreshBrowser->GetSelected());
 
-    // Very hacky
-    CControllerConfigManager* pController = g_pCore->GetGame()->GetControllerConfigManager();
+    // Save the user's selection even if the controller arrives on a later frame.
     CVARS_SET("invert_mouse", m_pInvertMouse->GetSelected());
-    pController->SetMouseInverted(m_pInvertMouse->GetSelected());
     CVARS_SET("steer_with_mouse", m_pSteerWithMouse->GetSelected());
-    pController->SetSteerWithMouse(m_pSteerWithMouse->GetSelected());
     CVARS_SET("fly_with_mouse", m_pFlyWithMouse->GetSelected());
-    pController->SetFlyWithMouse(m_pFlyWithMouse->GetSelected());
     CVARS_SET("classic_controls", m_pClassicControls->GetSelected());
-    pController->SetClassicControls(m_pClassicControls->GetSelected());
-    pController->SetVerticalAimSensitivity(m_pVerticalAimSensitivity->GetScrollPosition());
-    CVARS_SET("vertical_aim_sensitivity", pController->GetVerticalAimSensitivityRawValue());
     CVARS_SET("use_mouse_sensitivity_for_aiming", m_pCheckboxVerticalAimSensitivity->GetSelected());
-    pController->SetVerticalAimSensitivitySameAsHorizontal(m_pCheckboxVerticalAimSensitivity->GetSelected());
+    CCore::GetSingleton().ApplyControllerSettings(m_pVerticalAimSensitivity->GetScrollPosition());
 
     // Video
     // get current

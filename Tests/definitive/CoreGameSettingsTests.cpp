@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <list>
+#include <optional>
 #include <sstream>
 #include <string_view>
 #include <SharedUtil.Defines.h>
@@ -72,18 +73,24 @@ bool     CClientVariables::Load()
 
 struct RecordingController : CControllerConfigManager
 {
-    bool  inverted{}, flight{}, steering{}, classic{}, sameAim{};
-    float aim{};
-    void  SetMouseInverted(bool value) { inverted = value; }
-    void  SetFlyWithMouse(bool value) { flight = value; }
-    void  SetSteerWithMouse(bool value) { steering = value; }
-    void  SetClassicControls(bool value) { classic = value; }
-    void  SetVerticalAimSensitivityRawValue(float value) { aim = value; }
-    void  SetVerticalAimSensitivitySameAsHorizontal(bool value) { sameAim = value; }
-    float GetVerticalAimSensitivityRawValue() override { return aim; }
-    void  SetControllerKeyAssociatedWithAction(eControllerAction, int, eControllerType) override { std::abort(); }
-    int   GetControllerKeyAssociatedWithAction(eControllerAction, eControllerType) override { std::abort(); }
-    void  SuspendSteerAndFlyWithMouse(bool) override { std::abort(); }
+    bool     inverted{}, flight{}, steering{}, classic{}, sameAim{};
+    bool     suspended{};
+    unsigned suspendCalls{};
+    float    aim{};
+    void     SetMouseInverted(bool value) { inverted = value; }
+    void     SetFlyWithMouse(bool value) { flight = value; }
+    void     SetSteerWithMouse(bool value) { steering = value; }
+    void     SetClassicControls(bool value) { classic = value; }
+    void     SetVerticalAimSensitivityRawValue(float value) { aim = value; }
+    void     SetVerticalAimSensitivitySameAsHorizontal(bool value) { sameAim = value; }
+    float    GetVerticalAimSensitivityRawValue() override { return aim; }
+    void     SetControllerKeyAssociatedWithAction(eControllerAction, int, eControllerType) override { std::abort(); }
+    int      GetControllerKeyAssociatedWithAction(eControllerAction, eControllerType) override { std::abort(); }
+    void     SuspendSteerAndFlyWithMouse(bool value) override
+    {
+        suspended = value;
+        ++suspendCalls;
+    }
 };
 struct SettingsReceiver
 {
@@ -127,7 +134,8 @@ struct Game
 {
     RecordingController       controller;
     SettingsReceiver          settings;
-    CControllerConfigManager* GetControllerConfigManager() { return &controller; }
+    bool                      hasController = true;
+    CControllerConfigManager* GetControllerConfigManager() { return hasController ? &controller : nullptr; }
     SettingsReceiver*         GetSettings() { return &settings; }
 };
 struct CConsole
@@ -146,14 +154,20 @@ struct CCore
     Game*         m_pGame;
     CMultiplayer* m_pMultiplayer;
     ConsoleGui*   m_pLocalGUI = nullptr;
+    bool          m_controllerSettingsPending = false;
+    void          ApplyControllerSettings(std::optional<float> verticalAimSlider = std::nullopt);
     void          ApplyConsoleSettings();
     void          ApplyGameSettings();
 };
 #define CGameSettings SettingsReceiver
+#if __has_include("ApplyControllerSettings.generated.inl")
+    #include "ApplyControllerSettings.generated.inl"
+#endif
 #include "ApplyGameSettings.generated.inl"
 #include "ApplyConsoleSettings.generated.inl"
 #undef CGameSettings
 #include "MouseControlsDialogTests.inl"
+#include "ControllerPadReadinessTests.inl"
 #if __has_include("GameSettingsProfileTests.inl")
     #include "GameSettingsProfileTests.inl"
 #endif
@@ -164,7 +178,7 @@ int main(int argc, char** argv)
         return 2;
     const std::string_view name = argv[1];
     const char*            xml = nullptr;
-    if (name == "saved")
+    if (name == "saved" || name == "controller-unavailable" || name == "controls-unavailable" || name == "pad-controller")
         xml =
             "<c><invert_mouse>1</invert_mouse><fly_with_mouse>0</fly_with_mouse><steer_with_mouse>1</steer_with_mouse>"
             "<classic_controls>1</classic_controls><volumetric_shadows>1</volumetric_shadows><aspect_ratio>3</aspect_ratio>"
@@ -317,10 +331,21 @@ int main(int argc, char** argv)
         return 0;
     }
     Game game;
+    if (name == "pad-controller")
+        return TestControllerPad(game) ? 0 : 1;
     if (name.substr(0, 9) == "controls-")
         return TestMouseDialog(name, game) ? 0 : 1;
     CMultiplayer multiplayer;
     CCore        core{&game, &multiplayer};
+    if (name == "controller-unavailable")
+    {
+        game.hasController = false;
+        core.ApplyGameSettings();
+        return core.m_controllerSettingsPending && game.settings.radio == 8 && game.settings.effects == 24 && game.settings.shadows && multiplayer.heat &&
+                       !game.controller.inverted && game.controller.aim == 0
+                   ? 0
+                   : 1;
+    }
     if (name == "migration")
     {
         float value = 0.75f;

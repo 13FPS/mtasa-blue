@@ -158,11 +158,12 @@ public:
         const double range = static_cast<double>(MaxVerticalAimSensitivity) - MinVerticalAimSensitivity;
         return std::clamp(static_cast<float>((raw - MinVerticalAimSensitivity) / range), 0.0f, 1.0f);
     }
-    virtual float GetVerticalAimSensitivity() { return NormalizeVerticalAimSensitivity(GetVerticalAimSensitivityRawValue()); }
-    virtual void  SetVerticalAimSensitivity(float sensitivity)
+    static float DenormalizeVerticalAimSensitivity(float sensitivity)
     {
-        SetVerticalAimSensitivityRawValue((MaxVerticalAimSensitivity - MinVerticalAimSensitivity) * sensitivity + MinVerticalAimSensitivity);
+        return (MaxVerticalAimSensitivity - MinVerticalAimSensitivity) * sensitivity + MinVerticalAimSensitivity;
     }
+    virtual float GetVerticalAimSensitivity() { return NormalizeVerticalAimSensitivity(GetVerticalAimSensitivityRawValue()); }
+    virtual void  SetVerticalAimSensitivity(float sensitivity) { SetVerticalAimSensitivityRawValue(DenormalizeVerticalAimSensitivity(sensitivity)); }
     virtual float GetVerticalAimSensitivityRawValue() = 0;
     virtual void  SetVerticalAimSensitivityRawValue(float fRawValue) = 0;
     virtual void  SetVerticalAimSensitivitySameAsHorizontal(bool enable) = 0;

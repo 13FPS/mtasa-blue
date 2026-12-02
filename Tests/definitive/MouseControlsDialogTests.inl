@@ -80,10 +80,16 @@ namespace mouse_dialog
         }
         bool OnControlsDefaultClick(CGUIElement*);
         bool OnOKButtonClick(CGUIElement*);
+        void SetRadioVolume(float);
+        void SetSFXVolume(float);
+        void ResetGTAVolume();
     };
     constexpr int MB_BUTTON_OK = 1, MB_ICON_INFO = 2;
 #define _(value) value
 #include "DialogButtons.generated.inl"
+#if __has_include("DialogMixer.generated.inl")
+    #include "DialogMixer.generated.inl"
+#endif
 #undef _
 }
 
@@ -95,6 +101,34 @@ bool TestMouseDialog(std::string_view name, Game& game)
     c.inverted = c.flight = c.steering = c.classic = c.sameAim = true;
     c.aim = 0.002f;
     mouse_dialog::CSettings ui;
+#if __has_include("DialogMixer.generated.inl")
+    if (name == "controls-volume-range")
+    {
+        CMultiplayer multiplayer;
+        g_pCore->m_pMultiplayer = &multiplayer;
+        g_pCore->ApplyGameSettings();
+        if (game.settings.radio != 24 || game.settings.effects != 0)
+            return false;
+        ui.LoadData();
+        if (ui.m_pAudioMasterVolume.position != 1 || ui.m_pAudioMTAVolume.position != 0 || ui.m_pAudioVoiceVolume.position != 1)
+            return false;
+        ui.SetRadioVolume(0.999f);
+        ui.SetSFXVolume(-500);
+        if (game.settings.radio != 63 || game.settings.effects != 0)
+            return false;
+        CVARS_SET("mastervolume", 0.25f);
+        ui.SetRadioVolume(9);
+        ui.SetSFXVolume(std::numeric_limits<float>::quiet_NaN());
+        if (game.settings.radio != 16 || game.settings.effects != 0 || CVARS_GET_VALUE<float>("radiovolume") != 1 || CVARS_GET_VALUE<float>("sfxvolume") != 0)
+            return false;
+        CVARS_SET("mastervolume", 0.0f);
+        ui.SetSFXVolume(0.51f);
+        if (game.settings.effects != 0)
+            return false;
+        ui.ResetGTAVolume();
+        return game.settings.radio == 64 && game.settings.effects == 32 && game.settings.saves == 1;
+    }
+#endif
 
     if (name == "controls-unavailable")
     {

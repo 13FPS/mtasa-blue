@@ -92,9 +92,9 @@ bool CanBeginAudioStreamingSession()
     return ms_streamConnections.CanBeginSession();
 }
 
-void OpenAudioStreamingSession(CClientSoundManager& manager, const char* userAgent)
+void OpenAudioStreamingSession(CClientSoundManager& manager, const char* serverAddress)
 {
-    ms_streamConnections.Open(manager, userAgent);
+    ms_streamConnections.Open(manager, serverAddress);
 }
 
 void SignalStreamingThreadsToStop()

@@ -58,6 +58,13 @@ def main():
             "bool CClientPad::ProcessToggledControl(const char* szName, CControllerState& cs, bool bOnFoot, bool bEnabled)")]]))
         core = source("Client/core/CCore.cpp")
         settings = source("Client/core/CSettings.cpp")
+        mixer_cases = ()
+        if "AudioMixerVolume::Game" in core:
+            (work / "game").mkdir(exist_ok=True)
+            (work / "game/CAudioMixerVolume.h").write_text(source("Client/sdk/game/CAudioMixerVolume.h"))
+            (work / "DialogMixer.generated.inl").write_text("\n".join(method(settings, signature) for signature in (
+                "void CSettings::ResetGTAVolume()", "void CSettings::SetRadioVolume(float fVolume)", "void CSettings::SetSFXVolume(float fVolume)")))
+            mixer_cases = ("controls-volume-range",)
         load = method(settings, "void CSettings::LoadData()")
         controls_load = load.split("    // Controls\n", 1)[1].split("    // Audio\n", 1)[0]
         volume_snapshot = load.split('m_pComboUsertrackMode->SetText(_("Sequential"));', 1)[1]
@@ -105,7 +112,10 @@ def main():
         video_cases = ()
         classic_header = source("Client/game_sa/CSettingsSA.h")
         if "MtaGame::CGameSettingsProfile" in classic_header:
-            for path in ("Client/sdk/game/CGameSettingsProfile.h", "Client/game_de/CGameSettingsDE.h"):
+            profile_headers = ["Client/sdk/game/CGameSettingsProfile.h", "Client/game_de/CGameSettingsDE.h"]
+            if '"CGameDisplaySettingsDE.h"' in source("Client/game_de/CGameSettingsDE.h"):
+                profile_headers.append("Client/game_de/CGameDisplaySettingsDE.h")
+            for path in profile_headers:
                 (work / ("game/" + Path(path).name)).write_text(source(path))
             video_fixture = fixture.with_name("GameSettingsProfileTests.inl")
             shutil.copyfile(video_fixture, work / video_fixture.name)
@@ -132,7 +142,7 @@ def main():
             vs = subprocess.check_output([vswhere, "-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
                                           "-property", "installationPath"], text=True).strip()
             (work / "build.cmd").write_text(f'@echo off\ncall "{vs}/Common7/Tools/VsDevCmd.bat" -no_logo -arch={args.arch} -host_arch=x64\n'
-                                             f'if errorlevel 1 exit /b 1\ncl /nologo /std:c++17 /EHsc /DWIN32 /I. {fixture.name} tinyxml2.cpp /Fe:test.exe\n')
+                                             f'if errorlevel 1 exit /b 1\ncl /nologo /std:c++17 /EHsc /DWIN32 /DNOMINMAX /I. {fixture.name} tinyxml2.cpp /Fe:test.exe /link user32.lib\n')
             command, test = [env["COMSPEC"], "/d", "/c", "build.cmd"], work / "test.exe"
         else:
             command, test = ["c++", "-std=c++17", "-I.", fixture.name, "tinyxml2.cpp", "-o", "test"], work / "test"
@@ -144,7 +154,7 @@ def main():
             record["cases"] = {case: run(case, [test, case]) for case in (
                 "saved", "unreadable", "ranges", "migration", "profile-floats", "profile-integers", "integer-startup", "controls-load", "controls-numbers",
                 "controls-defaults", "controls-invalid-nick", "controls-volumes", "controller-unavailable", "controls-unavailable",
-                "pad-controller", "console-layout", "profile-vector2d", *video_cases)}
+                "pad-controller", "console-layout", "profile-vector2d", *video_cases, *mixer_cases)}
             record["success"] = not any(record["cases"].values())
     receipt = output / "result.json"
     receipt.write_text(json.dumps(record, indent=2) + "\n")

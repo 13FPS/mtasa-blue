@@ -10,6 +10,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <game/CAudioMixerVolume.h>
 #include <algorithm>
 #include <vector>
 #include <core/CClientCommands.h>
@@ -108,7 +109,7 @@ namespace
 
     int QuantizeVolumePercent(float& value)
     {
-        const int iPercent = std::clamp(static_cast<int>(value * 100.0f + 0.5f), 0, 100);
+        const int iPercent = static_cast<int>(MtaGame::AudioMixerVolume::Normalized(value) * 100.0f + 0.5f);
         value = iPercent / 100.0f;
         return iPercent;
     }
@@ -476,18 +477,18 @@ CSettings::CSettings(Mode mode) : m_Mode(mode)
     // one-time migration when a channel has no readable saved value.
     if (!clientVars.Get("radiovolume", fRadioVolume))
     {
-        fRadioVolume = (float)gameSettings->GetRadioVolume() / 64.0f;
+        fRadioVolume = MtaGame::AudioMixerVolume::Normalized(gameSettings->GetRadioVolume() / 64.0f);
         CVARS_SET("radiovolume", fRadioVolume);
     }
 
     if (!clientVars.Get("sfxvolume", fSFXVolume))
     {
-        fSFXVolume = (float)gameSettings->GetSFXVolume() / 64.0f;
+        fSFXVolume = MtaGame::AudioMixerVolume::Normalized(gameSettings->GetSFXVolume() / 64.0f);
         CVARS_SET("sfxvolume", fSFXVolume);
     }
 
-    m_fRadioVolume = std::max(0.0f, std::min(fRadioVolume, 1.0f));
-    m_fSFXVolume = std::max(0.0f, std::min(fSFXVolume, 1.0f));
+    m_fRadioVolume = fRadioVolume;
+    m_fSFXVolume = fSFXVolume;
     QuantizeVolumePercent(m_fRadioVolume);
     QuantizeVolumePercent(m_fSFXVolume);
 
@@ -2259,10 +2260,10 @@ void CSettings::UpdateAudioTab()
 
     m_pAudioRadioVolume->SetScrollPosition(m_fRadioVolume);
     m_pAudioSFXVolume->SetScrollPosition(m_fSFXVolume);
-    m_pAudioMTAVolume->SetScrollPosition(CVARS_GET_VALUE<float>("mtavolume", 1.0f));
-    m_pAudioVoiceVolume->SetScrollPosition(CVARS_GET_VALUE<float>("voicevolume", 1.0f));
+    m_pAudioMTAVolume->SetScrollPosition(MtaGame::AudioMixerVolume::Normalized(CVARS_GET_VALUE<float>("mtavolume", 1.0f)));
+    m_pAudioVoiceVolume->SetScrollPosition(MtaGame::AudioMixerVolume::Normalized(CVARS_GET_VALUE<float>("voicevolume", 1.0f)));
     // Lastly, set our master volume scroll position
-    m_pAudioMasterVolume->SetScrollPosition(CVARS_GET_VALUE<float>("mastervolume", 1.0f));
+    m_pAudioMasterVolume->SetScrollPosition(MtaGame::AudioMixerVolume::Normalized(CVARS_GET_VALUE<float>("mastervolume", 1.0f)));
 
     m_pCheckBoxAudioEqualizer->SetSelected(gameSettings->IsRadioEqualizerEnabled());
     m_pCheckBoxAudioAutotune->SetSelected(gameSettings->IsRadioAutotuneEnabled());
@@ -2894,29 +2895,29 @@ void CSettings::ResetGTAVolume()
     // This will set the GTA volume to the GTA volume value in the settings,
     // and is not affected by the master volume setting.
     CGameSettings* gameSettings = CCore::GetSingleton().GetGame()->GetSettings();
-    gameSettings->SetRadioVolume(m_fRadioVolume * 64.0f);
-    gameSettings->SetSFXVolume(m_fSFXVolume * 64.0f);
+    gameSettings->SetRadioVolume(MtaGame::AudioMixerVolume::Game(m_fRadioVolume));
+    gameSettings->SetSFXVolume(MtaGame::AudioMixerVolume::Game(m_fSFXVolume));
     gameSettings->Save();
 }
 
 void CSettings::SetRadioVolume(float fVolume)
 {
-    fVolume = std::max(0.0f, std::min(fVolume, 1.0f));
+    fVolume = MtaGame::AudioMixerVolume::Normalized(fVolume);
 
     m_fRadioVolume = fVolume;
     CVARS_SET("radiovolume", fVolume);
 
-    CCore::GetSingleton().GetGame()->GetSettings()->SetRadioVolume(m_fRadioVolume * CVARS_GET_VALUE<float>("mastervolume") * 64.0f);
+    CCore::GetSingleton().GetGame()->GetSettings()->SetRadioVolume(MtaGame::AudioMixerVolume::Game(fVolume, CVARS_GET_VALUE<float>("mastervolume", 1.0f)));
 }
 
 void CSettings::SetSFXVolume(float fVolume)
 {
-    fVolume = std::max(0.0f, std::min(fVolume, 1.0f));
+    fVolume = MtaGame::AudioMixerVolume::Normalized(fVolume);
 
     m_fSFXVolume = fVolume;
     CVARS_SET("sfxvolume", fVolume);
 
-    CCore::GetSingleton().GetGame()->GetSettings()->SetSFXVolume(m_fSFXVolume * CVARS_GET_VALUE<float>("mastervolume") * 64.0f);
+    CCore::GetSingleton().GetGame()->GetSettings()->SetSFXVolume(MtaGame::AudioMixerVolume::Game(fVolume, CVARS_GET_VALUE<float>("mastervolume", 1.0f)));
 }
 
 //
@@ -4316,11 +4317,11 @@ void CSettings::LoadData()
     else if (uiUsertrackMode == 2)
         m_pComboUsertrackMode->SetText(_("Sequential"));
 
-    m_fOldMasterVolume = std::clamp(CVARS_GET_VALUE<float>("mastervolume", 1.0f), 0.0f, 1.0f);
-    m_fOldRadioVolume = max(0.0f, min(1.0f, m_fRadioVolume));
-    m_fOldSFXVolume = max(0.0f, min(1.0f, m_fSFXVolume));
-    m_fOldMTAVolume = std::clamp(CVARS_GET_VALUE<float>("mtavolume", 1.0f), 0.0f, 1.0f);
-    m_fOldVoiceVolume = std::clamp(CVARS_GET_VALUE<float>("voicevolume", 1.0f), 0.0f, 1.0f);
+    m_fOldMasterVolume = MtaGame::AudioMixerVolume::Normalized(CVARS_GET_VALUE<float>("mastervolume", 1.0f));
+    m_fOldRadioVolume = MtaGame::AudioMixerVolume::Normalized(m_fRadioVolume);
+    m_fOldSFXVolume = MtaGame::AudioMixerVolume::Normalized(m_fSFXVolume);
+    m_fOldMTAVolume = MtaGame::AudioMixerVolume::Normalized(CVARS_GET_VALUE<float>("mtavolume", 1.0f));
+    m_fOldVoiceVolume = MtaGame::AudioMixerVolume::Normalized(CVARS_GET_VALUE<float>("voicevolume", 1.0f));
     m_pAudioMasterVolume->SetScrollPosition(m_fOldMasterVolume);
     m_pAudioRadioVolume->SetScrollPosition(m_fOldRadioVolume);
     m_pAudioSFXVolume->SetScrollPosition(m_fOldSFXVolume);
@@ -5727,10 +5728,11 @@ bool CSettings::OnMapAlphaChanged(CGUIElement* pElement)
 
 bool CSettings::OnMasterVolumeChanged(CGUIElement* pElement)
 {
-    int iVolume = m_pAudioMasterVolume->GetScrollPosition() * 100.0f;
+    const float volume = MtaGame::AudioMixerVolume::Normalized(m_pAudioMasterVolume->GetScrollPosition());
+    const int   iVolume = static_cast<int>(volume * 100.0f);
     m_pLabelMasterVolumeValue->SetText(SString("%i%%", iVolume).c_str());
 
-    CVARS_SET("mastervolume", m_pAudioMasterVolume->GetScrollPosition());
+    CVARS_SET("mastervolume", volume);
 
     OnRadioVolumeChanged(nullptr);
     OnSFXVolumeChanged(nullptr);
@@ -5749,7 +5751,6 @@ bool CSettings::OnRadioVolumeChanged(CGUIElement* pElement)
     if (std::abs(m_pAudioRadioVolume->GetScrollPosition() - fVolume) > 0.0001f)
         m_pAudioRadioVolume->SetScrollPosition(fVolume);
 
-    CVARS_SET("radiovolume", fVolume);
     SetRadioVolume(fVolume);
 
     return true;
@@ -5764,7 +5765,6 @@ bool CSettings::OnSFXVolumeChanged(CGUIElement* pElement)
     if (std::abs(m_pAudioSFXVolume->GetScrollPosition() - fVolume) > 0.0001f)
         m_pAudioSFXVolume->SetScrollPosition(fVolume);
 
-    CVARS_SET("sfxvolume", fVolume);
     SetSFXVolume(fVolume);
 
     return true;
@@ -5772,10 +5772,11 @@ bool CSettings::OnSFXVolumeChanged(CGUIElement* pElement)
 
 bool CSettings::OnMTAVolumeChanged(CGUIElement* pElement)
 {
-    int iVolume = m_pAudioMTAVolume->GetScrollPosition() * 100.0f;
+    const float volume = MtaGame::AudioMixerVolume::Normalized(m_pAudioMTAVolume->GetScrollPosition());
+    const int   iVolume = static_cast<int>(volume * 100.0f);
     m_pLabelMTAVolumeValue->SetText(SString("%i%%", iVolume).c_str());
 
-    CVARS_SET("mtavolume", m_pAudioMTAVolume->GetScrollPosition());
+    CVARS_SET("mtavolume", volume);
 
     return true;
 }
@@ -5817,10 +5818,11 @@ bool CSettings::OnVoiceMuteMinimizedChanged(CGUIElement* pElement)
 
 bool CSettings::OnVoiceVolumeChanged(CGUIElement* pElement)
 {
-    int iVolume = m_pAudioVoiceVolume->GetScrollPosition() * 100.0f;
+    const float volume = MtaGame::AudioMixerVolume::Normalized(m_pAudioVoiceVolume->GetScrollPosition());
+    const int   iVolume = static_cast<int>(volume * 100.0f);
     m_pLabelVoiceVolumeValue->SetText(SString("%i%%", iVolume).c_str());
 
-    CVARS_SET("voicevolume", m_pAudioVoiceVolume->GetScrollPosition());
+    CVARS_SET("voicevolume", volume);
 
     return true;
 }

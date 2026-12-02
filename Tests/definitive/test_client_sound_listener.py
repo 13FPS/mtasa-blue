@@ -102,6 +102,13 @@ def main():
             raise ValueError(f"BASS FX DLL machine does not match requested {arch}: {fx}")
         methods = []
         buffer_methods = []
+        lifecycle_methods = []
+        lifecycle_signatures = {
+            "CBassAudio.cpp": ["bool CanBeginAudioStreamingSession(", "void OpenAudioStreamingSession(", "void SignalStreamingThreadsToStop(",
+                               "void WaitForAllStreamingThreads("],
+            "CClientSoundManager.cpp": ["CClientSoundManager::CClientSoundManager(", "CClientSoundManager::~CClientSoundManager(",
+                                        "bool CClientSoundManager::GetSFXStatus(", "void CClientSoundManager::UpdateVolume()"],
+        }
         buffer_signatures = {
             "CBassAudio.cpp": ["bool CBassAudio::BeginLoadingMedia(", "CBassAudio::~CBassAudio(", "float CBassAudio::GetSoundBPM("],
             "CClientSound.cpp": ["void CClientSound::ReleaseBuffer(", "bool CClientSound::AdoptBuffer(", "bool CClientSound::Play(void*",
@@ -121,10 +128,12 @@ def main():
             if path.name == "CClientCamera.cpp":
                 # Include the same degree conversion, roll table and orthonormality helpers used by the fixed camera.
                 methods.append(source[source.index("    constexpr float"):source.index("    inline CMatrix& ScratchMatrix")])
-            for signature in [*signatures, *buffer_signatures.get(path.name, ())]:
+            lifecycle = lifecycle_signatures.get(path.name, ())
+            for signature in [*signatures, *buffer_signatures.get(path.name, ()), *lifecycle]:
                 start = source.index(signature)
                 body = source[start:source.index("\n}", start) + 2]
-                (methods if signature in signatures else buffer_methods).append(body)
+                target = lifecycle_methods if signature in lifecycle else methods if signature in signatures else buffer_methods
+                target.append(body)
                 record["methods"][signature] = hashlib.sha256(body.encode()).hexdigest()
         header = read(LOGIC / "CBassAudio.h").decode("utf-8-sig")
         worker_state = header[header.index("struct SSoundThreadVariables"):header.index("class CBassAudio")]
@@ -137,8 +146,11 @@ def main():
         cutoff = next(line for line in header.splitlines() if line.startswith("#define CUT_OFF "))
         connections = HOST.with_name("SoundStreamConnectionTests.cpp")
         buffers = HOST.with_name("SoundBufferTests.cpp")
+        manager = HOST.with_name("SoundManagerLifecycleTests.cpp")
+        tone = HOST.parent / "fixtures/de-cooked-tone-mono.ogg"
         fxlib = lib.with_name("bass_fx.lib")
-        for path in (HOST, connections, buffers, fx, fxlib, ROOT / "vendor/bass/bass_fx.h", LOGIC / "CClientSound.h",
+        for path in (HOST, connections, buffers, manager, tone, fx, fxlib, ROOT / "vendor/bass/bass_fx.h", LOGIC / "CClientSound.h",
+                     ROOT / "Client/sdk/game/CAudioContainer.h", ROOT / "Client/sdk/game/CAudioMixerVolume.h", ROOT / "Client/sdk/game/Common.h",
                      LOGIC / "CSoundStreamConnections.h", LOGIC / "CClientSoundManager.h", LOGIC.parent / "CClient.cpp",
                      Path(__file__).resolve(), dll, lib, ROOT / "vendor/bass/bass.h",
                      SDK / "CMatrix.h", SDK / "CVector.h", SDK / "CVector4D.h", SDK / "CSphere.h", SDK / "SharedUtil.Map.h", SDK / "SharedUtil.Misc.h", SDK / "SString.hpp"):
@@ -149,6 +161,7 @@ def main():
         record["toolchain"] = {"installation": vs, "host": "x64", "target": arch}
         with tempfile.TemporaryDirectory(dir=scratch, prefix="client-listener-") as tmp:
             work = Path(tmp)
+            (work / "SoundManagerLifecycle.generated.inl").write_text("\n\n".join(lifecycle_methods))
             (work / "ListenerMethods.generated.inl").write_text(cutoff + "\n\n" + "\n\n".join(methods) + "\n", encoding="utf-8")
             (work / "SoundWorkerState.generated.inl").write_text(worker_state, encoding="utf-8")
             (work / "SoundBufferMethods.generated.inl").write_text("\n\n".join(buffer_methods), encoding="utf-8")
@@ -161,16 +174,18 @@ def main():
             fixture_dll = [*common, "/LD", "/DSTREAM_FIXTURE_DLL", str(connections), str(lib), "/Fe:stream-fixture.dll"]
             fixture_host = [*common, str(connections), "/Fe:stream-host.exe"]
             buffer_host = [*common, "/I" + str(work), str(buffers), str(lib), str(fxlib), "/Fe:buffers.exe"]
+            manager_host = [*common, "/I" + str(work), str(manager), str(lib), "/Fe:manager.exe"]
             (work / "build.cmd").write_text(f'@echo off\ncall "{vs}/Common7/Tools/VsDevCmd.bat" -no_logo -arch={arch} -host_arch=x64\n'
-                                            + "".join(f'if errorlevel 1 exit /b 1\n{subprocess.list2cmdline(line)}\n' for line in (cmd, fixture_dll, fixture_host, buffer_host)))
+                                            + "".join(f'if errorlevel 1 exit /b 1\n{subprocess.list2cmdline(line)}\n' for line in (cmd, fixture_dll, fixture_host, buffer_host, manager_host)))
             env = dict(os.environ, TEMP=tmp, TMP=tmp)
             for var in ("CL", "_CL_", "LINK", "_LINK_"):
                 env.pop(var, None)
             for label, command in (("compile", [env["COMSPEC"], "/d", "/c", "build.cmd"]), ("run", [str(work / "listener.exe")]),
-                                   ("connections", [str(work / "stream-host.exe")]), ("buffers", [str(work / "buffers.exe")])):
+                                   ("connections", [str(work / "stream-host.exe")]), ("buffers", [str(work / "buffers.exe")]),
+                                   ("offlineManager", [str(work / "manager.exe"), str(tone)])):
                 if label == "run":
                     record["binaries"] = {}
-                    for name in ("listener.exe", "stream-fixture.dll", "stream-host.exe", "buffers.exe"):
+                    for name in ("listener.exe", "stream-fixture.dll", "stream-host.exe", "buffers.exe", "manager.exe"):
                         binary = work / name
                         machine = pe_architecture(binary)
                         if machine != arch:

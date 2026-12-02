@@ -10,6 +10,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <game/CAudioMixerVolume.h>
 #include "ClassicCustomAnimationTeardown.h"
 #include <game/CGame.h>
 #include <game/CAnimManager.h>  // Teardown queries need the complete cleanup owner interface.
@@ -5036,9 +5037,9 @@ void CCore::ApplyGameSettings()
     // Settings imports unsaved channels from the game. Preserve their original volume until then.
     float channelVolume;
     if (CVARS_GET("radiovolume", channelVolume))
-        pGameSettings->SetRadioVolume(channelVolume * masterVolume * 64.0f);
+        pGameSettings->SetRadioVolume(MtaGame::AudioMixerVolume::Game(channelVolume, masterVolume));
     if (CVARS_GET("sfxvolume", channelVolume))
-        pGameSettings->SetSFXVolume(channelVolume * masterVolume * 64.0f);
+        pGameSettings->SetSFXVolume(MtaGame::AudioMixerVolume::Game(channelVolume, masterVolume));
 }
 
 void CCore::SetConnected(bool bConnected)

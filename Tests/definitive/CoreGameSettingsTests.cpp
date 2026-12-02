@@ -13,6 +13,10 @@
 #include <core/CCVarsInterface.h>
 #include <game/CControllerConfigManager.h>
 #include <game/CSettings.h>
+#if __has_include(<game/CAudioMixerVolume.h>)
+    #include <game/CAudioMixerVolume.h>
+#endif
+#include <limits>
 #include <tinyxml2.h>
 
 class CXMLNodeImpl
@@ -115,6 +119,8 @@ struct SettingsReceiver
     void SetDynamicPedShadowsEnabled(bool value) { pedShadows = value; }
     void SetRadioVolume(unsigned char value) { radio = value; }
     void SetSFXVolume(unsigned char value) { effects = value; }
+    void Save() { ++saves; }
+    unsigned saves = 0;
 };
 struct CMultiplayer
 {
@@ -210,6 +216,8 @@ int main(int argc, char** argv)
         xml = "<c/>";
     else if (name == "controls-volumes")
         xml = "<c><mastervolume>0</mastervolume><mtavolume>0.6</mtavolume><voicevolume>broken</voicevolume></c>";
+    else if (name == "controls-volume-range")
+        xml = "<c><mastervolume>2</mastervolume><radiovolume>0.375</radiovolume><sfxvolume>-5</sfxvolume><mtavolume>-4</mtavolume><voicevolume>17</voicevolume></c>";
     else if (name == "controls-defaults" || name == "controls-invalid-nick")
         xml =
             "<c><invert_mouse>1</invert_mouse><steer_with_mouse>1</steer_with_mouse><fly_with_mouse>1</fly_with_mouse>"

@@ -9,6 +9,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <game/CAudioMixerVolume.h>
 #include <game/CSettings.h>
 #include "CBassAudio.h"
 #include <limits>
@@ -65,7 +66,7 @@ CClientSoundManager::CClientSoundManager(CClientManager* pClientManager)
     {
         m_aValidatedSFX[i] = audio->ValidateContainer(static_cast<eAudioLookupIndex>(i));
     }
-    OpenAudioStreamingSession(*this, SString("MTA:SA Server %s - See http://mtasa.com/agent/", g_pNet->GetConnectedServer(true)).c_str());
+    OpenAudioStreamingSession(*this, g_pNet ? g_pNet->GetConnectedServer(true) : nullptr);
 }
 
 CClientSoundManager::~CClientSoundManager()
@@ -296,30 +297,16 @@ int CClientSoundManager::GetFxEffectFromName(const std::string& strEffectName)
 
 void CClientSoundManager::UpdateVolume()
 {
-    // set our mta sound volume if mtavolume or mastervolume cvar changed
-    float fValue = 0.0f;
-
+    DWORD level = 0;
     if (!m_bMinimizeMuted)
     {
-        float fMasterVolume = g_pCore->GetCVars()->GetValue<float>("mastervolume", 1.0f);
-
-        if (g_pCore->GetCVars()->Get("mtavolume", fValue))
-        {
-            fValue *= fMasterVolume;
-
-            if (fValue * 10000 == BASS_GetConfig(BASS_CONFIG_GVOL_STREAM))
-                return;
-
-            fValue = std::max(0.0f, std::min(1.0f, fValue));
-        }
-        else
-        {
-            fValue = fMasterVolume;
-        }
+        auto* vars = g_pCore->GetCVars();
+        level = MtaGame::AudioMixerVolume::Bass(vars->GetValue<float>("mtavolume", 1.0f), vars->GetValue<float>("mastervolume", 1.0f));
     }
-
-    BASS_SetConfig(BASS_CONFIG_GVOL_STREAM, static_cast<DWORD>(fValue * 10000));
-    BASS_SetConfig(BASS_CONFIG_GVOL_MUSIC, static_cast<DWORD>(fValue * 10000));
+    if (BASS_GetConfig(BASS_CONFIG_GVOL_STREAM) != level)
+        BASS_SetConfig(BASS_CONFIG_GVOL_STREAM, level);
+    if (BASS_GetConfig(BASS_CONFIG_GVOL_MUSIC) != level)
+        BASS_SetConfig(BASS_CONFIG_GVOL_MUSIC, level);
 }
 
 //

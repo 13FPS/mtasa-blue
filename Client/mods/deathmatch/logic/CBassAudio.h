@@ -172,7 +172,7 @@ private:
 
 class CClientSoundManager;
 bool CanBeginAudioStreamingSession();
-void OpenAudioStreamingSession(CClientSoundManager& manager, const char* userAgent);
+void OpenAudioStreamingSession(CClientSoundManager& manager, const char* serverAddress);
 void SignalStreamingThreadsToStop();
 
 // A thread that exceeds the shutdown budget keeps its own DLL reference.

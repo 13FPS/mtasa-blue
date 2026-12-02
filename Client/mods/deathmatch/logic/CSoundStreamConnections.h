@@ -27,12 +27,18 @@ public:
         return !m_manager && m_jobs.empty();
     }
 
-    void Open(CClientSoundManager& manager, const char* userAgent)
+    void Open(CClientSoundManager& manager, const char* serverAddress)
     {
         std::lock_guard lock(m_mutex);
         // BASS borrows its HTTP agent. A late connection can still be using
         // the previous value after the manager's destructor returns.
-        m_userAgent = userAgent;
+        m_userAgent = "MTA:SA";
+        if (serverAddress && *serverAddress)
+        {
+            m_userAgent += " Server ";
+            m_userAgent += serverAddress;
+        }
+        m_userAgent += " - See http://mtasa.com/agent/";
         BASS_SetConfigPtr(BASS_CONFIG_NET_AGENT, m_userAgent.c_str());
         m_manager = &manager;
     }

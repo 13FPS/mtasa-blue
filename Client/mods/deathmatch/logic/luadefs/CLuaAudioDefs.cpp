@@ -19,48 +19,6 @@
 #include <memory>
 #include <ranges>
 
-static bool IsValidFFTBandCount(int length, int bands) noexcept
-{
-    // BASS provides iLength / 2 spectrum values, so additional bands cannot be populated without reading beyond the FFT data.
-    return bands >= 0 && bands <= length / 2;
-}
-
-static std::unique_ptr<float[]> ProcessFFTData(std::unique_ptr<float[]> data, int length, int bands)
-{
-    if (bands == 0 || data == nullptr)
-        return data;
-
-    auto newData = std::make_unique<float[]>(bands);
-    int  bandCounter = 0;
-    bands--;
-
-    for (int x = 0; x <= bands; x++)
-    {
-        float peak = 0.0;
-
-        double bandRange = std::pow(2.0, x * 10.0 / bands);
-
-        if (bandRange > (length / 2) - 1)
-            bandRange = (length / 2) - 1;
-
-        if (bandRange <= bandCounter)
-            bandRange = bandCounter + 1;
-
-        while (bandCounter < bandRange)
-        {
-            if (peak < data[1 + bandCounter])
-            {
-                newData[x] = data[1 + bandCounter];
-                peak = data[1 + bandCounter];
-            }
-
-            bandCounter = bandCounter + 1;
-        }
-    }
-
-    return newData;
-}
-
 static bool IsSoundURL(const std::string& soundPath) noexcept
 {
     const auto ToLower = [](char c) { return std::tolower(static_cast<unsigned char>(c)); };
@@ -379,33 +337,16 @@ auto CLuaAudioDefs::GetSoundFFTData(std::variant<CClientSound*, CClientPlayer*> 
 
     const int numBands = bands.value_or(0);
 
-    if (!IsValidFFTBandCount(length, numBands))
-        return ResultType{false};
-
-    std::unique_ptr<float[]> fftData;
-    if (auto* soundElement = std::get_if<CClientSound*>(&sound))
-        fftData.reset((*soundElement)->GetFFTData(length));
-    else if (auto* player = std::get_if<CClientPlayer*>(&sound))
-    {
-        CClientPlayerVoice* voice = (*player)->GetVoice();
-        if (voice && voice->IsActive())
-            fftData.reset(voice->GetFFTData(length));
-    }
-
+    std::unique_ptr<float[]> fftData(std::visit([&](auto* element) { return CStaticFunctionDefinitions::GetSoundFFTData(*element, length, numBands); }, sound));
     if (!fftData)
         return ResultType{false};
 
-    fftData = ProcessFFTData(std::move(fftData), length, numBands);
-
-    const int                      size = numBands == 0 ? length / 2 : numBands - 1;
+    const int                      size = numBands == 0 ? length / 2 : numBands;
     std::unordered_map<int, float> data;
-
-    data.reserve(size + 1);
-
-    for (int i = 0; i <= size; i++)
+    data.reserve(size);
+    for (int i = 0; i < size; i++)
         data.emplace(i, fftData[i]);
-
-    return ResultType{data};
+    return ResultType{std::move(data)};
 }
 
 auto CLuaAudioDefs::GetSoundWaveData(std::variant<CClientSound*, CClientPlayer*> sound, int length)

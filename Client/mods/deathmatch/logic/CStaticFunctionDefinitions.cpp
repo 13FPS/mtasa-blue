@@ -32,6 +32,7 @@
 #include <game/TaskBasic.h>
 #include <enums/VehicleType.h>
 #include <enums/HandlingProperty.h>
+#include <algorithm>
 #include <cmath>
 
 using std::list;
@@ -8282,132 +8283,49 @@ bool CStaticFunctionDefinitions::GetSoundProperties(CClientSound& Sound, float& 
     return true;
 }
 
-static bool IsValidFFTBandCount(int iLength, int iBands)
+// BASS returns half as many magnitudes as input samples. For grouped displays,
+// skip the DC bin and leave at least one frequency bin for every remaining band.
+static float* GetFFTBandPeaks(float* data, int length, int bands)
 {
-    // BASS provides iLength / 2 spectrum values, so additional bands cannot be populated without reading beyond the FFT data.
-    return iBands >= 0 && iBands <= iLength / 2;
+    const int binCount = length / 2;
+    if (!data || !bands || bands == binCount)
+        return data;
+
+    int begin = 1;
+    for (int band = 0; band < bands; ++band)
+    {
+        const int remaining = bands - band - 1;
+        int       end = binCount;
+        if (remaining > 0)
+        {
+            const double fraction = static_cast<double>(band) / (bands - 1);
+            const int    boundary = 1 + static_cast<int>(std::ceil(std::pow(binCount, fraction)));
+            end = std::clamp(boundary, begin + 1, binCount - remaining);
+        }
+        // Each output precedes the unread bins, so the input allocation can serve both roles.
+        data[band] = *std::max_element(data + begin, data + end);
+        begin = end;
+    }
+    return data;
 }
 
 float* CStaticFunctionDefinitions::GetSoundFFTData(CClientSound& Sound, int iLength, int iBands)
 {
-    if (!IsValidFFTBandCount(iLength, iBands))
+    if (iBands < 0 || iBands > iLength / 2)
         return nullptr;
-
-    // Get our FFT Data
-    float* fData = Sound.GetFFTData(iLength);
-    if (iBands != 0 && fData != NULL)
-    {
-        // Post Processing option
-        // i.e. Cram it all into iBands
-        // allocate our floats with room for bands
-        float* fDataNew = new float[iBands];
-        // Set our count
-        int bC = 0;
-        // Minus one from bands save us doing it every time iBands is used.
-        iBands--;
-        // while we are less than iBands
-        for (int x = 0; x <= iBands; x++)
-        {
-            // Peak = 0
-            float fPeak = 0.0;
-
-            // Pick a range based on our counter
-            double bB = pow(2, x * 10.0 / iBands);
-
-            // if our range is greater than the # of data we have cap it
-            if (bB > (iLength / 2) - 1)
-                bB = (iLength / 2) - 1;
-
-            // if our range is less than or equal to our count make sure we have at least one thing to read
-            if (bB <= bC)
-                bB = bC + 1;
-
-            // While our counter is less than the number of samples to read
-            while (bC < bB)
-            {
-                // if our peak is lower than the data value
-                if (fPeak < fData[1 + bC])
-                {
-                    // Set our peak and fDataNew variables accordingly
-                    fDataNew[x] = fData[1 + bC];
-                    fPeak = fData[1 + bC];
-                }
-                // Increment our counter
-                bC = bC + 1;
-            }
-        }
-        // Delte fData as it's not needed and return fDataNew
-        delete[] fData;
-        return fDataNew;
-    }
-    else
-    {
-        return fData;
-    }
+    return GetFFTBandPeaks(Sound.GetFFTData(iLength), iLength, iBands);
 }
 
 float* CStaticFunctionDefinitions::GetSoundFFTData(CClientPlayer& Player, int iLength, int iBands)
 {
-    if (!IsValidFFTBandCount(iLength, iBands))
+    if (iBands < 0 || iBands > iLength / 2)
         return nullptr;
-
-    CClientPlayerVoice* pVoice = Player.GetVoice();
-    if (pVoice != NULL && Player.GetVoice()->IsActive())
-    {
-        // Get our FFT Data
-        float* fData = pVoice->GetFFTData(iLength);
-        if (iBands != 0 && fData != NULL)
-        {
-            // Post Processing option
-            // i.e. Cram it all into iBands
-            // allocate our floats with room for bands
-            float* fDataNew = new float[iBands];
-            // Set our count
-            int bC = 0;
-            // Minus one from bands save us doing it every time iBands is used.
-            iBands--;
-            // while we are less than iBands
-            for (int x = 0; x <= iBands; x++)
-            {
-                // Peak = 0
-                float fPeak = 0.0;
-
-                // Pick a range based on our counter
-                double bB = pow(2, x * 10.0 / iBands);
-
-                // if our range is greater than the # of data we have cap it
-                if (bB > (iLength / 2) - 1)
-                    bB = (iLength / 2) - 1;
-
-                // if our range is less than or equal to our count make sure we have at least one thing to read
-                if (bB <= bC)
-                    bB = bC + 1;
-
-                // While our counter is less than the number of samples to read
-                while (bC < bB)
-                {
-                    // if our peak is lower than the data value
-                    if (fPeak < fData[1 + bC])
-                    {
-                        // Set our peak and fDataNew variables accordingly
-                        fDataNew[x] = fData[1 + bC];
-                        fPeak = fData[1 + bC];
-                    }
-                    // Increment our counter
-                    bC = bC + 1;
-                }
-            }
-            // Delte fData as it's not needed and return fDataNew
-            delete[] fData;
-            return fDataNew;
-        }
-        else
-        {
-            return fData;
-        }
-    }
-    return NULL;
+    auto* voice = Player.GetVoice();
+    if (!voice || !voice->IsActive())
+        return nullptr;
+    return GetFFTBandPeaks(voice->GetFFTData(iLength), iLength, iBands);
 }
+
 float* CStaticFunctionDefinitions::GetSoundWaveData(CClientSound& Sound, int iLength)
 {
     return Sound.GetWaveData(iLength);

@@ -248,7 +248,7 @@ try {
     }
     if (-not ($BindingPersistenceOnly -or $FrontendAdmissionOnly)) {
     foreach ($mode in @('native-host-activation','native-host-default','native-host-persistent','native-host-local-persistent',
-        'native-host-missing-export','native-host-refused','native-host-stop-loading')) {
+        'native-host-missing-export','native-host-refused','native-host-stop-loading','native-host-player-handoff')) {
         $nativeRoot = Join-Path $outputRoot ($mode + '-host')
         New-Item -ItemType Directory -Path $nativeRoot -Force | Out-Null
         Copy-Item -LiteralPath $hostPath -Destination (Join-Path $nativeRoot 'SanAndreas.exe')
@@ -281,7 +281,7 @@ $unchanged = $true
 foreach ($name in $sourceNames) { if ((Hash (Join-Path $repositoryRoot $name)) -ne $sourceHashes[$name]) { $unchanged=$false } }
 foreach ($artifact in $artifacts) { if ((Hash $artifact.source) -ne $artifact.sha256) { $unchanged=$false } }
 $record = [ordered]@{
-    recorded_at=[DateTimeOffset]::Now.ToString('o');directory=$outputRoot;success=($null -eq $failure -and $unchanged -and $runs.Count -eq $(if ($BindingPersistenceOnly) { 8 } elseif ($FrontendAdmissionOnly) { 10 } elseif ($NativeHostOnly) { 7 } else { 241 }));
+    recorded_at=[DateTimeOffset]::Now.ToString('o');directory=$outputRoot;success=($null -eq $failure -and $unchanged -and $runs.Count -eq $(if ($BindingPersistenceOnly) { 8 } elseif ($FrontendAdmissionOnly) { 10 } elseif ($NativeHostOnly) { 8 } else { 242 }));
     failure=$failure;source_hashes=$sourceHashes;sources_unchanged=$unchanged;compiles=$compiles;runs=$runs;normal_artifacts=$artifacts;
     historical_cases_expected=65;surface_cases_expected=24;completed_core_actual_cases_expected=1;persistent_core_actual_cases_expected=1;
     clock_controlled_cases_expected=14;clock_actual_preflight_cases_expected=1;historical_total_preserved=91;
@@ -292,7 +292,7 @@ $record = [ordered]@{
     application_frame_controlled_cases_expected=17;application_frame_actual_preflight_cases_expected=1;prior_application_frame_total_preserved=180;
     startup_observation_controlled_cases_expected=19;startup_observation_actual_preflight_cases_expected=1;prior_startup_observation_total_preserved=198;
     binding_persistence_controlled_cases_expected=8;binding_persistence_only=[bool]$BindingPersistenceOnly;prior_binding_persistence_total_preserved=218;
-    native_host_controlled_cases_expected=7;native_host_only=[bool]$NativeHostOnly;prior_native_host_total_preserved=226;
+    native_host_controlled_cases_expected=8;native_host_only=[bool]$NativeHostOnly;prior_native_host_total_preserved=226;
     frontend_admission_controlled_cases_expected=8;frontend_admission_terminal_regressions_expected=2;frontend_admission_only=[bool]$FrontendAdmissionOnly;prior_frontend_admission_total_preserved=233;
     fixture_executable_is_game=$false;game_launched=$false;game_memory_read=$false;game_process_attached=$false;game_files_changed=$false;
     synthetic_core_is_mta=$false;full_mta_boot_verified=$false;engine_input_write_verified=$false;

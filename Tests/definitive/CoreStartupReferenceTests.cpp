@@ -969,8 +969,9 @@ namespace
             TestNativeActivation();
             return;
         }
-        const std::array<const wchar_t*, 6> modes{L"native-host-default",        L"native-host-persistent", L"native-host-local-persistent",
-                                                  L"native-host-missing-export", L"native-host-refused",    L"native-host-stop-loading"};
+        const std::array<const wchar_t*, 7> modes{L"native-host-default",        L"native-host-persistent", L"native-host-local-persistent",
+                                                  L"native-host-missing-export", L"native-host-refused",    L"native-host-stop-loading",
+                                                  L"native-host-player-handoff"};
         const auto                          found = std::find(modes.begin(), modes.end(), mode);
         Check(found != modes.end(), "known native controller fixture mode");
         const auto scenario = static_cast<unsigned>(found - modes.begin());
@@ -1062,8 +1063,63 @@ namespace
                     Check(!foreign && host.PublishLocalPlayer(player), "only the established script thread can invalidate its observation");
                     wait([&] { return worker.LocalPlayerReceipt() == (generationWord | 2); });
                 }
+                if (scenario == 6)
+                {
+                    DefinitiveLocalPlayer::SampleV1 first;
+                    first.generation = sample[N::RuntimeGeneration];
+                    first.sequence = 41;
+                    first.sampleAtMs = GetTickCount64();
+                    auto next = first;
+                    ++next.sequence;
+                    bool        originalAccepted = false;
+                    std::thread original(
+                        [&]
+                        {
+                            originalAccepted = host.PublishLocalPlayer(first);
+                            SetEvent(fixture.inputRelease);
+                            WaitForSingleObject(fixture.movementRelease, 5000);
+                        });
+                    const bool entered = WaitForSingleObject(fixture.inputRelease, 5000) == WAIT_OBJECT_0;
+                    const bool liveRefused = !host.PublishLocalPlayer(next);
+                    SetEvent(fixture.movementRelease);
+                    original.join();
+                    Check(entered && originalAccepted && liveRefused, "only the active script producer may publish while its thread is alive");
+                    const auto base = static_cast<std::uint64_t>(first.generation) << 32;
+                    wait([&] { return worker.LocalPlayerReceipt() == (base | first.sequence); });
+                    const auto observed = worker.LocalPlayerReceipt();
+                    ResetEvent(fixture.inputRelease);
+                    ResetEvent(fixture.movementRelease);
+                    bool        staleAccepted = false;
+                    std::thread stale(
+                        [&]
+                        {
+                            auto duplicate = first;
+                            duplicate.sampleAtMs = GetTickCount64();
+                            staleAccepted = host.PublishLocalPlayer(duplicate);
+                            SetEvent(fixture.inputRelease);
+                            WaitForSingleObject(fixture.movementRelease, 5000);
+                        });
+                    const bool duplicateTried = WaitForSingleObject(fixture.inputRelease, 5000) == WAIT_OBJECT_0;
+                    next.sequence = static_cast<std::uint32_t>(observed) + 1;
+                    next.sampleAtMs = GetTickCount64();
+                    const bool adopted = host.PublishLocalPlayer(next);
+                    SetEvent(fixture.movementRelease);
+                    stale.join();
+                    Check(duplicateTried && !staleAccepted && adopted && !host.PublishLocalPlayer(next),
+                          "a fresh script continues after its predecessor exits; a stale duplicate cannot claim the vacant producer slot");
+                    wait([&] { return worker.LocalPlayerReceipt() == (base | next.sequence); });
+                    ++next.sequence;
+                    next.sampleAtMs = GetTickCount64();
+                    bool        foreign = false;
+                    std::thread other([&] { foreign = host.PublishLocalPlayer(next); });
+                    other.join();
+                    Check(!foreign && host.PublishLocalPlayer(next),
+                          "replacement preserves sole producer authority and monotonically advances the same mailbox");
+                    wait([&] { return worker.LocalPlayerReceipt() == (base | next.sequence); });
+                }
+                const bool persistent = (request.flags & N::BindingPersistence) != 0;
                 Check(sample[N::WorkerPhase] == static_cast<std::uint32_t>(R::Phase::Hidden) && sample[N::CoreRetained] == 1 &&
-                          sample[N::ConfigurationReadOnly] == (scenario == 0 ? 1u : 0u) && sample[N::BindingManagerCreations] == (scenario == 0 ? 1u : 2u) &&
+                          sample[N::ConfigurationReadOnly] == (persistent ? 0u : 1u) && sample[N::BindingManagerCreations] == (persistent ? 2u : 1u) &&
                           sample[N::BindingLoads] == sample[N::BindingManagerCreations] && sample[N::ConfigurationLoads] == 1 && fixture.counters[44] == 1 &&
                           !fixture.counters[47] && !fixture.counters[54] && !fixture.counters[55],
                       "native boot reaches real retained hidden Core without a script tick, native view or configured input");

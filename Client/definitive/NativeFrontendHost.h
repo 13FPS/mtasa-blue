@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <windows.h>
 
 namespace deonline::NativeFrontendHostProtocol
@@ -108,7 +109,9 @@ namespace deonline
         std::atomic<DWORD>&                                                            controllerThread;
         std::atomic<bool>                                                              started{false}, stopRequested{false};
         LocalPlayerMailbox                                                             scriptPlayer;
-        std::atomic<DWORD>                                                             scriptPlayerThread{0};
+        std::mutex                                                                     scriptPlayerMutex;
+        HANDLE                                                                         scriptPlayerThread = nullptr;
+        DWORD                                                                          scriptPlayerThreadId = 0;
         std::atomic<std::int64_t>                                                      playerGeneration{0};
         const void*                                                                    moduleAddress = nullptr;
         NativeFrontendHostProtocol::Snapshot                                           report{}, logged{};

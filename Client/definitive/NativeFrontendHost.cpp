@@ -98,13 +98,34 @@ namespace deonline
 
     bool NativeFrontendHost::PublishLocalPlayer(const DefinitiveLocalPlayer::SampleV1& sample) noexcept
     {
-        if (LocalPlayerGeneration() != sample.generation || !DefinitiveLocalPlayer::IsValidSample(sample))
+        std::unique_lock lock(scriptPlayerMutex, std::try_to_lock);
+        if (!lock.owns_lock() || LocalPlayerGeneration() != sample.generation || !DefinitiveLocalPlayer::IsValidSample(sample))
             return false;
         const auto caller = GetCurrentThreadId();
-        DWORD      expected = 0;
-        if (!scriptPlayerThread.compare_exchange_strong(expected, caller) && expected != caller)
+        if (scriptPlayerThread)
+        {
+            // A saved game may recreate its script while the same Core keeps
+            // running. The waitable token distinguishes an exited publisher
+            // even when Windows recycles its numeric thread ID.
+            const auto state = WaitForSingleObject(scriptPlayerThread, 0);
+            if (state == WAIT_TIMEOUT)
+                return scriptPlayerThreadId == caller && scriptPlayer.Publish(sample, GetTickCount64()) && LocalPlayerGeneration() == sample.generation;
+            if (state != WAIT_OBJECT_0)
+                return false;
+            CloseHandle(scriptPlayerThread);
+            scriptPlayerThread = nullptr;
+        }
+        HANDLE thread = nullptr;
+        if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &thread, SYNCHRONIZE, FALSE, 0))
             return false;
-        return scriptPlayer.Publish(sample, GetTickCount64()) && LocalPlayerGeneration() == sample.generation;
+        if (!scriptPlayer.Publish(sample, GetTickCount64()) || LocalPlayerGeneration() != sample.generation)
+        {
+            CloseHandle(thread);
+            return false;
+        }
+        scriptPlayerThread = thread;
+        scriptPlayerThreadId = caller;
+        return true;
     }
 
     void NativeFrontendHost::Publish() noexcept
@@ -373,7 +394,15 @@ namespace deonline
             Sleep(20);
         }
         playerGeneration.store(-1);
-        scriptPlayer.End(generation);
+        {
+            std::lock_guard lock(scriptPlayerMutex);
+            scriptPlayer.End(generation);
+            if (scriptPlayerThread)
+            {
+                CloseHandle(scriptPlayerThread);
+                scriptPlayerThread = nullptr;
+            }
+        }
         Publish();
         if (log != INVALID_HANDLE_VALUE)
         {

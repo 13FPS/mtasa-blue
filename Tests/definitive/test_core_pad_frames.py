@@ -22,12 +22,15 @@ def main():
     pad = ROOT / "Client/core/GamePad.h"
     joystick = ROOT / "Client/core/CJoystickManager.cpp"
     host = Path(__file__).with_name("CorePadFrameTests.cpp")
-    inputs = [binds, pad, joystick, host, Path(__file__), ROOT / "Shared/sdk/CControlStateSynthesis.h", ROOT / "Shared/sdk/CControllerState.h",
+    local_pool = ROOT / "Client/sdk/game/CLocalPlayerPool.h"
+    inputs = [binds, pad, joystick, local_pool, host, Path(__file__), ROOT / "Shared/sdk/CControlStateSynthesis.h", ROOT / "Shared/sdk/CControllerState.h",
               ROOT / "Shared/sdk/CControllerActions.h", ROOT / "Shared/sdk/enums/SystemState.h"]
     record = {"architecture": arch, "inputs": {p.relative_to(ROOT).as_posix(): sha(p) for p in inputs}, "success": False}
     try:
         with tempfile.TemporaryDirectory(dir=scratch) as tmp:
             work = Path(tmp)
+            shutil.copyfile(local_pool, work / local_pool.name)
+            (work / "CPools.h").write_text("#pragma once\n")
             source = binds.read_text(encoding="utf-8-sig")
             methods = ("void CKeyBinds::DoPreFramePulse(", "void CKeyBinds::DoPostFramePulse(")
             bodies = [definition(pad.read_text(), "inline CPad* GetCurrentPad("), *(definition(source, method) for method in methods)]

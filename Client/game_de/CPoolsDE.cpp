@@ -62,7 +62,16 @@ namespace mta::game_de
         return control.registration && control.expectedPed && control.version && link.pEntity == control.expectedPed &&
                link.pClientEntity == control.expectedClient;
     }
-    ClockResult CPoolsDE::BindBorrowedPed(CPedVitalsDE& wrapper, CClientEntity* client, BorrowedPedRegistration& registration) noexcept
+    ClockResult CPoolsDE::CheckLocalPlayerAddress(std::uintptr_t address) noexcept
+    {
+        std::uintptr_t current{};
+        const auto     result = pedRegistryOwner.ReadLocalPlayerAddress(current);
+        if (result != ClockResult::Ok)
+            return result;
+        return current && current == address ? ClockResult::Ok : ClockResult::BindingChanged;
+    }
+
+    ClockResult CPoolsDE::BindBorrowedPed(CPedVitalsDE& wrapper, CClientEntity* client, BorrowedPedRegistration& registration, bool localPlayer) noexcept
     {
         if (registration.registry)
             return ClockResult::Busy;
@@ -100,6 +109,14 @@ namespace mta::game_de
         result = pedRegistryOwner.CheckPedPoolAccess();
         if (result != ClockResult::Ok)
             return result;
+        if (localPlayer)
+        {
+            result = CheckLocalPlayerAddress(after.nativePed);
+            if (result != ClockResult::Ok)
+                return result;
+            if (claimedLocalSlot != PedCapacity)
+                return ClockResult::Busy;
+        }
         if (registration.registry || control.registration || link.pEntity || link.pClientEntity ||
             !MtaGame::CPedRegistryPolicy::MayCreate(pedRegistrationCount, PedCapacity) || control.version == (std::numeric_limits<std::uint64_t>::max)())
             return ClockResult::BindingChanged;
@@ -108,11 +125,14 @@ namespace mta::game_de
         ++control.version;
         control.reference = wrapper.reference;
         control.expectedPed = &wrapper;
+        control.expectedAddress = after.nativePed;
         control.expectedClient = client;
         control.registration = &registration;
         registration.registry = this;
         registration.index = index;
         registration.version = control.version;
+        if (localPlayer && client)
+            claimedLocalSlot = index;
         return ClockResult::Ok;
     }
     ClockResult CPoolsDE::Detach(BorrowedPedRegistration& registration) noexcept
@@ -127,12 +147,15 @@ namespace mta::game_de
         auto& control = pedControls[index];
         if (control.registration != &registration || !version || version != control.version)
             return ClockResult::BindingChanged;
+        if (claimedLocalSlot == index)
+            claimedLocalSlot = PedCapacity;
         const bool ownPair = Matches(index);
         // Public SDK pairs remain mutable. A stale guard may withdraw its own
         // control record, but cannot clear somebody else's replacement/client
         // association or decrement that row's unrelated registration count.
         control.registration = nullptr;
         control.expectedPed = nullptr;
+        control.expectedAddress = 0;
         control.expectedClient = nullptr;
         control.reference = {};
         if (!ownPair)
@@ -185,6 +208,9 @@ namespace mta::game_de
             output = nullptr;
             return ClockResult::Ok;
         }
+        if (native.slot >= PedCapacity || native.slot != (handle >> 8))
+            return ClockResult::BindingChanged;
+        const auto                 version = pedControls[native.slot].version;
         NativePedPoolReader::Value referenced;
         result = ReadControlled(native.slot, referenced);
         if (result != ClockResult::Ok)
@@ -194,7 +220,7 @@ namespace mta::game_de
         result = pedRegistryOwner.RecheckPedPoolHandle(native);
         if (result != ClockResult::Ok)
             return result;
-        if (!Matches(native.slot) || pedLinks[native.slot].pEntity != wrapper)
+        if (!Matches(native.slot) || pedControls[native.slot].version != version || pedLinks[native.slot].pEntity != wrapper)
             return ClockResult::BindingChanged;
         output = wrapper;
         return ClockResult::Ok;
@@ -234,6 +260,7 @@ namespace mta::game_de
             {
                 if (!pedLinks[index].pEntity && !pedLinks[index].pClientEntity)
                     continue;
+                const auto                 version = pedControls[index].version;
                 NativePedPoolReader::Value value;
                 result = ReadControlled(index, value);
                 if (result != ClockResult::Ok)
@@ -243,7 +270,7 @@ namespace mta::game_de
                 result = pedRegistryOwner.RecheckPedPoolHandle(value);
                 if (result != ClockResult::Ok)
                     return result;
-                if (!Matches(index))
+                if (!Matches(index) || pedControls[index].version != version)
                     return ClockResult::BindingChanged;
                 output = &pedLinks[index];
                 return ClockResult::Ok;
@@ -425,31 +452,160 @@ namespace mta::game_de
     {
         MtaGame::CPedRegistryPolicy::ResetCount(pedRegistrationCount);
     }
+    ClockResult CPoolsDE::ReadLocalRow(SClientEntity<CPed>*& output) noexcept
+    {
+        std::uintptr_t before{};
+        auto           result = pedRegistryOwner.CheckPedPoolAccess();
+        if (result != ClockResult::Ok)
+            return result;
+        result = pedRegistryOwner.ReadLocalPlayerAddress(before);
+        if (result != ClockResult::Ok)
+            return result;
+        if (!before)
+            return ClockResult::NotInitialized;
+        std::size_t index = 0;
+        // A retired remote ped must not block a live CJ. The recorded address
+        // only selects the candidate; its token and current pool entry must
+        // still describe the same actor before this method returns the row.
+        while (index < PedCapacity && pedControls[index].expectedAddress != before)
+            ++index;
+        const auto version = index < PedCapacity ? pedControls[index].version : 0;
+        if (index < PedCapacity)
+        {
+            NativePedPoolReader::Value value;
+            result = ReadControlled(index, value);
+            if (result != ClockResult::Ok)
+                return result;
+            if (value.nativePed != before)
+                return ClockResult::BindingChanged;
+            result = pedRegistryOwner.RecheckPedPoolHandle(value);
+            if (result != ClockResult::Ok)
+                return result;
+        }
+        result = CheckLocalPlayerAddress(before);
+        if (result != ClockResult::Ok)
+            return result;
+        if (index < PedCapacity && (!Matches(index) || pedControls[index].version != version))
+            return ClockResult::BindingChanged;
+        output = index < PedCapacity ? &pedLinks[index] : nullptr;
+        return ClockResult::Ok;
+    }
+
+    SClientEntity<CPed>* CPoolsDE::GetLocalPlayerRow()
+    {
+        SClientEntity<CPed>* row = nullptr;
+        Require(ReadLocalRow(row), "GetLocalPlayerRow");
+        return row && dynamic_cast<CPlayerPed*>(row->pEntity) ? row : nullptr;
+    }
+
+    void CPoolsDE::ClearLocalPlayerClient(CPed* player, CClientEntity* client) noexcept
+    {
+        if (pendingClaim && pendingClaim->client == client && (!player || player == pendingClaim->player))
+            pendingClaim->cancelled = true;
+        const auto index = claimedLocalSlot;
+        if (!client || !Matches(index))
+            return;
+        auto& control = pedControls[index];
+        if (control.expectedClient != client || (player && control.expectedPed != player))
+            return;
+        // The DE player keeps its client pointer in CPU wrapper storage. This
+        // pair belongs to the old registration even after a save or owner reset.
+        auto*      registered = control.expectedPed;
+        const auto version = control.version;
+        const auto stillOwned = [&]
+        {
+            return claimedLocalSlot == index && Matches(index) && control.version == version && control.expectedPed == registered &&
+                   control.expectedClient == client;
+        };
+        try
+        {
+            if (registered->GetStoredPointer() == client && stillOwned())
+                registered->SetStoredPointer(nullptr);
+        }
+        catch (...)
+        {
+            // The pool can still release its own association during teardown.
+        }
+        if (stillOwned())
+        {
+            pedLinks[index].pClientEntity = nullptr;
+            control.expectedClient = nullptr;
+            claimedLocalSlot = PedCapacity;
+        }
+    }
+
     void CPoolsDE::InvalidateLocalPlayerClientEntity()
     {
-        const bool ownPair = Matches(0);
-        MtaGame::CPedRegistryPolicy::InvalidateLocalClient(pedLinks);
-        if (ownPair)
-            pedControls[0].expectedClient = nullptr;
+        if (pendingClaim)
+            pendingClaim->cancelled = true;
+        if (claimedLocalSlot != PedCapacity)
+        {
+            ClearLocalPlayerClient(nullptr, pedControls[claimedLocalSlot].expectedClient);
+            return;
+        }
+        // A generic factory can register a client before the SDK game associates
+        // it. Only clear that row if it belongs to GTA's current player.
+        SClientEntity<CPed>* row = nullptr;
+        if (ReadLocalRow(row) == ClockResult::Ok && row)
+        {
+            row->pClientEntity = nullptr;
+            pedControls[row - pedLinks.data()].expectedClient = nullptr;
+        }
     }
 
     bool CPoolsDE::AssociateLocalPlayer(CGame& game, CClientEntity* client)
     {
-        // The player factory owns the wrapper, its token and the registration
-        // count. A new Deathmatch session only claims the existing local row.
-        const auto  version = pedControls[0].version;
-        auto* const previous = pedControls[0].expectedClient;
-        CPed*       player = nullptr;
-        if (!client || (previous && previous != client) || ReadPedFromRef(1, player) != ClockResult::Ok || !player)
+        if (!client || pendingClaim)
             return false;
-        // Both provider calls can retire or replace a row, including a new
-        // wrapper at the same address. Recheck the version before using it.
-        if (game.GetPools() != this || !Matches(0) || pedControls[0].version != version || pedControls[0].expectedPed != player ||
-            pedControls[0].expectedClient != previous || !dynamic_cast<CPlayerPed*>(player))
+        struct Preparation
+        {
+            LocalClaim*&        active;
+            LocalPlayerFactory* rollback = nullptr;
+            ~Preparation()
+            {
+                if (rollback)
+                    rollback->Cancel();
+                active = nullptr;
+            }
+        };
+        LocalClaim  claim{client};
+        Preparation preparation{pendingClaim};
+        pendingClaim = &claim;
+        SClientEntity<CPed>* row = nullptr;
+        if (ReadLocalRow(row) != ClockResult::Ok || claim.cancelled)
             return false;
-        if (!MtaGame::CPedRegistryPolicy::AssociateIfPresent(pedLinks, 0, client))
+        if (row)
+            return ClaimLocalRow(game, client, *row);
+        if (!localFactory || claimedLocalSlot != PedCapacity || game.GetPools() != this || claim.cancelled)
             return false;
-        pedControls[0].expectedClient = client;
+        CPlayerPed* created = nullptr;
+        if (localFactory->Create(game, *this, created) != ClockResult::Ok)
+            return false;
+        preparation.rollback = localFactory;
+        if (!created || claim.cancelled || ReadLocalRow(row) != ClockResult::Ok || !row || dynamic_cast<CPlayerPed*>(row->pEntity) != created ||
+            !ClaimLocalRow(game, client, *row))
+            return false;
+        preparation.rollback = nullptr;
+        return true;
+    }
+
+    bool CPoolsDE::ClaimLocalRow(CGame& game, CClientEntity* client, SClientEntity<CPed>& row)
+    {
+        if (!dynamic_cast<CPlayerPed*>(row.pEntity))
+            return false;
+        pendingClaim->player = row.pEntity;
+        const auto           index = static_cast<std::size_t>(&row - pedLinks.data());
+        const auto           version = pedControls[index].version;
+        auto*                previous = row.pClientEntity;
+        SClientEntity<CPed>* confirmed = nullptr;
+        if ((previous && previous != client) || game.GetPools() != this || ReadLocalRow(confirmed) != ClockResult::Ok || confirmed != &row ||
+            pedControls[index].version != version || row.pClientEntity != previous || pendingClaim->cancelled ||
+            (claimedLocalSlot != PedCapacity && claimedLocalSlot != index))
+            return false;
+        if (!MtaGame::CPedRegistryPolicy::AssociateIfPresent(pedLinks, index, client))
+            return false;
+        claimedLocalSlot = index;
+        pedControls[index].expectedClient = client;
         return true;
     }
 }

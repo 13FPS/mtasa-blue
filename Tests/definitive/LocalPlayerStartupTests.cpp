@@ -7,6 +7,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -15,6 +16,7 @@
 using DWORD = unsigned long;
 using std::size_t;
 struct CClientPed;
+using CClientEntity = CClientPed;
 struct CClientPlayer;
 struct CClientGame;
 static CClientGame* g_pClientGame;
@@ -33,7 +35,8 @@ struct Scenario
     int streamEvents = 0, attemptsRefused = 0, created = 0, deleted = 0, resets = 0;
     int watchdog = 0, notices = 0, initialized = 0, buffers = 0, dialogs = 0, unloads = 0;
     int nativeResets = 0, animations = 0, vehicleReleases = 0, handleReads = 0, analogResets = 0;
-    bool poolUnavailable = false;
+    bool poolUnavailable = false, rejectPlayerConstruction = false;
+    CClientPed* cameraFocus = nullptr;
     bool throwAdd = false, throwTasks = false, throwRender = false, requested = true;
     int remoteAdds = 0, remoteRemoves = 0, storageAdds = 0, streamOutEvents = 0;
     std::function<void(const std::string&)> onConfigure;
@@ -74,7 +77,11 @@ struct CPlayerPed : CPed
     void SetFightingStyle(int, int) { Configure("style"); }
     void SetMoveAnim(int) { Configure("move"); }
     void SetArmor(float) { Configure("armor"); }
-    void SetInitialState() { ++scenario.nativeResets; }
+    void          SetInitialState()
+    {
+        ++scenario.nativeResets;
+        Configure("reset-state");
+    }
 };
 enum { BLOCKING };
 struct CModelInfo
@@ -93,6 +100,7 @@ struct CModelInfo
     bool GetRwObject() const
     {
         if (scenario.throwRender) throw std::runtime_error("render lookup refused");
+        Configure("render-object");
         return scenario.model;
     }
 };
@@ -102,6 +110,7 @@ template<typename T> struct SClientEntity { T* pEntity = &native; CClientPed* pC
 using Row = SClientEntity<CPed>;
 struct Pools
 {
+    virtual ~Pools() = default;
     Row row;
     CPed* handle = &native;
     CPed* AddPed(CClientPed* owner, unsigned long)
@@ -118,13 +127,13 @@ struct Pools
         ++scenario.remoteRemoves;
         row = {nullptr, nullptr};
     }
-    Row* GetPed(size_t slot)
+    virtual Row* GetPed(size_t slot)
     {
         Expect(slot == 0, "local registry slot must be zero");
         if (scenario.poolUnavailable) throw std::runtime_error("row unavailable");
         return &row;
     }
-    CPed* GetPedFromRef(DWORD handleId)
+    virtual CPed* GetPedFromRef(DWORD handleId)
     {
         Expect(handleId == 1, "local game handle must be one");
         ++scenario.handleReads;
@@ -139,6 +148,40 @@ struct Pools
     CClientPed* GetPedClientEntity(CPed* wrapper) { return row.pEntity == wrapper ? row.pClientEntity : nullptr; }
 } pools, replacement;
 using CPools = Pools;
+#include "CLocalPlayerPool.h"
+struct CurrentPools : Pools, MtaGame::CLocalPlayerPool
+{
+    Row      decoy{&other, nullptr};
+    bool     available = true;
+    bool     published = false;
+    std::function<void()> duringRowRead;
+    unsigned fixedLookups = 0;
+    Row*     GetPed(size_t) override
+    {
+        ++fixedLookups;
+        return &decoy;
+    }
+    CPed* GetPedFromRef(DWORD) override
+    {
+        ++fixedLookups;
+        return decoy.pEntity;
+    }
+    Row* GetLocalPlayerRow() override
+    {
+        if (duringRowRead)
+            duringRowRead();
+        return available && (published || row.pClientEntity) ? &row : nullptr;
+    }
+    void ClearLocalPlayerClient(CPed* player, CClientEntity* client) noexcept override
+    {
+        if (row.pClientEntity == client && (!player || player == row.pEntity))
+        {
+            row.pClientEntity = nullptr;
+            if (native.stored == client)
+                native.stored = nullptr;
+        }
+    }
+};
 static Pools* activePools = &pools;
 
 struct GameServices
@@ -149,6 +192,8 @@ struct GameServices
     bool InitLocalPlayer(CClientPed* owner)
     {
         ++scenario.registrations;
+        if (scenario.rejectPlayerConstruction)
+            throw std::invalid_argument("player constructor rejected its dependencies");
         if (scenario.init && scenario.associate)
             activePools->row.pClientEntity = owner;
         if (!scenario.matchingSlot)
@@ -216,10 +261,17 @@ struct ClientServices
     ClientServices* GetIMGManager() { return this; }
     ClientServices* GetModManager() { return this; }
     CClientPedManager* GetPedManager() { return &pedManager; }
-    void InvalidateEntity(CClientPed*) {}
+    void InvalidateEntity(CClientPed* ped)
+    {
+        if (scenario.cameraFocus == ped)
+        {
+            scenario.cameraFocus = nullptr;
+            Configure("invalidate-camera");
+        }
+    }
     bool RequestForStreamIn(unsigned short, CClientPed*) { return scenario.requested; }
     int GetDimension() const { return 0; }
-    void RestoreEntity(CClientPed*) { Configure("restore"); ++scenario.restored; }
+    void RestoreEntity(CClientPed* ped) { Configure("restore"); scenario.cameraFocus = ped; ++scenario.restored; }
     void RemoveAll() {}
     void DoPulse() {}
     void ResetCameraClip() {}
@@ -286,7 +338,8 @@ template<typename T> T* DynamicCast(CClientStreamElement* e) { return dynamic_ca
 struct CVehicle {};
 struct CClientVehicle
 {
-    CVehicle* GetGameVehicle() { return nullptr; }
+    CVehicle vehicle;
+    CVehicle* GetGameVehicle() { return &vehicle; }
     void RemoveStreamReference()
     {
         ++scenario.vehicleReleases;
@@ -336,9 +389,9 @@ struct CClientPed : CClientStreamElement
     int GetDimension() const { return 0; }
     bool _ChangeModel() { throw std::logic_error("unexpected change to an existing model"); }
     void NotifyCreate();
-    CClientVehicle* GetRealOccupiedVehicle() { return nullptr; }
+    CClientVehicle* GetRealOccupiedVehicle() { Configure("vehicle-read"); return nullptr; }
     CClientVehicle* GetOccupiedVehicle() { return nullptr; }
-    void InternalRemoveFromVehicle(CVehicle*) {}
+    void InternalRemoveFromVehicle(CVehicle*) { Configure("vehicle-remove"); }
     void _CreateModel();
     void _DestroyModel()
     {
@@ -354,6 +407,7 @@ struct CClientPed : CClientStreamElement
     std::shared_ptr<CClientModel> m_unconfirmedClientModel;
     bool RetainRequestedModel(const char*, CModelInfo*&, std::shared_ptr<CClientModel>&);
     bool m_destroyingPed = false, m_initializingLocalModel = false, m_bPendingRebuildPlayer = false;
+#include "cleanup-member.inl"
     static void ReleaseModelReference(CModelInfo*, std::exception_ptr&);
     void ResolveUnconfirmedSkin(bool);
     bool AcquireRequestedModel(const char*);
@@ -416,6 +470,97 @@ static void CheckPed(const std::string& name)
     CClientPed ped, previous;
     pools.row.pClientEntity = &previous;
     native.stored = &previous;
+    if (name.rfind("pool-claim-", 0) == 0)
+    {
+        std::optional<CurrentPools> original(std::in_place);
+        CurrentPools                successor;
+        native.stored = nullptr;
+        activePools = &*original;
+        ped._CreateLocalModel();
+        Expect(ped.HasLocalModel() && original->row.pClientEntity == &ped && native.stored == &ped, "original player did not acquire its pool");
+        native.model = 17;
+        const bool destroyed = name == "pool-claim-classic-after-destruction" || name == "pool-claim-reused-address";
+        const bool classic = name == "pool-claim-classic-after-destruction";
+        if (destroyed)
+            original.reset();
+        Pools* next = classic ? &replacement : static_cast<Pools*>(&successor);
+        if (name == "pool-claim-reused-address")
+            next = &original.emplace();
+        next->row = {&native, &ped};
+        if (name == "pool-claim-replaced-during-lookup")
+            original->duringRowRead = [&] { activePools = next; };
+        else
+            activePools = next;
+        Expect(!ped.HasLocalModel(), "the previous claim accepted a successor pool exposing the same native player and client");
+        ped._DestroyLocalModel();
+        Expect(!ped.m_pPlayerPed && !ped.m_pTaskManager && !scenario.references && !scenario.nativeResets && native.model == 17,
+               "retiring a superseded claim reset the actor or retained Deathmatch state");
+        Expect(next->row.pClientEntity == &ped && !scenario.invalidations && !scenario.handleReads, "retirement invalidated the successor pool's association");
+        if (destroyed)
+            Expect(native.stored == &ped, "retirement cleared the successor's stored pointer after the original pool was destroyed");
+        else
+            Expect(!original->row.pClientEntity, "retirement failed to release the surviving original pool");
+        activePools = &pools;
+        return;
+    }
+    if (name.rfind("selected-player-", 0) == 0)
+    {
+        CurrentPools selected;
+        activePools = &selected;
+        selected.decoy.pClientEntity = &previous;
+        const bool foreignStored = name == "selected-player-foreign-stored";
+        scenario.rejectPlayerConstruction = name == "selected-player-constructor-refusal";
+        native.stored = foreignStored ? &previous : nullptr;
+        if (foreignStored)
+            scenario.onConfigure = [](const std::string& stage) { if (stage != "render-object") throw std::logic_error("modified an already owned player"); };
+        if (name == "selected-player-expired-during-setup")
+            scenario.onConfigure = [](const std::string& stage) { if (stage == "rebuild") scenario.pools = false; };
+        if (name == "selected-player-withdrawal")
+            scenario.onConfigure = [&](const std::string& stage)
+            {
+                if (stage == "rebuild")
+                    selected.available = false;
+            };
+        if (name == "selected-player-stored-transfer")
+            scenario.onConfigure = [&](const std::string& stage)
+            {
+                if (stage == "stored")
+                    native.stored = &previous;
+            };
+        ped._CreateLocalModel();
+        const bool teardown = name.rfind("selected-player-cleanup-", 0) == 0;
+        const bool succeeded = teardown || name == "selected-player-spawn";
+        Expect(ped.HasLocalModel() == succeeded && ped.IsStreamedIn() == succeeded && scenario.streamEvents == int(succeeded),
+               "local spawn must follow the selected actor through publication");
+        Expect(!selected.fixedLookups && selected.decoy.pClientEntity == &previous && other.stored == nullptr, "a fixed reference touched the wrong actor");
+        if (succeeded)
+        {
+            Expect(ped.GetGamePlayer() == &native && native.stored == &ped, "selected actor was not registered");
+            if (teardown)
+            {
+                native.model = 17;
+                if (name == "selected-player-cleanup-expired")
+                    scenario.pools = false;
+                scenario.onConfigure = [&](const std::string& stage)
+                {
+                    if (name == "selected-player-cleanup-" + stage)
+                        selected.available = false;
+                    if (name == "selected-player-cleanup-refusal" && stage == "reset-state")
+                        throw std::runtime_error("task reset refused");
+                };
+            }
+            else
+                selected.available = false;
+            ped._DestroyLocalModel();
+            if (teardown)
+                Expect(native.model == 17 && scenario.nativeResets == int(name != "selected-player-cleanup-invalidate-camera" && name != "selected-player-cleanup-expired"),
+                       "teardown continued writing after its player changed or refused the reset");
+        }
+        Expect(!ped.m_initializingLocalModel && !scenario.cameraFocus && !selected.row.pClientEntity && !scenario.references && native.stored == (foreignStored || name == "selected-player-stored-transfer" ? &previous : nullptr),
+               "retirement lost the client association or touched its successor");
+        activePools = &pools;
+        return;
+    }
     if (name == "skin-not-installed" || name == "skin-changed-during-setup" || name == "skin-replaced-before-publication")
     {
         scenario.onConfigure = [&](const std::string& stage)
@@ -428,7 +573,7 @@ static void CheckPed(const std::string& name)
                 native.model = 16;
         };
         ped._CreateLocalModel();
-        Expect(!ped.IsStreamedIn() && !ped.HasLocalModel() && !scenario.references && !scenario.streamEvents, "local startup published an unconfirmed skin");
+        Expect(!scenario.cameraFocus && !ped.IsStreamedIn() && !ped.HasLocalModel() && !scenario.references && !scenario.streamEvents, "local startup published an unconfirmed skin or left it in the camera");
         scenario.onConfigure = {};
         ped._CreateLocalModel();
         Expect(ped.IsStreamedIn() && ped.HasLocalModel() && native.model == ped.m_ulModel && scenario.streamEvents == 1,
@@ -515,6 +660,16 @@ static void CheckPed(const std::string& name)
             scenario.pools = name != "cleanup-missing-pool";
         }
         const bool fromCallback = name == "cleanup-after-vehicle-callback";
+        const bool refusedVehicle = name == "cleanup-vehicle-read" || name == "cleanup-vehicle-remove";
+        if (refusedVehicle)
+        {
+            ped.m_pOccupyingVehicle = &vehicle;
+            scenario.onConfigure = [&](const std::string& stage)
+            {
+                if (name == "cleanup-" + stage)
+                    throw std::runtime_error("vehicle backend refused");
+            };
+        }
         if (fromCallback)
         {
             ped.m_pOccupyingVehicle = &vehicle;
@@ -527,7 +682,7 @@ static void CheckPed(const std::string& name)
         Expect(!ped.GetGamePlayer() && !ped.m_pTaskManager && !scenario.references, "teardown retained model or tasks");
         Expect(native.stored == (transferred ? &previous : nullptr), "teardown changed another stored owner or retained this");
         Expect(native.model == (transferred ? 17ul : 0ul) && scenario.nativeResets == int(!transferred), "teardown reset a foreign ped");
-        Expect(scenario.animations == int(!lostBeforeDestruction) && scenario.vehicleReleases == int(fromCallback),
+        Expect(scenario.animations == int(!lostBeforeDestruction) && scenario.vehicleReleases == int(fromCallback || refusedVehicle),
                "teardown reentered or animated a stale native ped");
         Expect(pools.row.pClientEntity == (transferred ? &previous : nullptr) && scenario.invalidations == int(!transferred),
                "teardown invalidated the wrong association");

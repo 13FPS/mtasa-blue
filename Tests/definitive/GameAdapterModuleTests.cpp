@@ -20,6 +20,7 @@
 #include <game/CGameTimeService.h>
 #include <game/CGameFrontendAdmission.h>
 #include <game/CGameLocalPlayerSample.h>
+#include "../../Client/game_de/CLocalPlayerSampleHandleDE.h"
 
 #include <array>
 #include <algorithm>
@@ -202,9 +203,16 @@ namespace
         LocalObservation pose{};
         const auto       read = [&] { return ReadGameLocalPlayerSampleV1(adapter.value, &output); };
         const auto       update = [&](const Sample& value) { return UpdateGameLocalPlayerSampleV1(adapter.value, &value); };
+        CLocalPlayerSampleHandleDE selected(*adapter.value, player.generation);
+        std::uint32_t              handle = 777;
+        Check(selected.Read(handle) == ClockResult::NotInitialized && handle == 777, "empty script ownership preserves the previous handle");
         Check(read() == Status::NotInitialized && output.sequence == 9000 && update(player) == Status::Ok && read() == Status::Ok &&
                   std::memcmp(&player, &output, sizeof(player)) == 0,
               "observed player and model zero round-trip through the same retained game module");
+        Check(selected.Read(handle) == ClockResult::Ok && handle == player.localPedHandle &&
+                  CLocalPlayerSampleHandleDE(*adapter.value, player.generation + 1).Read(handle) == ClockResult::BindingChanged &&
+                  CLocalPlayerSampleHandleDE(*adapter.value, 0).Read(handle) == ClockResult::InvalidArgument && handle == player.localPedHandle,
+              "the pool's candidate handle comes from the current retained frontend generation");
         Check(adapter.value->GetLocalObservation(pose) == Status::Ok && pose.localPedHandle == player.localPedHandle && pose.sampleAtMs == player.sampleAtMs &&
                   pose.transform.position.x == player.x && pose.transform.position.y == player.y && pose.transform.position.z == player.z &&
                   pose.transform.heading == player.heading && pose.rawVelocity.x == player.velocityX && pose.rawVelocity.y == player.velocityY &&
@@ -243,6 +251,7 @@ namespace
         ++other.sequence;
         Check(update(other) == Status::Ok && read() == Status::Ok && output.localPedHandle == 74 && output.modelId == 0,
               "replacement actor and model are read from the same observation");
+        Check(selected.Read(handle) == ClockResult::Ok && handle == 74, "reselecting the actor uses the newly published script handle");
         player = other;
         Sample absent;
         absent.generation = player.generation;
@@ -250,6 +259,7 @@ namespace
         absent.sampleAtMs = GetTickCount64();
         Check(update(absent) == Status::Ok && read() == Status::NotInitialized && adapter.value->GetLocalObservation(pose) == Status::NotInitialized,
               "no-player report retires both views in the same frame");
+        Check(selected.Read(handle) == ClockResult::NotInitialized && handle == 74, "a no-player report cannot supply a new registration candidate");
         player.sequence++;
         player.modelId = 285;
         player.sampleAtMs = GetTickCount64();
@@ -258,11 +268,15 @@ namespace
         Check(
             adapter.value->GetLocalObservation(pose) == Status::NotInitialized && read() == Status::NotInitialized && update(player) == Status::InvalidArgument,
             "both readers expire a stopped producer and reject its stale frame");
+        Check(selected.Read(handle) == ClockResult::NotInitialized && handle == 74, "an expired sample cannot start a player registration");
         player.generation++;
         player.sequence = 1;
         player.sampleAtMs = GetTickCount64();
         Check(adapter.value->Reset() == Status::Ok && update(player) == Status::Ok && read() == Status::Ok && output.generation == player.generation,
               "reset retires source identity so a new session can restart its sequence");
+        Check(selected.Read(handle) == ClockResult::BindingChanged &&
+                  CLocalPlayerSampleHandleDE(*adapter.value, player.generation).Read(handle) == ClockResult::Ok,
+              "only the new generation can supply a handle after the adapter resets");
         pose.localPedHandle = 92;
         Check(adapter.value->PublishLocalObservation(pose) == Status::Ok && read() == Status::NotInitialized &&
                   adapter.value->GetLocalObservation(pose) == Status::Ok && pose.localPedHandle == 92,

@@ -102,12 +102,28 @@ struct CPed
 };
 struct Pools
 {
+    virtual ~Pools() = default;
     CPed* ped{};
     CPed* GetPedFromRef(unsigned handle)
     {
         Check(handle == 1, "wrong local handle");
         return ped;
     }
+};
+class CClientEntity;
+template <typename T>
+struct SClientEntity
+{
+    T*             pEntity;
+    CClientEntity* pClientEntity;
+};
+using CPools = Pools;
+#include "CLocalPlayerPool.h"
+struct SelectedPool : Pools, MtaGame::CLocalPlayerPool
+{
+    SClientEntity<CPed>  row{};
+    SClientEntity<CPed>* GetLocalPlayerRow() override { return &row; }
+    void                 ClearLocalPlayerClient(CPed*, CClientEntity*) noexcept override {}
 };
 struct CGame
 {
@@ -329,6 +345,16 @@ int main()
         next.refuseHorn = false;
         keys.DoPostFramePulse();
         Check(keys.finishes == 3 && next.writes == 2 && next.horns == 1, "postframe retry or one-shot consumption failed");
+        SelectedPool selected;
+        selected.row.pEntity = &ped;
+        game.pools = &selected;
+        keys.onBuild = [&] { selected.row.pEntity = nullptr; };
+        keys.DoPostFramePulse();
+        Check(keys.finishes == 3 && next.writes == 2, "input for a transferred player reached the retained pad");
+        keys.onBuild = {};
+        selected.row.pEntity = &ped;
+        keys.DoPostFramePulse();
+        Check(keys.finishes == 4 && next.writes == 3, "the current player did not receive controls");
         CheckVibration();
         std::puts("Core key-bind pulses and XInput rumble passed startup, ownership, retry and output checks");
         return 0;

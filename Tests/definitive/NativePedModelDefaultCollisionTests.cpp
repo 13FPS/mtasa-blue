@@ -10,9 +10,12 @@
 #undef main
 #pragma pop_macro("main")
 #include "NativePedModelDefaultCollisionFixture.inl"
+#include "../../Client/game_de/NativePedModelBounds.h"
+#include "../../Client/game_de/NativeModelObjectProfile.h"
 #define GetModuleHandleW  PoolTestHost::Module
 #define ReadProcessMemory PoolTestHost::Read
 #include "../../Client/game_de/NativePedModelDefaultCollision.cpp"
+#include "../../Client/game_de/NativeModelObjectReader.cpp"
 #undef ReadProcessMemory
 #undef GetModuleHandleW
 
@@ -21,6 +24,37 @@ namespace DefaultCollisionTests
     namespace Calls = NativePedModelDefaultCollision;
     namespace Profile = NativePedModelMetadataProfile;
     using Fixture = NativePedModelDefaultCollisionFixture::Fixture;
+    void CheckModelBounds(Fixture& fixture)
+    {
+        namespace Object = mta::game_de::NativeModelObjectProfile;
+        using mta::game_de::NativeModelBounds;
+        using mta::game_de::ReadPedModelBounds;
+        fixture.ResetDefaultCollision();
+        for (const auto& pin : Object::CollisionIdentityCode)
+            fixture.transform.image.Patch(pin.rva, pin.bytes, pin.size, PAGE_EXECUTE_READ);
+        fixture.Slot(0, fixture.Address(fixture.metadata));
+        fixture.Put(fixture.metadata, Object::CollisionOffset, fixture.Canonical());
+        const std::array<float, 5> faces{-0.4f, -0.5f, -1.1f, 0.6f, 0.7f};
+        fixture.transform.image.Patch(Profile::BoundsLiteralRva, faces.data(), 16, PAGE_READONLY);
+        fixture.transform.image.Patch(Profile::MaxYLiteralRva, &faces[4], 4, PAGE_READONLY);
+        fixture.transform.image.Patch(Profile::DefaultCollisionRva, faces.data(), sizeof(faces), PAGE_READWRITE);
+        NativeModelBounds sample;
+        auto              read = [&] { return ReadPedModelBounds(fixture.Image(), &PoolTestHost::Owner, 0, sample); };
+        Check(read() == ClockResult::Ok && sample.present && sample.minimum == std::array<float, 3>{faces[0], faces[1], faces[2]} &&
+                  sample.maximum == std::array<float, 3>{faces[3], faces[4], 0.95f} && sample.center == std::array<float, 3>{} && sample.radius == 1.0f &&
+                  sample.collisionSlot == 0,
+              "the stock player slot returns the box, sphere and collision slot from its canonical collision");
+        fixture.Put(fixture.metadata, Object::CollisionOffset, fixture.Address(fixture.metadata));
+        Check(read() == ClockResult::NotInitialized && sample.present && sample.radius == 1.0f, "a different collision cannot borrow CJ's geometry");
+        fixture.Slot(0, 0);
+        Check(read() == ClockResult::Ok && !sample.present, "a genuinely missing model has no bounding box");
+        Check(NativeStreamingCompletionContext::TryEnter(), "reserve the shared streaming operation");
+        {
+            NativeStreamingCompletionContext::Scope scope;
+            Check(read() == ClockResult::Busy && !sample.present, "nested streaming cannot borrow the model bounds");
+        }
+        fixture.ResetDefaultCollision();
+    }
     Calls::Value Sentinel()
     {
         Calls::Value value;
@@ -71,6 +105,7 @@ int main(int argc, char** argv)
     namespace Profile = T::Profile;
     Check(argc == 2 && std::filesystem::path(argv[1]).is_absolute(), "default reader evidence has an owned workspace directory");
     T::Fixture fixture(argv[1]);
+    T::CheckModelBounds(fixture);
     const auto image = fixture.Image();
     const auto read = [&](Calls::Value& value) { return Calls::Read(image, &PoolTestHost::Owner, value); };
     const auto reset = [&] { fixture.ResetDefaultCollision(); };

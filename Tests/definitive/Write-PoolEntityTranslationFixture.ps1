@@ -6,7 +6,7 @@ function Write-PoolEntityTranslationFixture([string]$RepositoryRoot,[string]$Out
     $text=[IO.File]::ReadAllText($parentPath).Replace('namespace pool_registry_fixture {','namespace pool_entity_fixture {')
     $text=$text.Replace('class Ped final :','class Ped :')
     $text=$text.Replace('class Pools final : public mta::game_de::CPoolsDE','class Pools final : public mta::game_de::CPoolsEntityDE')
-    $text=$text.Replace(': CPoolsDE(owner){}',': CPoolsEntityDE(owner){}')
+    $text=$text.Replace(': CPoolsDE(owner,factory){}',': CPoolsEntityDE(owner,factory){}')
     $text=$text.Replace('using CPoolsDE::BindBorrowedPed;','using CPoolsDE::BindBorrowedPed;using CPoolsDE::ReadPedClientBinding;')
     $remove='(?m)^.*\b(?:GetEntity|GetClientEntity)\(DWORD\*[^\r\n]+\r?\n'
     if([regex]::Matches($text,$remove).Count -ne 2){throw 'The two existing pool translation rejectors are not unique.'}

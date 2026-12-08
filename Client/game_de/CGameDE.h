@@ -16,6 +16,8 @@
 #include <game/CGameModelQuery.h>
 #include <game/CGameModelVisibleTime.h>
 #include "WeaponFireHandlerAccess.h"
+#include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -80,9 +82,13 @@ namespace mta::game_de
 
     protected:
         using ModelInfoStore = std::vector<std::shared_ptr<CModelInfoRequestDE>>;
+        using ModelInfoFactory = std::function<std::shared_ptr<CModelInfoRequestDE>()>;
         // The session can supply the complete directory or publish a contiguous
         // range as its models become available. Every published pointer is stable.
         void BindModelInfoStore(ModelInfoStore models, std::optional<DWORD> firstSlot = std::nullopt);
+        // A cold CJ request can need skin 7 before either wrapper exists.
+        // Install each slot's constructor before Deathmatch requests the skin.
+        void BindModelInfoFactory(DWORD model, ModelInfoFactory create);
 
         CWeaponInfo* ResolveWeaponInfoSlot(std::size_t slot) override;
         // Later startup services share this game's captured constructor graph.
@@ -120,6 +126,12 @@ namespace mta::game_de
         TaskSimpleBeHitHandler* GetTaskSimpleBeHitHandler() const noexcept { return taskSimpleBeHitHandler; }
 
     private:
+        struct ModelFactoryEntry
+        {
+            ModelInfoFactory create;
+            bool             constructing = false;
+        };
+        void                                 MaterializeModel(DWORD model, DWORD fileCount);
         bool                                 MatchesStockModel(DWORD model, MtaGame::ModelKind kind);
         NativeStreamingFileIds               RequireStreamingLayout() const;
         const NativeGameConstructorServices& RequirePreparedServices(const char* operation);
@@ -132,6 +144,7 @@ namespace mta::game_de
         const NativeStreamingFileIdsReader&                                                streaming;
         const NativeGameStateReader&                                                       gameState;
         NativeDataFileNamesReader                                                          dataFileNames;
+        std::map<DWORD, ModelFactoryEntry>                                                 modelFactories;
         ModelInfoStore                                                                     modelInfo;
         int                                                                                checkStatus = 0;
         CPed*                                                                              pedContext = nullptr;

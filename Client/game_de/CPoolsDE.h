@@ -10,6 +10,7 @@
 #include <SharedUtil.Defines.h>
 #include <SharedUtil.IntTypes.h>
 #include <game/CPools.h>
+#include <game/CLocalPlayerPool.h>
 #include <game/CPedRegistryPolicy.h>
 #include "NativePedPoolReader.h"
 #include "NativePedReferenceToken.h"
@@ -18,6 +19,7 @@
 #include <type_traits>
 
 class CGame;
+class CPlayerPed;
 
 namespace mta::game_de
 {
@@ -28,10 +30,24 @@ namespace mta::game_de
 
     // This is the real SDK lookup/count slice, not a complete native pool or
     // factory. All construction/deletion and non-ped pool methods remain pure.
-    class CPoolsDE : public CPools
+    class CPoolsDE : public CPools, public MtaGame::CLocalPlayerPool
     {
     public:
         static constexpr std::size_t PedCapacity = NativePedPoolProfile::NativeCapacity;
+
+        // The session keeps this owner alive through pool teardown and retires
+        // successfully adopted players before destroying the pool. A failed
+        // Create owns its cleanup. On success the pool checks the returned
+        // wrapper against GTA's current player before exposing it to Deathmatch.
+        class LocalPlayerFactory
+        {
+        public:
+            virtual ClockResult Create(CGame&, CPoolsDE&, CPlayerPed*& player) = 0;
+            virtual void        Cancel() noexcept = 0;
+
+        protected:
+            ~LocalPlayerFactory() = default;
+        };
 
         // Endpoint identity uses the same typed native owner, not addresses of
         // different interface subobjects or a coincident generation number.
@@ -72,6 +88,8 @@ namespace mta::game_de
         unsigned long GetPedCount() override { return pedRegistrationCount; }
         void          ResetPedPoolCount() override;
         void          InvalidateLocalPlayerClientEntity() override;
+        SClientEntity<CPed>* GetLocalPlayerRow() override;
+        void                 ClearLocalPlayerClient(CPed* player, CClientEntity* client) noexcept override;
         bool          AssociateLocalPlayer(CGame& game, CClientEntity* client);
 
         // Status-bearing internal counterparts preserve outputs on refusal.
@@ -95,12 +113,12 @@ namespace mta::game_de
         CPoolsDE& operator=(const CPoolsDE&) = delete;
 
     protected:
-        explicit CPoolsDE(NativeGameTimingAccess& owner) noexcept : pedRegistryOwner(owner) {}
+        explicit CPoolsDE(NativeGameTimingAccess& owner, LocalPlayerFactory* factory = nullptr) noexcept : pedRegistryOwner(owner), localFactory(factory) {}
         virtual ~CPoolsDE();
         // Only an enclosing factory can admit a genuine derived DE wrapper.
         // Its immutable token and vitals owner must match this exact owner;
         // a generic CPed pointer or a numeric native address cannot register.
-        ClockResult BindBorrowedPed(CPedVitalsDE&, CClientEntity*, BorrowedPedRegistration&) noexcept;
+        ClockResult BindBorrowedPed(CPedVitalsDE&, CClientEntity*, BorrowedPedRegistration&, bool localPlayer = false) noexcept;
         // One existing client lookup itinerary publishes its confirmed native
         // and CPU identity beside the nullable association. A derived adapter
         // can compare an earlier address lookup without losing ABA provenance.
@@ -119,11 +137,15 @@ namespace mta::game_de
         {
             BorrowedPedRegistration* registration = nullptr;
             CPed*                    expectedPed = nullptr;
+            std::uintptr_t           expectedAddress = 0;
             CClientEntity*           expectedClient = nullptr;
             NativePedReferenceToken  reference{};
             std::uint64_t            version = 0;
         };
         ClockResult                                  ReadControlled(std::size_t index, NativePedPoolReader::Value&) noexcept;
+        ClockResult                                  ReadLocalRow(SClientEntity<CPed>*&) noexcept;
+        bool                                         ClaimLocalRow(CGame&, CClientEntity*, SClientEntity<CPed>&);
+        ClockResult                                  CheckLocalPlayerAddress(std::uintptr_t) noexcept;
         ClockResult                                  Detach(BorrowedPedRegistration&) noexcept;
         static void                                  Require(ClockResult, const char*);
         static bool                                  Same(const NativePedPoolReader::Value&, const NativePedPoolReader::Value&) noexcept;
@@ -132,6 +154,17 @@ namespace mta::game_de
         std::array<SClientEntity<CPed>, PedCapacity> pedLinks{};
         std::array<Control, PedCapacity>             pedControls{};
         unsigned long                                pedRegistrationCount = 0;
+        // The caller can release a client after GTA has switched to a new ped.
+        // This CPU claim lasts only as long as that exact registration.
+        std::size_t         claimedLocalSlot = PedCapacity;
+        LocalPlayerFactory* localFactory;
+        struct LocalClaim
+        {
+            CClientEntity* client;
+            CPed*          player = nullptr;
+            bool           cancelled = false;
+        };
+        LocalClaim* pendingClaim = nullptr;
     };
     static_assert(std::is_abstract_v<CPoolsDE> && std::is_base_of_v<CPools, CPoolsDE>);
 }

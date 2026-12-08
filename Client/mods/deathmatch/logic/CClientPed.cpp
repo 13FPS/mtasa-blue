@@ -19,7 +19,9 @@
 #include <game/CAnimManager.h>
 #include <game/CCam.h>
 #include <game/CCarEnterExit.h>
+#include <game/CLocalPlayerPool.h>
 #include <game/CColPoint.h>
+#include <game/CModelInfoBounds.h>
 #include <game/CPedIntelligence.h>
 #include <game/CPedSound.h>
 #include <game/CStreaming.h>
@@ -3977,30 +3979,46 @@ void CClientPed::_CreateModel()
 void CClientPed::_CreateLocalModel()
 {
     CPools*              pools = nullptr;
+    MtaGame::CLocalPlayerPool* localPool = nullptr;
     SClientEntity<CPed>* row = nullptr;
     CPlayerPed*          player = nullptr;
-    // Both pool backends keep their indexed SDK rows in a fixed array. Keep
-    // slot zero before registering so cleanup never needs a native handle read.
+    bool                       restoreAttempted = false;
     auto configure = [&]
     {
         const auto requestedId = m_ulModel;
         if (!AcquireRequestedModel("CClientPed::_CreateLocalModel"))
             return false;
         pools = g_pGame->GetPools();
-        row = pools ? pools->GetPed(size_t{0}) : nullptr;
-        if (!row || pools != g_pGame->GetPools() || !g_pGame->InitLocalPlayer(this) || pools != g_pGame->GetPools())
+        if (!pools)
             return false;
-
-        player = dynamic_cast<CPlayerPed*>(pools->GetPedFromRef(1));
-        auto ownsSlot = [&] { return player && pools == g_pGame->GetPools() && row->pEntity == player && row->pClientEntity == this; };
+        localPool = dynamic_cast<MtaGame::CLocalPlayerPool*>(pools);
+        if (localPool)
+            m_localPlayerCleanup = localPool->GetClientCleanup();
+        // Classic registers into its fixed first row during InitLocalPlayer.
+        // DE resolves the game's selected actor after registration is complete.
+        if (!localPool && !(row = pools->GetPed(size_t{0})))
+            return false;
+        auto ownsPool = [&] { return pools == g_pGame->GetPools() && (!localPool || (m_localPlayerCleanup && m_localPlayerCleanup->BelongsTo(localPool))); };
+        if (!ownsPool() || !g_pGame->InitLocalPlayer(this) || !ownsPool())
+            return false;
+        if (localPool)
+            row = localPool->GetLocalPlayerRow();
+        if (!row || !ownsPool())
+            return false;
+        auto* candidate = MtaGame::GetLocalPlayerPed(pools);
+        if (!ownsPool())
+            return false;
+        player = dynamic_cast<CPlayerPed*>(candidate);
+        auto ownsSlot = [&] { return player && ownsPool() && row->pEntity == player && row->pClientEntity == this; };
         if (!ownsSlot())
             return false;
         // A provider can give up or transfer the local actor from inside a
         // getter or setter. Recheck before the next operation uses the wrapper.
+        bool stored = false;
         auto requireOwner = [&]
         {
-            if (!ownsSlot() || pools->GetPedFromRef(1) != player || !ownsSlot() || m_ulModel != requestedId || m_pModelInfo != m_pLoadedModelInfo ||
-                m_clientModel != m_loadedClientModel)
+            if (!ownsSlot() || MtaGame::GetLocalPlayerPed(pools) != player || !ownsSlot() || m_ulModel != requestedId || m_pModelInfo != m_pLoadedModelInfo ||
+                m_clientModel != m_loadedClientModel || (stored && player->GetStoredPointer() != this))
                 throw std::runtime_error("Local player association changed during setup");
         };
         auto* intelligence = player->GetPedIntelligence();
@@ -4010,9 +4028,17 @@ void CClientPed::_CreateLocalModel()
             return false;
         requireOwner();
 
+        if (localPool)
+        {
+            auto* previous = player->GetStoredPointer();
+            requireOwner();
+            if (previous && previous != this)
+                return false;
+        }
         m_pPlayerPed = player;
         m_pTaskManager = tasks;
         player->SetStoredPointer(this);
+        stored = true;
         requireOwner();
         const auto model = player->GetModelIndex();
         requireOwner();
@@ -4050,6 +4076,7 @@ void CClientPed::_CreateLocalModel()
         requireOwner();
         SetDoubleSided(doubleSided);
         requireOwner();
+        restoreAttempted = true;
         m_pManager->RestoreEntity(this);
         requireOwner();
         if (player->GetModelIndex() != requestedId)
@@ -4064,13 +4091,30 @@ void CClientPed::_CreateLocalModel()
     {
         ready = configure();
     }
-    catch (const std::runtime_error& error)
+    catch (const std::exception& error)
     {
         OutputDebugLine(error.what());
     }
     if (!ready)
     {
-        if (row && pools == g_pGame->GetPools() && row->pClientEntity == this)
+        if (restoreAttempted)
+        {
+            try
+            {
+                m_pManager->InvalidateEntity(this);
+            }
+            catch (const std::exception& error)
+            {
+                OutputDebugLine(error.what());
+            }
+        }
+        if (localPool)
+        {
+            if (m_localPlayerCleanup)
+                m_localPlayerCleanup->Clear(player, this);
+            m_localPlayerCleanup.reset();
+        }
+        else if (row && pools == g_pGame->GetPools() && row->pClientEntity == this)
         {
             if (m_pPlayerPed && row->pEntity == m_pPlayerPed && m_pPlayerPed->GetStoredPointer() == this)
                 m_pPlayerPed->SetStoredPointer(nullptr);
@@ -4083,7 +4127,7 @@ void CClientPed::_CreateLocalModel()
         {
             ReleaseLoadedModel();
         }
-        catch (const std::runtime_error& error)
+        catch (const std::exception& error)
         {
             OutputDebugLine(error.what());
         }
@@ -4101,7 +4145,26 @@ bool CClientPed::HasLocalModel() const
     if (!m_bIsLocalPlayer || m_initializingLocalModel || !m_pPlayerPed || !m_pLoadedModelInfo)
         return false;
     auto* pools = g_pGame->GetPools();
-    return pools && pools->GetPedFromRef(1) == m_pPlayerPed && pools->GetPedClientEntity(m_pPlayerPed) == this;
+    try
+    {
+        if (!pools)
+            return false;
+        auto* const player = m_pPlayerPed;
+        const auto  claim = m_localPlayerCleanup;
+        auto        samePool = [&]
+        {
+            if (!claim)
+                return true;
+            auto* current = g_pGame->GetPools();
+            return current == pools && m_pPlayerPed == player && m_localPlayerCleanup && claim->BelongsTo(dynamic_cast<MtaGame::CLocalPlayerPool*>(current));
+        };
+        return samePool() && MtaGame::GetLocalPlayerPed(pools) == player && samePool() && pools->GetPedClientEntity(player) == this && samePool() &&
+               player->GetStoredPointer() == this && samePool();
+    }
+    catch (const std::runtime_error&)
+    {
+        return false;
+    }
 }
 
 void CClientPed::_DestroyModel()
@@ -4183,46 +4246,66 @@ void CClientPed::_DestroyLocalModel()
 {
     /* Eventually remove from vehicle
         MUST use internal-func, to save the the occupied-vehicle (streaming) */
-    const bool ownsPlayer = HasLocalModel();
-    CClientVehicle* pVehicle = ownsPlayer ? GetRealOccupiedVehicle() : nullptr;
-    if (!pVehicle)
+    auto*           player = m_pPlayerPed;
+    auto            stillOwnsPlayer = [&] { return player && m_pPlayerPed == player && HasLocalModel(); };
+    CClientVehicle* pVehicle = nullptr;
+    try
     {
-        pVehicle = GetOccupiedVehicle();
-        if (!pVehicle)
-        {
-            pVehicle = m_pOccupyingVehicle;
-        }
+        if (stillOwnsPlayer())
+            pVehicle = GetRealOccupiedVehicle();
     }
+    catch (const std::runtime_error& error)
+    {
+        OutputDebugLine(error.what());
+    }
+    if (!pVehicle)
+        pVehicle = GetOccupiedVehicle();
+    if (!pVehicle)
+        pVehicle = m_pOccupyingVehicle;
     if (pVehicle)
     {
-        if (ownsPlayer)
+        try
         {
-            if (CVehicle* pGameVehicle = pVehicle->GetGameVehicle())
-                InternalRemoveFromVehicle(pGameVehicle);
+            if (stillOwnsPlayer())
+            {
+                if (CVehicle* pGameVehicle = pVehicle->GetGameVehicle(); pGameVehicle && stillOwnsPlayer())
+                    InternalRemoveFromVehicle(pGameVehicle);
+            }
+        }
+        catch (const std::runtime_error& error)
+        {
+            OutputDebugLine(error.what());
         }
 
         pVehicle->RemoveStreamReference();
     }
 
-    // Vehicle exit and stream-reference callbacks can change the current owner.
-    if (!ownsPlayer || !HasLocalModel())
+    // Both camera invalidation and native task cleanup can outlive the local
+    // association. Finish releasing our references even if GTA refuses a reset.
+    try
     {
-        ReleaseLocalModel();
-        return;
+        m_pManager->InvalidateEntity(this);
     }
-    m_pManager->InvalidateEntity(this);
-
-    // Flush the tasks first, they cache anim associations that go with the clump on a model change
-    m_pPlayerPed->SetInitialState();
-
-    // Make sure we are CJ again
-    if (m_pPlayerPed->GetModelIndex() != 0)
+    catch (const std::runtime_error& error)
     {
-        auto* pDefaultModelInfo = g_pGame->GetModelInfo(0);
-        if (pDefaultModelInfo && pDefaultModelInfo->GetRwObject())
-            m_pPlayerPed->SetModelIndex(0);
+        OutputDebugLine(error.what());
     }
-
+    try
+    {
+        if (stillOwnsPlayer())
+            player->SetInitialState();
+        if (stillOwnsPlayer() && player->GetModelIndex() != 0 && stillOwnsPlayer())
+        {
+            auto*      cj = g_pGame->GetModelInfo(0);
+            const bool loaded = cj && stillOwnsPlayer() && cj->GetRwObject();
+            if (loaded && stillOwnsPlayer() && g_pGame->GetModelInfo(0) == cj && stillOwnsPlayer())
+                player->SetModelIndex(0);
+        }
+    }
+    catch (const std::runtime_error& error)
+    {
+        OutputDebugLine(error.what());
+    }
     ReleaseLocalModel();
 }
 
@@ -4230,8 +4313,12 @@ void CClientPed::ReleaseLocalModel()
 {
     // The registry and the wrapper's stored client pointer can outlive GTA's handle.
     // Retire this client's links even when the native ped can no longer be reset.
-    auto* pools = g_pGame->GetPools();
-    if (pools && pools->GetPedClientEntity(m_pPlayerPed) == this)
+    if (m_localPlayerCleanup)
+    {
+        m_localPlayerCleanup->Clear(m_pPlayerPed, this);
+        m_localPlayerCleanup.reset();
+    }
+    else if (auto* pools = g_pGame->GetPools(); pools && !dynamic_cast<MtaGame::CLocalPlayerPool*>(pools) && pools->GetPedClientEntity(m_pPlayerPed) == this)
     {
         if (m_pPlayerPed->GetStoredPointer() == this)
             m_pPlayerPed->SetStoredPointer(nullptr);
@@ -6882,19 +6969,10 @@ std::unique_ptr<CAnimBlendAssociation> CClientPed::GetAnimAssociation(CAnimBlend
 
 CSphere CClientPed::GetWorldBoundingSphere()
 {
-    CSphere     sphere;
-    CModelInfo* pModelInfo = g_pGame->GetModelInfo(GetModel());
-    if (pModelInfo)
-    {
-        CBoundingBox* pBoundingBox = pModelInfo->GetBoundingBox();
-        if (pBoundingBox)
-        {
-            sphere.vecPosition = pBoundingBox->vecBoundOffset;
-            sphere.fRadius = pBoundingBox->fRadius;
-        }
-    }
-    sphere.vecPosition += GetStreamPosition();
-    return sphere;
+    const auto bounds = MtaGame::ReadModelBounds(g_pGame, GetModel());
+    if (bounds)
+        return CSphere(GetStreamPosition() + bounds->vecBoundOffset, bounds->fRadius);
+    return CSphere(GetStreamPosition(), 0.0f);
 }
 
 // Currently, this should only be called for the local player

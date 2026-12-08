@@ -62,6 +62,12 @@ namespace
         ClockResult SetTimeScale(float) noexcept override { return ClockResult::NotInitialized; }
         ClockResult SetMinuteDuration(std::uint32_t) noexcept override { return ClockResult::NotInitialized; }
         ClockResult Pause(bool) noexcept override { return ClockResult::NotInitialized; }
+        ClockResult ReadLocalPlayerAddress(std::uintptr_t& output) noexcept override
+        {
+            if (status == ClockResult::Ok)
+                output = value.nativePed;
+            return status;
+        }
         ClockResult CheckPedPoolAccess() noexcept override
         {
             ++poolChecks;

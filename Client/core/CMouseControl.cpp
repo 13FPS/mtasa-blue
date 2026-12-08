@@ -13,11 +13,13 @@
 #include "CMouseControl.h"
 #include <windowsx.h>
 #include <game/CGame.h>
+#include <game/CLocalPlayerPool.h>
 #include <game/CModelInfo.h>
 #include <game/CPed.h>
 #include <game/CPools.h>
 #include <game/CSettings.h>
 #include <game/CVehicle.h>
+#include <stdexcept>
 
 #define MOUSE_CONTROL_MULTIPLIER 35
 
@@ -55,15 +57,16 @@ CMouseControl::~CMouseControl()
 //
 ////////////////////////////////////////////////////
 bool CMouseControl::ProcessMouseMove(UINT uMsg, WPARAM wParam, LPARAM lParam)
+try
 {
     if (uMsg != WM_MOUSEMOVE)
         return false;
 
-    if (g_pCore->GetGame()->GetSystemState() != SystemState::GS_PLAYING_GAME)
+    auto* game = g_pCore->GetGame();
+    if (!game || game->GetSystemState() != SystemState::GS_PLAYING_GAME)
         return false;
 
-    // HACK:  Grab our local player, and check his vehicle
-    CPed* pPed = g_pCore->GetGame()->GetPools()->GetPedFromRef((DWORD)1);
+    CPed* pPed = MtaGame::GetLocalPlayerPed(game->GetPools());
     if (!pPed)
         return false;
 
@@ -71,7 +74,9 @@ bool CMouseControl::ProcessMouseMove(UINT uMsg, WPARAM wParam, LPARAM lParam)
     if (!pVehicle)
         return false;
 
-    CModelInfo* pModelInfo = g_pCore->GetGame()->GetModelInfo(pVehicle->GetModelIndex());
+    CModelInfo* pModelInfo = game->GetModelInfo(pVehicle->GetModelIndex());
+    if (!pModelInfo)
+        return false;
 
     bool bVar;
     CVARS_GET("fly_with_mouse", bVar);
@@ -89,14 +94,18 @@ bool CMouseControl::ProcessMouseMove(UINT uMsg, WPARAM wParam, LPARAM lParam)
 
     fX *= MOUSE_CONTROL_MULTIPLIER;
 
-    float fMouseSensitivity = g_pCore->GetGame()->GetSettings()->GetMouseSensitivity();
+    auto* settings = game->GetSettings();
+    if (!settings)
+        return false;
+    float fMouseSensitivity = settings->GetMouseSensitivity();
     fX *= fMouseSensitivity;
 
+    const bool usesYAxis = pModelInfo->IsPlane() || pModelInfo->IsHeli() || pModelInfo->IsBike() || pModelInfo->IsBmx() || pModelInfo->IsQuadBike();
     m_usLeftStickX += fX * 128;
     m_usLeftStickX = Clamp<const short>(-128, m_usLeftStickX, 128);
 
     // Only process Y input if we're in a vehicle that requires it
-    if (pModelInfo->IsPlane() || pModelInfo->IsHeli() || pModelInfo->IsBike() || pModelInfo->IsBmx() || pModelInfo->IsQuadBike())
+    if (usesYAxis)
     {
         float fY = (resolution.fY * 0.5f - iY) / resolution.fY;
         fY *= MOUSE_CONTROL_MULTIPLIER;
@@ -110,6 +119,11 @@ bool CMouseControl::ProcessMouseMove(UINT uMsg, WPARAM wParam, LPARAM lParam)
     }
 
     return true;
+}
+catch (const std::runtime_error&)
+{
+    // The local actor or its vehicle model can expire between window messages.
+    return false;
 }
 
 ////////////////////////////////////////////////////

@@ -48,6 +48,12 @@ namespace
         ClockResult           ownerStatus = ClockResult::Ok, probeStatus = ClockResult::Ok, referenceStatus = ClockResult::Ok;
         unsigned              probes = 0, references = 0, acquisitions = 0, releases = 0;
         std::function<void()> afterReference;
+        ClockResult           ReadLocalPlayerAddress(std::uintptr_t& output) noexcept override
+        {
+            if (ownerStatus == ClockResult::Ok)
+                output = rows[0].value.nativePed;
+            return ownerStatus;
+        }
         Owner()
         {
             rows[0].token = {9, 77, 37};

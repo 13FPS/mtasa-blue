@@ -17,7 +17,10 @@ namespace mta::game_de
         CClientEntity* GetClientEntity(DWORD* nativeInterface) override;
 
     protected:
-        explicit CPoolsEntityDE(NativeGameTimingAccess& owner) noexcept : CPoolsDE(owner), translationOwner(owner) {}
+        explicit CPoolsEntityDE(NativeGameTimingAccess& owner, LocalPlayerFactory* factory = nullptr) noexcept
+            : CPoolsDE(owner, factory), translationOwner(owner)
+        {
+        }
 
     private:
         ClockResult             ReadEntity(std::uintptr_t, CEntity*&, CClientEntity**) noexcept;

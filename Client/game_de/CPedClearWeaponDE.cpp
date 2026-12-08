@@ -21,11 +21,20 @@ namespace mta::game_de
             if (!weapons[slot])
                 throw std::runtime_error("DE ped weapon slot missing during ClearWeapons");
         }
-        for (CWeapon* weapon : weapons)
+        for (std::size_t slot = 0; slot < weapons.size(); ++slot)
         {
-            weapon->SetAmmoInClip(0);
-            weapon->SetAmmoTotal(0);
-            weapon->Remove();
+            // A slot setter can change the selected actor. Confirm each borrow
+            // before the next write, leaving an already accepted write intact.
+            const auto checkedWeapon = [&]
+            {
+                auto* weapon = GetWeapon(static_cast<eWeaponSlot>(slot));
+                if (weapon != weapons[slot])
+                    throw std::runtime_error("DE ped weapon slot changed during ClearWeapons");
+                return weapon;
+            };
+            checkedWeapon()->SetAmmoInClip(0);
+            checkedWeapon()->SetAmmoTotal(0);
+            checkedWeapon()->Remove();
         }
     }
 

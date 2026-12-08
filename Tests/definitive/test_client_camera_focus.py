@@ -76,7 +76,7 @@ def main():
             if "execute" in record:
                 lines = (out / "execute.log").read_text().splitlines()
                 record["cases"] = {m[2]: m[1] == "PASS" for line in lines if (m := re.match(r"^(PASS|FAIL) (.+?)(?: --|$)", line))}
-                record["success"] = record["execute"] == 0 and len(record["cases"]) == 15 and all(record["cases"].values())
+                record["success"] = record["execute"] == 0 and len(record["cases"]) == 20 and all(record["cases"].values())
     finally:
         receipt = out / "result.json"
         receipt.write_text(json.dumps(record, indent=2) + "\n")

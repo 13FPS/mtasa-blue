@@ -13,6 +13,7 @@
 #include <CMatrix.h>
 #include <game/CCamera.h>
 #include <cmath>
+#include <cstdint>
 #include <optional>
 #include "CClientCommon.h"
 #include "CClientEntity.h"
@@ -129,6 +130,8 @@ private:
     CClientPlayerPtr m_pFocusedPlayer;
     CClientEntityPtr m_pFocusedEntity;
     CEntity*         m_pFocusedGameEntity;
+    std::uint64_t                m_focusRevision{};
+    std::optional<std::uint64_t> m_restoringFocus;
     eCamMode         m_focusMode = MODE_NONE;
     bool             m_smoothFocusTransition = false;
 

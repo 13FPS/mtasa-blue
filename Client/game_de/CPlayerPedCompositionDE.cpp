@@ -7,10 +7,113 @@
 #include "CPoolsDE.h"
 #include "CPedIntelligenceDE.h"
 #include "NativeGameTimingAccess.h"
+#include <game/CPedSound.h>
+#include <game/CWeapon.h>
 #include <stdexcept>
+#include <string>
 
 namespace mta::game_de
 {
+    namespace
+    {
+        class BindingScope
+        {
+        public:
+            explicit BindingScope(bool& active) : active(active)
+            {
+                if (active)
+                    throw std::logic_error("DE player service binding is already in progress");
+                active = true;
+            }
+            ~BindingScope() { active = false; }
+
+        private:
+            bool& active;
+        };
+    }
+
+    bool CPlayerPedCompositionDE::IsSelectedLocalPlayer() const noexcept
+    {
+        NativePedPoolReader::Value current;
+        std::uintptr_t             selected{};
+        return playerOwner.ResolvePedReference(ReferenceToken(), current) == ClockResult::Ok && current.nativePed &&
+               playerOwner.ReadLocalPlayerAddress(selected) == ClockResult::Ok && selected == current.nativePed;
+    }
+
+    float CPlayerPedCompositionDE::GetDistanceFromCentreOfMassToBaseOfModel()
+    {
+        // A ped uses the collision model of its current skin. The SDK returns
+        // the negated lower Z even when that coordinate is positive.
+        const auto        model = CPedMetadataDE::GetModelIndex();
+        NativeModelBounds bounds;
+        const auto        result = playerOwner.ReadModelBounds(model, bounds);
+        if (result != ClockResult::Ok)
+            throw std::runtime_error("DE player model owner refused collision bounds: " + std::to_string(static_cast<unsigned>(result)));
+        if (!bounds.present)
+            throw std::runtime_error("DE player model has no collision bounds");
+        if (CPedMetadataDE::GetModelIndex() != model)
+            throw std::runtime_error("DE player model changed while reading collision bounds");
+        return -bounds.minimum[2];
+    }
+
+    void CPlayerPedCompositionDE::BindWeaponSlots(WeaponSlots slots)
+    {
+        if (weapons.front())
+            throw std::logic_error("DE player weapon slots are already bound");
+        BindingScope scope(bindingWeapons);
+        for (std::size_t i = 0; i < slots.size(); ++i)
+        {
+            if (!slots[i] || slots[i]->GetPed() != this || slots[i]->GetSlot() != static_cast<eWeaponSlot>(i))
+                throw std::invalid_argument("DE weapon slot belongs to a different ped or slot");
+        }
+        if (!IsSelectedLocalPlayer())
+            throw std::runtime_error("DE weapon slots require the current player");
+        weapons = std::move(slots);
+    }
+
+    CWeapon* CPlayerPedCompositionDE::GetWeapon(eWeaponSlot slot) const noexcept
+    {
+        const auto i = static_cast<std::size_t>(slot);
+        return i < weapons.size() && weapons[i] && IsSelectedLocalPlayer() ? weapons[i].get() : nullptr;
+    }
+
+    void CPlayerPedCompositionDE::BindPedSound(std::shared_ptr<CPedSound> service)
+    {
+        if (!service)
+            throw std::invalid_argument("DE player requires a ped sound service");
+        if (sound)
+            throw std::logic_error("DE player sound is already bound");
+        BindingScope scope(bindingSound);
+        if (!IsSelectedLocalPlayer())
+            throw std::runtime_error("DE player sound requires the current player");
+        // Match the classic ped constructor. Each player remembers the voice it
+        // actually had before Deathmatch or Lua can change either identifier.
+        const auto type = service->GetVoiceTypeID();
+        if (!IsSelectedLocalPlayer())
+            throw std::runtime_error("DE player changed while reading its voice type");
+        const auto id = service->GetVoiceID();
+        if (!IsSelectedLocalPlayer())
+            throw std::runtime_error("DE player changed while reading its voice");
+        defaultVoiceType = type;
+        defaultVoiceID = id;
+        sound = std::move(service);
+    }
+
+    CPedSound* CPlayerPedCompositionDE::GetPedSound() const noexcept
+    {
+        return sound && IsSelectedLocalPlayer() ? sound.get() : nullptr;
+    }
+
+    void CPlayerPedCompositionDE::ResetVoice()
+    {
+        auto* const original = CPlayerPedCompositionDE::GetPedSound();
+        if (!original)
+            return;
+        original->SetVoiceTypeID(defaultVoiceType);
+        if (CPlayerPedCompositionDE::GetPedSound() == original)
+            original->SetVoiceID(defaultVoiceID);
+    }
+
     void CPlayerPedCompositionDE::BindPedIntelligence(CPedIntelligenceDE& service)
     {
         if (!HasPedBinding(service.native, service.reference))
@@ -45,7 +148,8 @@ namespace mta::game_de
         : CPedRebuildDE(game, RequirePoolOwner(pools, owner), owner, owner, owner, owner, owner, owner, owner, owner, owner, owner, owner, owner, owner, owner,
                         owner, owner, owner, owner, owner, owner, owner, owner, owner, owner, owner, owner, token, wrapperType, &owner),
           CPedPooledDE(pools, owner),
-          CPlayerPedMoveAnimDE(wanted, owner, token)
+          CPlayerPedMoveAnimDE(wanted, owner, token),
+          playerOwner(owner)
     {
     }
     CPlayerPedCompositionDE::CPlayerPedCompositionDE(NativeGameTimingAccess& owner, const NativePedReferenceToken& token, CGame& game, CPoolsDE& pools,

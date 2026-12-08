@@ -20,7 +20,10 @@ namespace mta::game_de
         ClockResult ReadPoolUsage(ePools, NativePoolUsageAccess::Value&) noexcept;
 
     protected:
-        explicit CPoolsUsageDE(NativeGameTimingAccess& owner) noexcept : CPoolsEntityDE(owner), usageOwner(owner) {}
+        explicit CPoolsUsageDE(NativeGameTimingAccess& owner, LocalPlayerFactory* factory = nullptr) noexcept
+            : CPoolsEntityDE(owner, factory), usageOwner(owner)
+        {
+        }
 
     private:
         static void             RequireUsage(ClockResult, const char*);

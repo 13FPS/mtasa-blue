@@ -100,7 +100,7 @@ def main():
                    "/DMTA_RELEASE", "/D_CRT_SECURE_NO_WARNINGS", "/D_SCL_SECURE_NO_WARNINGS", *["/I" + str(path) for path in includes]]
         types = {"Game": "mta::game_de::CGameClientServicesDE", "Settings": "mta::game_de::CGameSettingsDE", "Audio": "mta::game_de::CAudioEngineDE",
                  "Camera": "mta::game_de::CCameraTransitionDE", "Pools": "mta::game_de::CPoolsDE",
-                 "Model": "mta::game_de::CModelInfoRequestDE", "LegacyGame": "CGame"}
+                 "Model": "mta::game_de::CModelInfoRequestDE", "LegacyGame": "CGame", "Streaming": "mta::game_de::CStreamingDE"}
         required_methods = {"Game": {"GetCamera", "GetAudioEngine", "GetAESoundManager", "GetSettings", "GetPools", "InitLocalPlayer", "GetModelInfo",
                                      "RestoreDefaultObjectGroupProperties", "RestoreObjectModelGroups"},
                             "Model": {"IsValid", "GetInterface", "GetModel", "GetRefCount"},
@@ -115,7 +115,7 @@ def main():
         for label, typename in types.items():
             probe = work / "probe.cpp"
             probe.write_text('#include "CGameClientServicesDE.h"\n#include "CGameSettingsDE.h"\n#include "CAudioEngineDE.h"\n'
-                             '#include "CCameraTransitionDE.h"\n#include "CPoolsDE.h"\n#include "CModelInfoRequestDE.h"\n'
+                             '#include "CCameraTransitionDE.h"\n#include "CPoolsDE.h"\n#include "CModelInfoRequestDE.h"\n#include "CStreamingDE.h"\n'
                              + f"struct Receiver : {typename} {{}};\nvoid CheckAbstract(Receiver) {{}}\n")
             methods = missing_methods(run("inspect-" + label, ["cl", *options, "/Zs", probe], check=False))
             remaining = [name for name, _ in methods]
@@ -159,7 +159,12 @@ def main():
                                 f'    g_pGame = game; return {manager}::IsValidModel(model);\n}}\n')
         probe.write_text('#include <windows.h>\n#include <cstdint>\n#include <SharedUtil.Defines.h>\n#include <SharedUtil.IntTypes.h>\n'
                          '#include <game/CCamera.h>\n#include <game/CCameraTransitionFOV.h>\n'
-                         '#include <game/CCameraTransitionView.h>\n#include <game/CGameModelQuery.h>\nstatic CGame* g_pGame;\n' + "".join(model_probes)
+                         '#include <game/CCameraTransitionView.h>\n#include <game/CGameModelQuery.h>\n#include <game/CModelInfoBounds.h>\n'
+                         '#include <game/CLocalPlayerPool.h>\nstatic CGame* g_pGame;\n' + "".join(model_probes)
+                         + 'extern "C" __declspec(dllexport) MtaGame::CLocalPlayerPool* FindSelectedPool(CPools* pools) {\n'
+                         '    return dynamic_cast<MtaGame::CLocalPlayerPool*>(pools);\n}\n'
+                         + 'extern "C" __declspec(dllexport) bool ReadClientModelBounds(CGame* game, DWORD model, CBoundingBox* output) {\n'
+                         '    auto sample = MtaGame::ReadModelBounds(game, model); if (!sample) return false; *output = *sample; return true;\n}\n'
                          + 'extern "C" __declspec(dllexport) bool ModelMetadataMatches(CGame* game, DWORD model, MtaGame::ModelKind kind) {\n'
                          '    return MtaGame::MatchesModel(game, model, kind, MtaGame::ModelQuery::Metadata);\n}\n'
                          + 'extern "C" __declspec(dllexport) const CCameraTransitionFOV* FindFovService(const CCamera* camera) {\n'
@@ -189,6 +194,7 @@ def main():
                    ROOT / "Client/sdk/game/CCameraTransitionPose.h", ROOT / "Client/sdk/game/CCameraTransitionFOV.h",
                    ROOT / "Client/sdk/game/CCameraTransitionView.h", ROOT / "Client/sdk/game/CGameModelQuery.h",
                    ROOT / "Client/sdk/game/CModelInfoLookup.h", ROOT / "Client/sdk/game/CGameModelVisibleTime.h",
+                   ROOT / "Client/sdk/game/CModelInfoBounds.h", ROOT / "Client/sdk/game/CLocalPlayerPool.h",
                    ROOT / "Shared/mods/deathmatch/logic/lua/CLuaMultiReturn.h", engine_defs, *managers, ROOT / "Shared/sdk/CMatrix.h",
                    lua_callback, catalog_fixture, lua_dll, lua_lib, *(ROOT / "vendor/lua/src" / h for h in ("lua.h", "luaconf.h", "lauxlib.h"))]
         record = {"success": True, "checks": checks, "abstractMethods": outstanding, "normalObjects": str(object_dir), "normalObjectCount": len(objects),

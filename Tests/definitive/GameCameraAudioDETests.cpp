@@ -5,6 +5,7 @@
 #include "../../Client/game_de/CCameraTransitionDE.h"
 #include "../../Client/game_de/CPoolsDE.h"
 #include "../../Client/game_de/CModelInfoRequestDE.h"
+#include "../../Client/game_de/CStreamingDE.h"
 #include <CMatrix.h>
 #include <array>
 #include <cstdio>
@@ -23,6 +24,8 @@ extern "C" __declspec(dllimport) bool                         CanUseVehicleModel
 extern "C" __declspec(dllimport) bool                         ModelMetadataMatches(CGame* game, DWORD model, MtaGame::ModelKind kind);
 extern "C" __declspec(dllimport) bool                         CheckLuaPedCatalog(CGame* game, bool includeCustom, const unsigned* expected, std::size_t count);
 extern "C" __declspec(dllimport) bool                         CheckModelVisibleTime(CGame* game, DWORD id, int expectedOn, int expectedOff);
+extern "C" __declspec(dllimport) bool                         ReadClientModelBounds(CGame* game, DWORD model, CBoundingBox* output);
+extern "C" __declspec(dllimport) MtaGame::CLocalPlayerPool* FindSelectedPool(CPools* pools);
 
 namespace
 {
@@ -38,8 +41,26 @@ namespace
     class Pools final : public CPoolsDE
     {
     public:
-        explicit Pools(NativeGameTimingAccess& owner) : CPoolsDE(owner) {}
+        explicit Pools(NativeGameTimingAccess& owner, LocalPlayerFactory* factory = nullptr) : CPoolsDE(owner, factory) {}
 #include "Pools.generated.inl"
+    };
+
+    struct Streaming final : CStreamingDE
+    {
+        explicit Streaming(NativeStreamingModelAccess& owner) : CStreamingDE(owner) {}
+#include "Streaming.generated.inl"
+    };
+
+    struct DeferredPlayer final : CPoolsDE::LocalPlayerFactory
+    {
+        unsigned    attempts{};
+        ClockResult Create(CGame& game, CPoolsDE& pools, CPlayerPed*&) override
+        {
+            Check(game.GetPools() == &pools, "session passed the wrong player pool");
+            ++attempts;
+            return ClockResult::NotInitialized;
+        }
+        void Cancel() noexcept override { std::abort(); }
     };
 
     struct Transition final : CameraTransitionSource
@@ -128,6 +149,46 @@ namespace
                 ++current.generation;
             return modelStatus;
         }
+        ClockResult GetStartupStreaming(CStreaming*& out) noexcept override
+        {
+            out = skinStreaming;
+            return out ? ClockResult::Ok : ClockResult::NotInitialized;
+        }
+        ClockResult RequestStreamingModel(std::uint32_t slot, std::uint32_t flags) noexcept override
+        {
+            if (slot >= loaded.size() || flags != 0x16 || requests >= requested.size())
+                return ClockResult::InvalidArgument;
+            requested[requests++] = slot;
+            return ClockResult::Ok;
+        }
+        ClockResult LoadStreamingModels(bool priority) noexcept override
+        {
+            if (!priority || !requests)
+                return ClockResult::InvalidArgument;
+            loaded[requested[requests - 1]] = true;
+            return ClockResult::Ok;
+        }
+        ClockResult ReadStreamingModelLoaded(std::uint32_t slot, NativeModelLoadedReader::Value& out) noexcept override
+        {
+            if (slot >= loaded.size())
+                return ClockResult::InvalidArgument;
+            out.streamedIn = loaded[slot];
+            return ClockResult::Ok;
+        }
+        ClockResult ReadModelRender(std::uint32_t slot, std::uintptr_t& out) noexcept override
+        {
+            out = slot < loaded.size() && loaded[slot] ? modelIdentity : 0;
+            return ClockResult::Ok;
+        }
+        ClockResult ReadModelBounds(std::uint32_t slot, NativeModelBounds& out) noexcept override
+        {
+            if (slot != 0)
+                return ClockResult::NotInitialized;
+            out = {{-1, -2, -3}, {1, 2, 3}, {0, 0, 1}, 4.0f, true};
+            if (replaceOnBounds)
+                ++modelIdentity;
+            return ClockResult::Ok;
+        }
         ClockResult ReadModelArchiveAllocated(std::uint32_t, bool& out) noexcept override
         {
             ++archiveReads;
@@ -156,18 +217,21 @@ namespace
                 duringTimeRead();
             return timeStatus;
         }
-        ClockResult ProbePedPoolHandle(std::uint32_t handle, bool& present, NativePedPoolReader::Value&) noexcept override
+        ClockResult ReadLocalPlayerAddress(std::uintptr_t& address) noexcept override
         {
-            if (handle != 1)
-                return ClockResult::InvalidArgument;
             ++localPedLookups;
-            present = false;
+            address = 1234;  // selected actor has no registered SDK wrapper in this host
             if (retireDuringLookup)
                 ++current.generation;
             return ClockResult::Ok;
         }
 
         NativeGameConstructorServices current;
+        CStreaming*                   skinStreaming{};
+        bool                          replaceOnBounds{};
+        std::array<bool, 8>           loaded{};
+        std::array<DWORD, 2>          requested{};
+        unsigned                      requests{};
         unsigned                      assignmentResets = 0, propertyResets = 0;
         bool                          retireDuringPropertyReset = false;
         ClockResult                   propertyResetStatus = ClockResult::Ok;
@@ -258,11 +322,18 @@ namespace
         Game(Args&&... args) : CGameClientServicesDE(std::forward<Args>(args)...)
         {
         }
+        using CGameDE::BindModelInfoFactory;
         using CGameDE::BindModelInfoStore;
         using CGameObjectGroupResetDE::RestoreDefaultObjectGroupProperties;
         using CGameObjectGroupResetDE::RestoreObjectModelGroups;
         std::uint32_t fileCount = 2, firstTxd = 2;
-        std::uint32_t GetCountOfAllFileIDs() override { return fileCount; }
+        unsigned      fileCountReads{}, changeOnFileCountRead{};
+        std::uint32_t GetCountOfAllFileIDs() override
+        {
+            if (++fileCountReads == changeOnFileCountRead)
+                ++fileCount;
+            return fileCount;
+        }
         std::uint32_t GetBaseIDforTXD() override { return firstTxd; }
 #include "Game.generated.inl"
     };
@@ -285,6 +356,14 @@ namespace
             return timed;
         }
         bool timed = true;
+    };
+
+    struct CountedSkin final : Model
+    {
+        using Model::Model;
+        unsigned increments{}, removals{};
+        void     IncrementNativeModelInterfaceReference() override { ++increments; }
+        void     RemoveNativeModelInterfaceReference() override { ++removals; }
     };
 
     struct LegacyGame final : CGame
@@ -439,6 +518,82 @@ namespace
         owner.retireDuringArchiveRead = false;
     }
 
+    void CheckColdModelProviders(Game& session, Game& otherGame, Access& owner)
+    {
+        session.fileCount = session.firstTxd = 16;
+        owner.modelType = eModelInfoType::PED;
+        owner.allocated = owner.typePresent = true;
+        CGame&   game = session;
+        auto     candidate = std::make_shared<Model>(11, owner, session);
+        unsigned attempts{};
+        session.BindModelInfoFactory(11,
+                                     [&]
+                                     {
+                                         // A change on the final validation must refuse. On retry, any
+                                         // extra callback during publication would change the layout again.
+                                         session.changeOnFileCountRead = session.fileCountReads + (++attempts == 1 ? 1 : 2);
+                                         return candidate;
+                                     });
+        Check(Refused([&] { game.GetModelInfo(11); }) && session.fileCount == 17, "factory published a model after its file layout changed");
+        session.fileCount = 16;
+        Check(game.GetModelInfo(11) == candidate.get() && session.fileCount == 16 && attempts == 2,
+              "model publication queried the layout again after validation or retained the failed candidate");
+        session.changeOnFileCountRead = 0;
+        Streaming streaming(owner);
+        owner.skinStreaming = &streaming;
+        auto     cj = std::make_shared<CountedSkin>(0, owner, session);
+        unsigned cjCalls{}, skinCalls{};
+        session.BindModelInfoFactory(0,
+                                     [&]
+                                     {
+                                         ++cjCalls;
+                                         Check(Refused([&] { game.GetModelInfo(0); }), "recursive lookup exposed an unfinished CJ wrapper");
+                                         return cj;
+                                     });
+        session.BindModelInfoFactory(7,
+                                     [&]
+                                     {
+                                         ++skinCalls;
+                                         return std::make_shared<CountedSkin>(7, owner, skinCalls == 1 ? otherGame : session);
+                                     });
+        Check(ModelMetadataMatches(&game, 0, MtaGame::ModelKind::Player) && !cjCalls, "enumerating the catalog created CJ");
+        Check(CanUsePlayerModel(&game, 0) && cjCalls == 1 && game.GetModelInfo(0) == cj.get(), "the normal client lookup failed to construct CJ once");
+        Check(Refused([&] { cj->ModelAddRef(BLOCKING, "CJ"); }) && !cj->GetRefCount() && !owner.requests && skinCalls == 1,
+              "CJ retained a model from a different session");
+        cj->ModelAddRef(BLOCKING, "CJ");
+        Check(owner.requests == 2 && owner.requested == std::array<DWORD, 2>{7, 0} && cj->IsLoaded() && cj->GetRefCount() == 1 && cj->increments == 1,
+              "cold CJ acquisition missed skin 7, blocking completion or the backing reference");
+        cj->ModelAddRef(BLOCKING, "CJ");
+        cj->RemoveRef();
+        cj->RemoveRef();
+        Check(cj->GetRefCount() == 0 && cj->increments == 1 && !cj->removals && skinCalls == 2 && cjCalls == 1 && owner.requests == 2,
+              "repeated acquisition rebuilt CJ or released its permanent native reference");
+        CBoundingBox bounds{};
+        Check(ReadClientModelBounds(&game, 0, &bounds) && bounds.vecBoundMin == CVector(-1, -2, -3) && bounds.fRadius == 4,
+              "client DLL missed the loaded model's collision bounds");
+        bounds.fRadius = -1;
+        owner.replaceOnBounds = true;
+        Check(!ReadClientModelBounds(&game, 0, &bounds) && bounds.fRadius == -1, "bounds crossed an allocation change");
+        owner.replaceOnBounds = false;
+        Check(!ReadClientModelBounds(&game, 7, &bounds) && bounds.fRadius == -1, "a refused collider reached a client");
+        auto winner = std::make_shared<Model>(8, owner, session);
+        session.BindModelInfoFactory(8,
+                                     [&]
+                                     {
+                                         session.BindModelInfoStore({winner}, 8);
+                                         return std::make_shared<Model>(8, owner, session);
+                                     });
+        Check(game.GetModelInfo(8) == winner.get(), "a late factory result replaced an established row");
+        session.BindModelInfoFactory(9,
+                                     [&]
+                                     {
+                                         ++owner.current.generation;
+                                         return std::make_shared<Model>(9, owner, session);
+                                     });
+        Check(Refused([&] { game.GetModelInfo(9); }) && Refused([&] { game.GetModelInfo(0); }), "retired session published a model factory result");
+        owner.skinStreaming = nullptr;
+    }
+
     void CheckModelDirectory(Game& selected, Game& foreign, Access& owner)
     {
         CGame& game = selected;
@@ -571,7 +726,8 @@ int main(int argc, char** argv)
         const NativeGameTimingReader       timing;
         const NativeStreamingFileIdsReader streaming;
         const NativeGameStateReader        state;
-        Pools                              pools(owner);
+        DeferredPlayer                     deferredPlayer;
+        Pools                              pools(owner, &deferredPlayer);
         Transition                         transition;
         Camera                             camera(pools, owner, transition);
         SoundManager                       manager, otherManager;
@@ -698,10 +854,10 @@ int main(int argc, char** argv)
         Check(owner.assignmentResets == 1 && owner.propertyResets == 2, "retry replayed model assignment restoration");
         CheckModelDirectory(prepared, first, owner);
         Check(bound.GetPools() == &pools, "prepared game lost its pools");
-        Check(bound.GetPedContext() == nullptr && owner.localPedLookups == 1, "local player fallback missed the camera's pool");
+        Check(bound.GetPedContext() == nullptr && owner.localPedLookups == 2, "local player fallback missed the camera's pool");
         auto* ped = static_cast<CPed*>(identity);
         bound.OnPedContextChange(ped);
-        Check(bound.GetPedContext() == ped && owner.localPedLookups == 1, "explicit ped context did not use its cache");
+        Check(bound.GetPedContext() == ped && owner.localPedLookups == 2, "explicit ped context did not use its cache");
         Check(bound.GetCamera() == &camera && bound.GetAudioEngine() == &audio && bound.GetAESoundManager() == &manager && bound.GetSettings() == &settings,
               "prepared lookup lost provider");
         owner.retireDuringPropertyReset = true;
@@ -715,7 +871,9 @@ int main(int argc, char** argv)
         const auto lookups = owner.localPedLookups;
         Check(!bound.InitLocalPlayer(client) && owner.localPedLookups == lookups, "expired game attempted local player binding");
         Check(!game.InitLocalPlayer(nullptr) && owner.localPedLookups == lookups, "null client performed a local player lookup");
-        Check(!game.InitLocalPlayer(client) && owner.localPedLookups == lookups + 1, "an empty registry claimed a local player");
+        Check(FindSelectedPool(game.GetPools()) == static_cast<MtaGame::CLocalPlayerPool*>(&pools), "the client DLL missed the selected-player pool");
+        Check(!game.InitLocalPlayer(client) && owner.localPedLookups == lookups + 2 && deferredPlayer.attempts == 1,
+              "normal local initialization failed to request a missing player exactly once");
         Check(Refused([&] { bound.GetPedContext(); }) && Refused([&] { bound.OnPedContextChange(ped); }), "expired game accepted a cached ped context");
         bound.OnPedContextChange(nullptr);
         Check(Refused([&] { bound.GetCamera(); }) && Refused([&] { bound.GetAudioEngine(); }) && Refused([&] { bound.GetAESoundManager(); }) &&
@@ -724,7 +882,7 @@ int main(int argc, char** argv)
         Game renewed(settings, camera, audio, timing, clock, owner, streaming, state, services);
         renewed.BindModelInfoStore({std::make_shared<Model>(0, owner, renewed), std::make_shared<Model>(1, owner, renewed)});
         owner.retireDuringLookup = true;
-        Check(Refused([&] { renewed.GetPedContext(); }) && owner.localPedLookups == lookups + 2, "ped lookup crossed game generations");
+        Check(Refused([&] { renewed.GetPedContext(); }) && owner.localPedLookups == lookups + 4, "ped lookup crossed game generations");
         Game modelSession(settings, camera, audio, timing, clock, owner, streaming, state, services);
         modelSession.BindModelInfoStore({std::make_shared<Model>(0, owner, modelSession), std::make_shared<Model>(1, owner, modelSession)});
         owner.retireDuringModelRead = true;
@@ -744,6 +902,9 @@ int main(int argc, char** argv)
         owner.retireDuringPlayerModelRead = true;
         const auto playerReads = owner.playerModelReads;
         Check(!isPlayer(0) && !isPlayer(0) && owner.playerModelReads == playerReads + 1, "a retired stock model observation reached Deathmatch or was reused");
+        owner.retireDuringPlayerModelRead = false;
+        Game coldSession(settings, camera, audio, timing, clock, owner, streaming, state, services);
+        CheckColdModelProviders(coldSession, first, owner);
         std::printf("Passed %u DE game service checks\n", checks);
         return 0;
     }

@@ -28,7 +28,7 @@ if (-not $visualStudio) { throw 'Visual Studio x64 tools are required.' }
 $developerCommand = Join-Path $visualStudio 'Common7/Tools/VsDevCmd.bat'
 $outputRoot = Join-Path $taskRoot ('Build/mta-game-de-module/' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $outputRoot | Out-Null
-$sourceNames = @('Client/sdk/core/DefinitiveLocalPlayerSample.h', 'Client/sdk/game/CGameLocalPlayerSample.h', 'Client/sdk/game/CGameAdapter.h', 'Client/game_de/GameAdapter.cpp', 'Client/game_de/ControllerSnapshot.h',
+$sourceNames = @('Client/sdk/core/DefinitiveLocalPlayerSample.h', 'Client/sdk/game/CGameLocalPlayerSample.h', 'Client/game_de/CLocalPlayerSampleHandleDE.h','Client/sdk/game/CGameAdapter.h', 'Client/game_de/GameAdapter.cpp', 'Client/game_de/ControllerSnapshot.h',
     'Client/sdk/multiplayer/CRemoteDataStorage.h', 'Client/sdk/multiplayer/CRemoteDataStorageImpl.h', 'Client/game_de/RemoteDataStorage.h',
     'Client/sdk/game/Common.h', 'Shared/sdk/SharedUtil.Defines.h',
     'Client/sdk/game/CStats.h', 'Client/sdk/game/CWeaponInfo.h', 'Shared/sdk/Common.h',

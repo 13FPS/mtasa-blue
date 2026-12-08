@@ -9,6 +9,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <game/CModelInfoBounds.h>
 #include <game/CModelInfoLookup.h>
 #include <game/CBike.h>
 #include <game/CBikeHandlingEntry.h>
@@ -3601,7 +3602,7 @@ bool CClientVehicle::IsInWater()
 {
     if (m_pModelInfo)
     {
-        CBoundingBox* pBoundingBox = m_pModelInfo->GetBoundingBox();
+        const auto pBoundingBox = MtaGame::ReadModelBounds(g_pGame, GetModel(), m_pModelInfo);
         if (pBoundingBox)
         {
             CVector vecMin = pBoundingBox->vecBoundMin;
@@ -3627,7 +3628,7 @@ float CClientVehicle::GetDistanceFromGround()
     GetPosition(vecPosition);
     float fGroundLevel = static_cast<float>(g_pGame->GetWorld()->FindGroundZFor3DPosition(&vecPosition));
 
-    CBoundingBox* pBoundingBox = m_pModelInfo->GetBoundingBox();
+    const auto pBoundingBox = m_pModelInfo ? MtaGame::ReadModelBounds(g_pGame, GetModel(), m_pModelInfo) : std::nullopt;
     if (pBoundingBox)
         fGroundLevel -= pBoundingBox->vecBoundMin.fZ + pBoundingBox->vecBoundOffset.fZ;
 
@@ -3657,7 +3658,7 @@ bool CClientVehicle::IsOnGround()
     if (!m_pModelInfo)
         return m_bIsOnGround;
 
-    CBoundingBox* bbox = m_pModelInfo->GetBoundingBox();
+    const auto bbox = MtaGame::ReadModelBounds(g_pGame, GetModel(), m_pModelInfo);
     if (!bbox)
         return m_bIsOnGround;
 
@@ -4476,19 +4477,10 @@ CBikeHandlingEntry* CClientVehicle::GetBikeHandlingData()
 
 CSphere CClientVehicle::GetWorldBoundingSphere()
 {
-    CSphere     sphere;
-    CModelInfo* pModelInfo = g_pGame->GetModelInfo(GetModel());
-    if (pModelInfo)
-    {
-        CBoundingBox* pBoundingBox = pModelInfo->GetBoundingBox();
-        if (pBoundingBox)
-        {
-            sphere.vecPosition = pBoundingBox->vecBoundOffset;
-            sphere.fRadius = pBoundingBox->fRadius;
-        }
-    }
-    sphere.vecPosition += GetStreamPosition();
-    return sphere;
+    const auto bounds = MtaGame::ReadModelBounds(g_pGame, GetModel());
+    if (bounds)
+        return CSphere(GetStreamPosition() + bounds->vecBoundOffset, bounds->fRadius);
+    return CSphere(GetStreamPosition(), 0.0f);
 }
 
 // Currently, this should only be called if the local player is, or was just in the vehicle

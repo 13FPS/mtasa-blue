@@ -3,7 +3,7 @@
 # Focused actual ped/player composition, with unchanged inherited code linked only.
 [CmdletBinding()]
 # The composed DE owner requires 64-bit pointers. Explicit x86 remains available for ABI diagnostics.
-param([ValidateNotNullOrEmpty()][ValidateSet('x86','x64')][string[]]$Architectures=@('x64'))
+param([ValidateNotNullOrEmpty()][ValidateSet('x86','x64')][string[]]$Architectures=@('x64'),[string]$GameDeDll)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $taskRoot=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
@@ -17,7 +17,7 @@ foreach($name in @('TEMP','TMP','VCToolsInstallDir','INCLUDE','LIB','LIBPATH','P
 $markers=@('localPlayerCompositionSdkTested','localPlayerCompositionSingleBaseTested','localPlayerCompositionOwnerTested','localPlayerCompositionDispatchTested','localPlayerCompositionPureSurfaceTested')
 $record=[ordered]@{schema='mta_local_player_composition_sdk_tests_v1';directory=$outputRoot;success=$false;recordedAt=[DateTimeOffset]::Now.ToString('o');
     sourceHashes=@();sourcesUnchanged=$true;generatedFixture=$null;results=@();failure=$null;scratchDirectory=$scratchRoot;scratchRemoved=$false;
-    scope='Actual abstract ped/player composition, same-owner intelligence and task manager, one shared SDK identity, representative inherited dispatch and 91 pure omission probes. Explicit doubles only.';
+    scope='Actual abstract ped/player composition, weapon slots, ped sound, model base distance, same-owner intelligence and task manager, shared SDK identity and 87 pure omission probes. Explicit doubles only.';
     nativeEngineCodeExecuted=$false;gameLaunched=$false;gameAttached=$false;installationChanged=$false;completeCGameReady=$false;completePedReady=$false;fullMtaReady=$false;productionFactoryPublished=$false}
 foreach($marker in $markers){$record[$marker]=$false}
 function Sha([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
@@ -118,10 +118,24 @@ try {
         }
         $compiler=Join-Path $env:VCToolsInstallDir "bin/Hostx64/$architecture/cl.exe"
         $exe=Join-Path $directory 'local_player_composition_sdk_tests.exe'
-        $arguments=@('/nologo','/std:c++17','/EHsc','/W4','/WX','/O2','/MD','/DWIN32','/DNOMINMAX','/DWIN32_LEAN_AND_MEAN',
+        $compileFlags=@()
+        $importLibraries=@()
+        $expectedChecks=119
+        if ($GameDeDll) {
+            if ($architecture -ne 'x64') { throw 'The supplied Game DE module requires the x64 fixture.' }
+            $module=(Resolve-Path -LiteralPath $GameDeDll).Path
+            $import=(Resolve-Path -LiteralPath ([IO.Path]::ChangeExtension($module,'lib'))).Path
+            $copy=Join-Path $directory 'game_de.dll'
+            Copy-Item -LiteralPath $module -Destination $copy
+            $record['normalAdapter']=[ordered]@{path=$module;sha256=(Sha $copy);importLibrary=$import;importSha256=(Sha $import)}
+            $compileFlags=@('/DMTA_TEST_LOCAL_PLAYER_ADAPTER')
+            $importLibraries=@($import)
+            $expectedChecks+=7
+        }
+        $arguments=$compileFlags+@('/nologo','/std:c++17','/EHsc','/W4','/WX','/O2','/MD','/DWIN32','/DNOMINMAX','/DWIN32_LEAN_AND_MEAN',
             ('/I'+(Join-Path $taskRoot 'Shared/sdk')),('/I'+(Join-Path $taskRoot 'Client/sdk')),('/I'+$scratchRoot),
             (Join-Path $PSScriptRoot 'LocalPlayerCompositionSdkTests.cpp'))+@($productionSources|ForEach-Object{Join-Path $taskRoot $_})+
-            @(('/Fo'+$scratchRoot+[IO.Path]::DirectorySeparatorChar),('/Fd'+(Join-Path $scratchRoot 'compiler.pdb')),('/Fe'+$exe),'/link','bcrypt.lib')
+            @(('/Fo'+$scratchRoot+[IO.Path]::DirectorySeparatorChar),('/Fd'+(Join-Path $scratchRoot 'compiler.pdb')),('/Fe'+$exe),'/link','bcrypt.lib')+$importLibraries
         $result=[ordered]@{architecture=$architecture;environment=$environment;compile=$null;test=$null;checks=0;pointerBits=$null;executable=$exe;executableSha256=$null}
         $record.results+=@($result)
         $result.compile=RunOwned $compiler $arguments $directory 'compile' 60000
@@ -135,9 +149,9 @@ try {
         $result['localPlayerCompositionSingleBaseTested']=$stdout.Contains('Actual local player composition single base fixture completed')
         $result['localPlayerCompositionOwnerTested']=$stdout.Contains('Actual local player composition owner admission fixture completed')
         $result['localPlayerCompositionDispatchTested']=$stdout.Contains('Actual local player composition inherited dispatch fixture completed')
-        $result['localPlayerCompositionPureSurfaceTested']=$stdout.Contains('All 90 local player SDK methods and one backend hook remain abstract')
+        $result['localPlayerCompositionPureSurfaceTested']=$stdout.Contains('All 86 local player SDK methods and one backend hook remain abstract')
         $bits=if($architecture -eq 'x86'){32}else{64}
-        if($result.test.exitCode -ne 0 -or $result.test.timedOut -or $result.checks -ne 63 -or $result.pointerBits -ne $bits){throw "$architecture composition SDK checks failed."}
+        if($result.test.exitCode -ne 0 -or $result.test.timedOut -or $result.checks -ne $expectedChecks -or $result.pointerBits -ne $bits){throw "$architecture composition SDK checks failed."}
         foreach($marker in $markers){if(-not $result[$marker]){throw "$architecture required marker missing: $marker"}}
     }
     foreach($marker in $markers){$record[$marker]=@($record.results|Where-Object{-not $_[$marker]}).Count -eq 0}

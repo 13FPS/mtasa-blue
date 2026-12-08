@@ -20,6 +20,7 @@
 #include <game/CGarages.h>
 #include <game/CHandlingEntry.h>
 #include <game/CHandlingManager.h>
+#include <game/CModelInfoBounds.h>
 #include <game/CPlayerInfo.h>
 #include <game/CRopes.h>
 #include <game/CSettings.h>
@@ -546,104 +547,42 @@ bool CStaticFunctionDefinitions::GetElementInterior(CClientEntity& Entity, unsig
     return true;
 }
 
-bool CStaticFunctionDefinitions::GetElementBoundingBox(CClientEntity& Entity, CVector& vecMin, CVector& vecMax)
+static std::optional<CBoundingBox> GetElementModelBounds(CClientEntity& entity)
 {
-    CModelInfo* pModelInfo = NULL;
-    switch (Entity.GetType())
+    switch (entity.GetType())
     {
         case CCLIENTPED:
         case CCLIENTPLAYER:
-        {
-            CClientPed& Ped = static_cast<CClientPed&>(Entity);
-            pModelInfo = g_pGame->GetModelInfo(Ped.GetModel());
-            break;
-        }
+            return MtaGame::ReadModelBounds(g_pGame, static_cast<CClientPed&>(entity).GetModel());
         case CCLIENTVEHICLE:
-        {
-            CClientVehicle& Vehicle = static_cast<CClientVehicle&>(Entity);
-            pModelInfo = g_pGame->GetModelInfo(Vehicle.GetModel());
-            break;
-        }
+            return MtaGame::ReadModelBounds(g_pGame, static_cast<CClientVehicle&>(entity).GetModel());
         case CCLIENTOBJECT:
         case CCLIENTWEAPON:
-        {
-            CClientObject& Object = static_cast<CClientObject&>(Entity);
-            pModelInfo = g_pGame->GetModelInfo(Object.GetModel());
-            break;
-        }
+            return MtaGame::ReadModelBounds(g_pGame, static_cast<CClientObject&>(entity).GetModel());
         case CCLIENTBUILDING:
-        {
-            CClientBuilding& building = static_cast<CClientBuilding&>(Entity);
-            pModelInfo = g_pGame->GetModelInfo(building.GetModel());
-            break;
-        }
+            return MtaGame::ReadModelBounds(g_pGame, static_cast<CClientBuilding&>(entity).GetModel());
+        default:
+            return std::nullopt;
     }
+}
 
-    if (pModelInfo)
-    {
-        CBoundingBox* pBoundingBox = pModelInfo->GetBoundingBox();
-        if (pBoundingBox)
-        {
-            vecMin = pBoundingBox->vecBoundMin;
-            vecMin.fX += pBoundingBox->vecBoundOffset.fX;
-            vecMin.fY += pBoundingBox->vecBoundOffset.fY;
-            vecMin.fZ += pBoundingBox->vecBoundOffset.fZ;
-
-            vecMax = pBoundingBox->vecBoundMax;
-            vecMax.fX += pBoundingBox->vecBoundOffset.fX;
-            vecMax.fY += pBoundingBox->vecBoundOffset.fY;
-            vecMax.fZ += pBoundingBox->vecBoundOffset.fZ;
-
-            return true;
-        }
-    }
-
-    return false;
+bool CStaticFunctionDefinitions::GetElementBoundingBox(CClientEntity& Entity, CVector& vecMin, CVector& vecMax)
+{
+    const auto bounds = GetElementModelBounds(Entity);
+    if (!bounds)
+        return false;
+    vecMin = bounds->vecBoundMin + bounds->vecBoundOffset;
+    vecMax = bounds->vecBoundMax + bounds->vecBoundOffset;
+    return true;
 }
 
 bool CStaticFunctionDefinitions::GetElementRadius(CClientEntity& Entity, float& fRadius)
 {
-    CModelInfo* pModelInfo = NULL;
-    switch (Entity.GetType())
-    {
-        case CCLIENTPED:
-        case CCLIENTPLAYER:
-        {
-            CClientPed& Ped = static_cast<CClientPed&>(Entity);
-            pModelInfo = g_pGame->GetModelInfo(Ped.GetModel());
-            break;
-        }
-        case CCLIENTVEHICLE:
-        {
-            CClientVehicle& Vehicle = static_cast<CClientVehicle&>(Entity);
-            pModelInfo = g_pGame->GetModelInfo(Vehicle.GetModel());
-            break;
-        }
-        case CCLIENTOBJECT:
-        case CCLIENTWEAPON:
-        {
-            CClientObject& Object = static_cast<CClientObject&>(Entity);
-            pModelInfo = g_pGame->GetModelInfo(Object.GetModel());
-            break;
-        }
-        case CCLIENTBUILDING:
-        {
-            CClientBuilding& Building = static_cast<CClientBuilding&>(Entity);
-            pModelInfo = g_pGame->GetModelInfo(Building.GetModel());
-            break;
-        }
-    }
-    if (pModelInfo)
-    {
-        CBoundingBox* pBoundingBox = pModelInfo->GetBoundingBox();
-        if (pBoundingBox)
-        {
-            fRadius = pBoundingBox->fRadius;
-            return true;
-        }
-    }
-
-    return false;
+    const auto bounds = GetElementModelBounds(Entity);
+    if (!bounds)
+        return false;
+    fRadius = bounds->fRadius;
+    return true;
 }
 
 CClientEntity* CStaticFunctionDefinitions::GetElementAttachedTo(CClientEntity& Entity)
@@ -659,6 +598,7 @@ CClientEntity* CStaticFunctionDefinitions::GetElementAttachedTo(CClientEntity& E
 }
 
 bool CStaticFunctionDefinitions::GetElementDistanceFromCentreOfMassToBaseOfModel(CClientEntity& Entity, float& fDistance)
+try
 {
     switch (Entity.GetType())
     {
@@ -686,6 +626,11 @@ bool CStaticFunctionDefinitions::GetElementDistanceFromCentreOfMassToBaseOfModel
         }
     }
 
+    return false;
+}
+catch (const std::runtime_error&)
+{
+    // The actor or its collision model can retire during the SDK read.
     return false;
 }
 

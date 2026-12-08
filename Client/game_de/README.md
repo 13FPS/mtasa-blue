@@ -26,15 +26,24 @@ shadow and FOV setters. A prepared game checks its generation before returning
 any of these services. The SDK's nonthrowing pool getter returns null for an
 expired generation. Cached player context also expires with its game.
 
-`InitLocalPlayer` associates the Deathmatch entity with its existing player at
-pool reference 1. The session owns the player's registration and model directory.
+`InitLocalPlayer` associates the Deathmatch entity with the player selected
+by the current DE player-info service. The session can supply a typed factory
+when the pool has no SDK player for that actor. Registration checks the actor
+again after construction. A refused association withdraws the new registration.
+The session owns the retained wrapper through retirement. Deathmatch retains
+a cleanup handle to the accepting pool. It can release its own row and stored
+client pointer after the native generation expires. Core key binds and mouse
+steering use the same local actor lookup.
 `CGame::InitLocalPlayer` now takes the common `CClientEntity*` so the client
 compiler performs the ped-to-entity conversion. Its virtual slot and pointer
 layout are unchanged in the x86 and x64 builds. External source overrides
 need the updated parameter type.
 `GetModelInfo` checks the slot, owning game and validity of each borrowed model.
-The session can publish individual ranges of stable model wrappers. Stock
-model classification uses the existing model bank and checks the current
+The session can publish individual ranges of stable model wrappers or register
+a constructor for a particular slot. Deathmatch can then request model 0 and
+its dependency, skin 7, through the ordinary `GetModelInfo` route. A failed
+construction can be retried. Stock model classification uses the existing
+model bank and checks the current
 owner. The Lua player-model catalog can enumerate a stock skin at this stage.
 Creating a player, object or vehicle requires a published SDK wrapper.
 
@@ -47,8 +56,16 @@ a fresh sample, the adapter expires the observation after one second. The
 receipt identifies the generation and sequence Core accepted. When GTA reloads
 a save, the next mission script resumes that sequence in the same generation
 after the previous publisher thread exits. Deathmatch player
-creation still requires a typed player registered with the pool and a complete
-model wrapper for its skin.
+creation still requires the retail session to supply a concrete player and
+complete wrappers for its skin and streaming dependencies. The stock CJ model
+has 12 abstract SDK methods. These cover raw flags, texture dictionaries,
+alpha writes and resets, numeric voice metadata and forced unloading. The
+SDK player has 86 abstract public methods and a physics repair hook. In the
+local constructor, a player already on skin 0 requires a working landing
+flag setter before Deathmatch configures its fighting style or movement.
+The player can retain its SDK weapon slots and ped sound service. Slot lookup
+checks the selected actor, and voice reset restores the type and ID captured
+from that actor when its sound service was bound.
 
 The model's alpha-transparency getter uses its draw-last flag. Changing or
 restoring transparency needs a write that changes only alpha on the same live
@@ -141,8 +158,8 @@ stand in for the loader operands.
 
 MTA's existing per-game diagnostic reference, lazy ped context and three typed
 handler registrations also live in `CGameDE`. A missing local context resolves
-through the actual virtual pool service and reference 1; registrations alone do
-not install or dispatch engine hooks. Both game backends share the jetpack weapon
+through the current player's pool row on each DE lookup. An explicit ped context
+is retained until cleared. Both game backends share the jetpack weapon
 permission policy. Its storage starts disabled, matching the classic factory's
 `ZERO_ON_NEW` allocation and making that initialization explicit for both
 backends while preserving the classic member's size and alignment.

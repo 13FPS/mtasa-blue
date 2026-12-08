@@ -12,6 +12,8 @@
 #include <type_traits>
 #include <utility>
 
+class CPlayerPed;
+
 namespace mta::game_de
 {
     // This is an internal enclosing-factory seam, not AddPed, a player factory,
@@ -77,6 +79,20 @@ namespace mta::game_de
         template <class... Args>
         ClockResult Create(std::uint32_t handle, CClientEntity* client, Args&&... args)
         {
+            return CreateForHandle(handle, client, false, std::forward<Args>(args)...);
+        }
+
+        template <class... Args>
+        ClockResult CreateLocalPlayer(std::uint32_t handle, CClientEntity* client, Args&&... args)
+        {
+            static_assert(std::is_base_of_v<CPlayerPed, ConcretePed>, "local registration requires a complete SDK player");
+            return CreateForHandle(handle, client, true, std::forward<Args>(args)...);
+        }
+
+    private:
+        template <class... Args>
+        ClockResult CreateForHandle(std::uint32_t handle, CClientEntity* client, bool localPlayer, Args&&... args)
+        {
             Operation operation(inOperation);
             if (!operation || state.phase != Phase::Fresh)
                 return ClockResult::Busy;
@@ -97,6 +113,8 @@ namespace mta::game_de
                 return RefuseBeforeAcquire(result);
             if (!present)
                 return RefuseBeforeAcquire(ClockResult::NotInitialized);
+            if (localPlayer && (result = poolRegistry.CheckLocalPlayerAddress(before.nativePed)) != ClockResult::Ok)
+                return RefuseBeforeAcquire(result);
             result = owner.AcquirePedReference(handle, state.reference);
             if (result != ClockResult::Ok)
                 return RefuseBeforeAcquire(result);
@@ -121,7 +139,7 @@ namespace mta::game_de
             if (!poolRegistry.HasExactBorrowedPedBinding(*wrapper, state.reference))
                 return Abort(ClockResult::OwnerConflict);
             state.phase = Phase::Registering;
-            result = poolRegistry.BindBorrowedPed(*wrapper, client, registration);
+            result = poolRegistry.BindBorrowedPed(*wrapper, client, registration, localPlayer);
             if (result != ClockResult::Ok)
                 return Abort(result);
             state.registered = true;
@@ -129,6 +147,7 @@ namespace mta::game_de
             return ClockResult::Ok;
         }
 
+    public:
         // Only the registry can publish this object after fresh native/token
         // checks. There is deliberately no unchecked cached-pointer getter.
         ClockResult Read(CPed*& output) noexcept

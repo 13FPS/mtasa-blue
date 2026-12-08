@@ -9,6 +9,7 @@
 // Pool SDK headers use the shared vector constants normally supplied by the
 // classic PCH; the DE backend must provide that dependency explicitly.
 #include <SharedUtil.Defines.h>
+#include <game/CLocalPlayerPool.h>
 #include <game/CPools.h>
 #include <game/CWeaponStatManager.h>
 
@@ -44,6 +45,49 @@ namespace mta::game_de
         std::move(models.begin(), models.end(), modelInfo.begin() + first);
     }
 
+    void CGameDE::BindModelInfoFactory(DWORD model, ModelInfoFactory create)
+    {
+        RequirePreparedServiceBinding("BindModelInfoFactory");
+        const auto count = GetCountOfAllFileIDs();
+        RequirePreparedServiceBinding("BindModelInfoFactory");
+        if (!create || model >= count)
+            throw std::invalid_argument("DE model factory requires a valid streaming slot and constructor");
+        if ((!modelInfo.empty() && (modelInfo.size() != count || modelInfo[model])) ||
+            !modelFactories.try_emplace(model, ModelFactoryEntry{std::move(create)}).second)
+            throw std::logic_error("DE model slot already has a provider or the streaming layout changed");
+    }
+
+    void CGameDE::MaterializeModel(DWORD model, DWORD fileCount)
+    {
+        auto entry = modelFactories.find(model);
+        if (entry == modelFactories.end() || entry->second.constructing)
+            throw std::runtime_error("DE GetModelInfo requires an available model provider for this session and slot");
+
+        // Another slot may be requested recursively. A cycle back to this slot
+        // must never expose a half-constructed wrapper or disable a later retry.
+        struct Construction
+        {
+            bool& active;
+            explicit Construction(bool& flag) : active(flag) { active = true; }
+            ~Construction() { active = false; }
+        } construction(entry->second.constructing);
+        auto candidate = entry->second.create();
+        RequirePreparedServiceBinding("GetModelInfo");
+        const auto currentCount = GetCountOfAllFileIDs();
+        RequirePreparedServiceBinding("GetModelInfo");
+        if (currentCount != fileCount || (!modelInfo.empty() && modelInfo.size() != fileCount))
+            throw std::runtime_error("DE streaming file layout changed while constructing a model");
+        if (!modelInfo.empty() && modelInfo[model])
+            return;  // A nested explicit publication already owns the slot.
+        if (!candidate || !candidate->BelongsToModelSlot(*this, NativeWrites(), model))
+            throw std::runtime_error("DE model provider did not return this session's requested model");
+        // The layout and owner have both been rechecked. Publish without a
+        // further SDK callback between that validation and the slot assignment.
+        if (modelInfo.empty())
+            modelInfo.resize(fileCount);
+        modelInfo[model] = std::move(candidate);
+    }
+
     CModelInfo* CGameDE::GetModelInfo(DWORD model, bool canBeInvalid)
     {
         RequirePreparedServiceBinding("GetModelInfo");
@@ -51,8 +95,10 @@ namespace mta::game_de
         RequirePreparedServiceBinding("GetModelInfo");
         if (model >= count)
             return nullptr;
-        if (modelInfo.size() != count || !modelInfo[model])
-            throw std::runtime_error("DE GetModelInfo requires a model wrapper published for this session and slot");
+        if (!modelInfo.empty() && modelInfo.size() != count)
+            throw std::runtime_error("DE streaming file layout changed after model publication");
+        if (modelInfo.empty() || !modelInfo[model])
+            MaterializeModel(model, count);
 
         auto*      selected = modelInfo[model].get();
         const bool valid = selected->IsValid();
@@ -71,7 +117,7 @@ namespace mta::game_de
             throw std::runtime_error("DE streaming file layout changed after model publication");
 
         bool matches = false;
-        if (!modelInfo.empty() && modelInfo[model])
+        if ((!modelInfo.empty() && modelInfo[model]) || (query == MtaGame::ModelQuery::RequireWrapper && modelFactories.count(model)))
         {
             auto* info = MtaGame::FindAvailableModelInfo(*this, model);
             auto* before = info ? info->GetInterface() : nullptr;
@@ -98,7 +144,7 @@ namespace mta::game_de
             return false;
 
         const bool published = !modelInfo.empty() && modelInfo[model];
-        auto*      row = published ? GetModelInfo(model) : nullptr;
+        auto*      row = published || (requireWrapper && modelFactories.count(model)) ? GetModelInfo(model) : nullptr;
         if (!row && (published || requireWrapper || model >= firstTxd))
             return false;
 
@@ -135,7 +181,7 @@ namespace mta::game_de
                 return false;
         }
         RequirePreparedServiceBinding("ReadModelVisibleTime");
-        if (!published && !modelInfo.empty() && modelInfo[model])
+        if (!row && !modelInfo.empty() && modelInfo[model])
             return false;
         output = next;
         return true;
@@ -414,10 +460,14 @@ namespace mta::game_de
             auto* pools = GetPools();
             if (!pools)
                 throw std::runtime_error("DE CGame ped context requires an available pool service");
-            auto* localPlayer = pools->GetPedFromRef(DWORD{1});
+            const bool followsCurrentPlayer = dynamic_cast<MtaGame::CLocalPlayerPool*>(pools) != nullptr;
+            auto*      localPlayer = MtaGame::GetLocalPlayerPed(pools);
             // The pool can complete its own lookup during a session change.
             // Recheck the game's generation before caching or returning it.
             RequirePreparedServiceBinding("GetPedContext");
+            // A save reload can select a new player without replacing Core.
+            if (followsCurrentPlayer)
+                return localPlayer;
             pedContext = localPlayer;
         }
         return pedContext;

@@ -73,6 +73,7 @@ namespace mta::game_de
         virtual void IncrementNativeModelInterfaceReference() = 0;
         virtual void RemoveNativeModelInterfaceReference() = 0;
         CStreaming&  RequireStreaming();
+        CGame&       GameSession() const noexcept { return game; }
 
     private:
         CGame&        game;

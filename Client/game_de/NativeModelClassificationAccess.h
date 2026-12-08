@@ -5,10 +5,19 @@
  ****************************************************************************/
 #pragma once
 #include "NativeModelClassificationCalls.h"
+#include <array>
 #include <string>
 #include <vector>
 namespace mta::game_de
 {
+    struct NativeModelBounds
+    {
+        std::array<float, 3> minimum{}, maximum{}, center{};
+        float                radius{};
+        bool                 present{};
+        std::uint8_t         collisionSlot{};
+    };
+
     class NativeModelClassificationAccess
     {
     public:
@@ -53,5 +62,6 @@ namespace mta::game_de
         // reference, deletion or adoption effects. The current owner journals
         // an entered write before acknowledging this optional capability.
         virtual ClockResult CopyStartupModelCollision(std::uint32_t, std::uint32_t) noexcept { return ClockResult::NotInitialized; }
+        virtual ClockResult ReadModelBounds(std::uint32_t, NativeModelBounds&) noexcept { return ClockResult::NotInitialized; }
     };
 }

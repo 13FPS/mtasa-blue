@@ -40,8 +40,10 @@ namespace mta::game_de
         bool                       IsFakePlane() override;
         bool                       IsTowableBy(CModelInfo* towingModel) override;
         bool                       GetTime(char& hourOn, char& hourOff) override;
+        CBoundingBox*              GetBoundingBox() override;
         float                      GetDistanceFromCentreOfMassToBaseOfModel() override;
         bool                       IsAlphaTransparencyEnabled() override;
+        bool                       GetIdeFlag(eModelIdeFlag flag) override;
         using CModelInfo::GetVoice;
         using CModelInfo::SetVoice;
         void GetVoice(const char** typeName, const char** voiceName) override;
@@ -72,6 +74,7 @@ namespace mta::game_de
         eModelInfoType                   QueryType() const;
         const std::uint32_t              model;
         NativeModelClassificationAccess& access;
+        CBoundingBox                     sampledBounds{};
     };
     static_assert(sizeof(DWORD) == sizeof(std::uint32_t));
     static_assert(std::is_abstract_v<CModelInfoDE> && std::is_base_of_v<CModelInfo, CModelInfoDE>);

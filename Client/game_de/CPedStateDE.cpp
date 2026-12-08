@@ -27,7 +27,7 @@ namespace mta::game_de
 
         if (voiceType)
             *voiceType = sound->GetVoiceTypeID();
-        if (voiceID)
+        if (voiceID && GetPedSound() == sound)
             *voiceID = sound->GetVoiceID();
     }
 
@@ -38,7 +38,10 @@ namespace mta::game_de
             return;
 
         sound->SetVoiceTypeID(voiceType);
-        sound->SetVoiceID(voiceID);
+        // A provider can lose its actor while applying the type. The remaining
+        // ID belongs to that same voice assignment.
+        if (GetPedSound() == sound)
+            sound->SetVoiceID(voiceID);
     }
 
     void CPedStateDE::GetVoice(const char** typeName, const char** voiceName) const

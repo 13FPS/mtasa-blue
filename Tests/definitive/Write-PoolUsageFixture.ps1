@@ -6,7 +6,7 @@ function Write-PoolUsageFixture([string]$RepositoryRoot,[string]$OutputPath) {
     $parent=Write-PedPoolRegistryFixture $RepositoryRoot $parentPath
     $text=[IO.File]::ReadAllText($parentPath).Replace('namespace pool_registry_fixture {','namespace pool_usage_fixture {')
     $text=$text.Replace('class Pools final : public mta::game_de::CPoolsDE','class Pools final : public mta::game_de::CPoolsUsageDE')
-    $text=$text.Replace(': CPoolsDE(owner){}',': CPoolsUsageDE(owner){}')
+    $text=$text.Replace(': CPoolsDE(owner,factory){}',': CPoolsUsageDE(owner,factory){}')
     $remove='(?m)^.*\b(?:GetEntity|GetClientEntity|GetPoolCapacity|GetNumberOfUsedSpaces)\([^\r\n]+\r?\n'
     if([regex]::Matches($text,$remove).Count -ne 4){throw 'The four newly inherited pool SDK methods are not unique.'}
     $text=[regex]::Replace($text,$remove,'')

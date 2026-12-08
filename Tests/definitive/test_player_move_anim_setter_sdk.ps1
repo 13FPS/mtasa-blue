@@ -2,7 +2,7 @@
 #requires -Version 7.0
 # Focused actual inherited movement setter; each module-reference case has an independent process.
 [CmdletBinding()]
-param()
+param([ValidateNotNullOrEmpty()][ValidateSet('x86','x64')][string[]]$Architectures = @('x86','x64'))
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $taskRoot=(Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
@@ -110,7 +110,7 @@ try {
     $visualStudio=[IO.File]::ReadAllText($discovery.stdout).Trim()
     if($discovery.exitCode -ne 0 -or $discovery.timedOut -or -not $visualStudio){throw 'MSVC x86/x64 tools are required.'}
     $developerCommand=Join-Path $visualStudio 'Common7/Tools/VsDevCmd.bat'
-    foreach($architecture in @('x86','x64')) {
+    foreach($architecture in $Architectures) {
         $directory=Join-Path $outputRoot $architecture
         [IO.Directory]::CreateDirectory($directory)|Out-Null
         $batch=Join-Path $directory 'capture-msvc.cmd'
@@ -150,7 +150,7 @@ try {
         foreach($marker in $markers){$result[$marker]=$true}
     }
     foreach($marker in $markers){$record[$marker]=@($record.results|Where-Object{-not $_[$marker]}).Count -eq 0}
-    $record.success=$record.results.Count -eq 2
+    $record.success=$record.results.Count -eq $Architectures.Count
 } catch {AddFailure ($_.Exception.ToString())}
 finally {
     foreach ($name in $previousEnvironment.Keys) {

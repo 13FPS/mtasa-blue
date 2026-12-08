@@ -46,6 +46,9 @@ namespace mta::game_de
         virtual ClockResult ReadPlayerDword(NativePlayerInfoDwordField, std::uint32_t&) noexcept { return ClockResult::NotInitialized; }
         virtual ClockResult ReadPlayerByte(NativePlayerInfoByteField, std::uint8_t&) noexcept { return ClockResult::NotInitialized; }
         virtual ClockResult SetPlayerCamDrunkLevel(std::uint8_t) noexcept { return ClockResult::NotInitialized; }
+        // A pool compares this immediate observation with its registered ped.
+        // The player-info owner retains the underlying lifetime.
+        virtual ClockResult ReadLocalPlayerAddress(std::uintptr_t&) noexcept { return ClockResult::NotInitialized; }
 
     protected:
         ~NativePlayerInfoAccess() = default;

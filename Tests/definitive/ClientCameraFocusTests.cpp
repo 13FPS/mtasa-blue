@@ -2,7 +2,9 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <functional>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <variant>
@@ -77,11 +79,14 @@ struct CClientVehicle : CClientStreamElement
     CClientVehicle() { type = CCLIENTVEHICLE; }
     unsigned reads = 0;
     float    heading = 1.5707964f;
+    std::function<void()> onRotation;
     void     GetRotationRadians(CVector& rotation)
     {
         if (!g_pMultiplayer)
             throw std::runtime_error("vehicle rotation converter unavailable");
         ++reads;
+        if (auto notify = std::exchange(onRotation, {}))
+            notify();
         rotation.fZ = heading;
     }
 };
@@ -116,6 +121,7 @@ struct CCamera
     eCamMode mode = MODE_NONE;
     int      style = 0;
     unsigned takes = 0;
+    std::function<void()> onTake;
     CCam*    otherRow = nullptr;
     unsigned reads = 0;
     unsigned GetActiveCam() { return reads++ && otherRow ? 1 : 0; }
@@ -126,6 +132,8 @@ struct CCamera
         mode = newMode;
         style = newStyle;
         ++takes;
+        if (auto notify = std::exchange(onTake, {}))
+            notify();
     }
     void TakeControl(CVector*, int) { controlled = nullptr; }
     void RestoreWithJumpCut() { controlled = nullptr; }
@@ -179,6 +187,8 @@ struct CClientCamera
     CClientEntity* m_pFocusedEntity = nullptr;
     CClientPlayer* m_pFocusedPlayer = nullptr;
     CEntity*       m_pFocusedGameEntity = nullptr;
+    std::uint64_t                m_focusRevision{};
+    std::optional<std::uint64_t> m_restoringFocus;
     bool           m_bFixed = false, m_bInvalidated = false;
     eCamMode       m_focusMode = MODE_NONE;
     bool           m_smoothFocusTransition = false;
@@ -432,6 +442,62 @@ int main()
                         Check(!f.player.refs && f.second.refs == 1 && !f.camera.m_pFocusedPlayer && f.sdk.controlled == &f.nextCar && f.sdk.takes == 1,
                               "an event's new target survived the outer request");
                     });
+    failures += Run("restore-retarget-during-control",
+                    [](Fixture& f)
+                    {
+                        f.first.game = &f.gameCar;
+                        f.second.game = &f.nextCar;
+                        f.sdk.onTake = [&] { f.camera.SetFocus(&f.second, MODE_FIXED); };
+                        f.camera.SetFocus(&f.first, MODE_CAM_ON_A_STRING);
+                        Check(f.sdk.takes == 2 && f.sdk.controlled == &f.nextCar && f.camera.m_pFocusedGameEntity == &f.nextCar &&
+                                  f.camera.m_pFocusedEntity == &f.second && f.first.refs == 0 && f.second.refs == 1,
+                              "outer control replaced the newer target");
+                    });
+    failures += Run("restore-same-binding-withdrawn",
+                    [](Fixture& f)
+                    {
+                        f.first.game = &f.gameCar;
+                        f.sdk.onTake = [&]
+                        {
+                            f.camera.RestoreEntity(&f.first);
+                            f.camera.InvalidateEntity(&f.first);
+                        };
+                        f.camera.SetFocus(&f.first, MODE_CAM_ON_A_STRING);
+                        Check(!f.camera.m_pFocusedGameEntity && !f.sdk.controlled && f.sdk.takes == 1 && f.first.refs == 1,
+                              "nested restore or stream-out published an incomplete target");
+                        f.first.game = &f.nextCar;
+                        f.camera.RestoreEntity(&f.first);
+                        Check(f.sdk.controlled == &f.nextCar && f.camera.m_pFocusedGameEntity == &f.nextCar && f.sdk.takes == 2,
+                              "the replacement could not restore after invalidation");
+                    });
+    failures +=
+        Run("restore-game-entity-replacement",
+            [](Fixture& f)
+            {
+                f.first.game = &f.gameCar;
+                f.sdk.onTake = [&] { f.first.game = &f.nextCar; };
+                f.camera.SetFocus(&f.first, MODE_CAM_ON_A_STRING);
+                Check(!f.camera.m_pFocusedGameEntity && !f.sdk.controlled && f.first.refs == 1, "an obsolete game entity remained the native or cached target");
+            });
+    failures +=
+        Run("restore-refusal-retry",
+            [](Fixture& f)
+            {
+                f.first.game = &f.gameCar;
+                f.sdk.onTake = [] { throw std::runtime_error("refused focus"); };
+                bool refused = false;
+                try
+                {
+                    f.camera.SetFocus(&f.first, MODE_CAM_ON_A_STRING);
+                }
+                catch (const std::runtime_error&)
+                {
+                    refused = true;
+                }
+                Check(refused && !f.camera.m_pFocusedGameEntity && !f.sdk.controlled && f.first.refs == 1, "failed setup left a native or cached target");
+                f.camera.RestoreEntity(&f.first);
+                Check(f.sdk.takes == 2 && f.camera.m_pFocusedGameEntity == &f.gameCar, "restore remained locked after a failure");
+            });
     failures += Run("fixed-camera-during-pulse",
                     [](Fixture& f)
                     {
@@ -472,6 +538,16 @@ int main()
                         g_pMultiplayer = false;
                         f.camera.DoPulse();
                         Check(f.first.reads == 1, "unpublished conversion service was not called");
+                    });
+    failures += Run("pulse-focus-withdrawn-during-rotation",
+                    [](Fixture& f)
+                    {
+                        f.first.game = &f.gameCar;
+                        f.camera.SetFocus(&f.first, MODE_CAM_ON_A_STRING);
+                        f.first.onRotation = [&] { f.camera.InvalidateEntity(&f.first); };
+                        f.camera.DoPulse();
+                        Check(!f.camera.m_pFocusedGameEntity && !f.camera.center && !f.sdk.controlled && f.first.refs == 1,
+                              "pulse accessed a game entity after rotation withdrew it");
                     });
     failures += Run("lua-ped-target",
                     [](Fixture& f)

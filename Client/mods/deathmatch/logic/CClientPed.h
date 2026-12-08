@@ -22,11 +22,13 @@ class CClientPed;
 #include "CClientPad.h"
 #include "CClientModel.h"
 #include <memory>
+#include <optional>
 
 // These public animation signatures need the SDK interfaces regardless of
 // which game backend or precompiled-header include order builds the client.
 #include <game/CAnimBlendAssociation.h>
 #include <game/CAnimBlendHierarchy.h>
+#include <game/CLocalPlayerPool.h>
 #include <game/CPad.h>
 #include <game/TaskTypes.h>
 
@@ -847,6 +849,7 @@ public:
     unsigned long                 m_unconfirmedSkinId = 0;
     bool                          m_settingLocalSkin = false;
     bool                          m_initializingLocalModel = false;
+    std::optional<MtaGame::CLocalPlayerPool::ClientCleanup> m_localPlayerCleanup;
     bool                          m_destroyingPed = false;
 
     bool m_hasSyncedAnim{};

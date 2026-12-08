@@ -3,7 +3,7 @@
  * LICENSE: See LICENSE in the repository root
  * PURPOSE: Exercise one composed model SDK, reference family and Core reporter.
  *****************************************************************************/
-#include "../../Client/game_de/CModelInfoStartupDE.h"
+#include "../../Client/game_de/CModelInfoCJDE.h"
 #include "../../Client/game_de/CStreamingDE.h"
 #include <functional>
 #include <memory>
@@ -51,14 +51,14 @@ namespace
             std::exit(EXIT_FAILURE);
         }
     }
-    template <class Operation>
+    template <class Error = std::exception, class Operation>
     bool Refuses(Operation operation)
     {
         try
         {
             operation();
         }
-        catch (const std::exception&)
+        catch (const Error&)
         {
             return true;
         }
@@ -98,6 +98,26 @@ namespace
         NativeModelWheelSizes     wheels{1.0f, 2.0f};
         std::uint16_t             group = 8;
         NativeModelDummyPositions positions{};
+        NativeModelBounds          bounds{};
+        ClockResult                boundsStatus = ClockResult::Ok;
+        std::uintptr_t             interfaceAddress = 1;
+        NativeModelTypeObservation type{true, 6};
+        bool                       player = false, changeInterfaceDuringPredicate = false;
+        ClockResult                playerStatus = ClockResult::Ok;
+        ClockResult                ReadModelPlayerPredicate(std::uint32_t key, bool& output) noexcept override
+        {
+            Touch(key);
+            output = player;
+            if (changeInterfaceDuringPredicate)
+                ++interfaceAddress;
+            return playerStatus;
+        }
+        ClockResult ReadModelBounds(std::uint32_t key, NativeModelBounds& output) noexcept override
+        {
+            Touch(key);
+            output = bounds;
+            return boundsStatus;
+        }
         std::uint8_t              on = 0, off = 0;
         std::uint32_t             lod = Bits(50.0f);
         std::vector<std::string>  components;
@@ -182,7 +202,7 @@ namespace
         ClockResult ReadModelType(std::uint32_t key, NativeModelTypeObservation& output) noexcept override
         {
             Touch(key);
-            output = {true, 6};
+            output = type;
             return ClockResult::Ok;
         }
         ClockResult ReadModelArchiveAllocated(std::uint32_t key, bool& output) noexcept override
@@ -196,7 +216,7 @@ namespace
         ClockResult ReadModelInterface(std::uint32_t key, std::uintptr_t& output) noexcept override
         {
             Touch(key);
-            output = 1;
+            output = interfaceAddress;
             return ClockResult::Ok;
         }
         ClockResult ReadModelRender(std::uint32_t key, std::uintptr_t& output) noexcept override
@@ -350,6 +370,14 @@ namespace
     {
     public:
         CStreaming* streaming = nullptr;
+        CColStore*            collisionStore = nullptr;
+        std::function<void()> onCollisionLookup;
+        CColStore*            GetCollisionStore() override
+        {
+            if (onCollisionLookup)
+                onCollisionLookup();
+            return collisionStore;
+        }
         unsigned    streamingReads = 0, lookups = 0;
         DWORD       lookupKey = 0;
         CStreaming* GetStreaming() override
@@ -400,8 +428,8 @@ namespace
         // Seeding even the unused vent flag exercises every cache reset field.
         void          SeedSupportedUpgrades(const SVehicleSupportedUpgrades& value) { supportedUpgrades = value; }
         short         typeID = -1, voiceID = -1;
-        CBoundingBox* bounds = nullptr;
-        bool          drawLast = false;
+        unsigned short        flags = 0;
+        std::function<void()> onFlags;
         void          GetVoice(short* type, short* id) override
         {
             if (type)
@@ -414,12 +442,11 @@ namespace
             typeID = type;
             voiceID = id;
         }
-        CBoundingBox* GetBoundingBox() override { return bounds; }
-        bool          GetIdeFlag(eModelIdeFlag flag) override
+        unsigned short GetFlags() override
         {
-            if (flag != eModelIdeFlag::DRAW_LAST)
-                model_startup_fixture::Unqualified();
-            return drawLast;
+            if (onFlags)
+                onFlags();
+            return flags;
         }
     };
     static_assert(std::is_abstract_v<CModelInfoStartupDE> && !std::is_abstract_v<Model> && std::is_convertible_v<Model*, CModelInfoDE*>);
@@ -445,6 +472,108 @@ namespace
             owner.positions[0] = {1.0f, 2.0f, 3.0f};
         }
     };
+    class CJ final : public model_startup_fixture::CJFixtureBase
+    {
+    public:
+        CJ(Owner& owner, CGame& game, CCoreInterface& core) : CJFixtureBase(owner, owner, owner, owner, owner, owner, game, owner, owner.current, core) {}
+        std::vector<unsigned short> flagWrites;
+        void                        SetFlags(unsigned short flags) override { flagWrites.push_back(flags); }
+    };
+    class CollisionStore final : public model_startup_fixture::ColStoreFixtureBase
+    {
+    public:
+        std::vector<CollisionSlot> acquired, released;
+        void                       AddRef(CollisionSlot slot) override { acquired.push_back(slot); }
+        void                       RemoveRef(CollisionSlot slot) override { released.push_back(slot); }
+    };
+    void StockCJ()
+    {
+        Owner owner;
+        Core  core;
+        Game  game;
+        owner.player = true;
+        owner.type = {true, static_cast<unsigned char>(eModelInfoType::PED)};
+        Check(Refuses<std::invalid_argument>([&] { CJ wrongSlot(owner, game, core); }) && !owner.binds && !owner.effects,
+              "CJ rejects another slot before any owner read");
+        owner.current.modelIndex = 0;
+        owner.interfaceAddress = 0;
+        Check(Refuses<std::runtime_error>([&] { CJ absent(owner, game, core); }) && !owner.binds,
+              "CJ reports a temporarily empty slot to the client before claiming a reference");
+        owner.interfaceAddress = 7;
+        owner.type = {true, static_cast<unsigned char>(eModelInfoType::VEHICLE)};
+        Check(Refuses([&] { CJ vehicle(owner, game, core); }) && !owner.binds, "a vehicle in slot zero cannot become CJ");
+        owner.type = {true, static_cast<unsigned char>(eModelInfoType::PED)};
+        owner.player = false;
+        Check(Refuses([&] { CJ otherPed(owner, game, core); }) && !owner.binds, "a ped without player collision cannot become CJ");
+        owner.player = true;
+        owner.changeInterfaceDuringPredicate = true;
+        Check(Refuses([&] { CJ changed(owner, game, core); }) && !owner.binds, "replacement during classification fails before the backing claim");
+        owner.changeInterfaceDuringPredicate = false;
+        CJ          cj(owner, game, core);
+        CModelInfo& sdk = cj;
+        Check(sdk.GetModel() == 0 && !sdk.GetParentID() && owner.binds == 1 && owner.claims == 1, "stock CJ binds one unmodified reference to slot zero");
+        Check(sdk.IsValid() && sdk.GetInterface() == reinterpret_cast<CBaseModelInfoSAInterface*>(owner.interfaceAddress) && !sdk.IsDamageableAtomic() &&
+                  !sdk.GetIdeFlag(eModelIdeFlag::IS_DAMAGABLE),
+              "the current stock ped is valid and cannot be a damageable atomic");
+        for (unsigned i = 0; i < 32; ++i)
+        {
+            unsigned ide = 0xffdfff33;  // All IDE bits outside the five that apply to peds.
+            if (i & 1)
+                ide |= 0x4;
+            if (i & 2)
+                ide |= 0x8;
+            if (i & 4)
+                ide |= 0x40;
+            if (i & 8)
+                ide |= 0x80;
+            if (i & 16)
+                ide |= 0x200000;
+            sdk.SetIdeFlags(ide);
+            Check(cj.flagWrites.size() == i + 1 && cj.flagWrites.back() == ((i & 15) * 2 + ((i & 16) ? 0 : 0x40)),
+                  "bulk IDE flags replace just the ped base flags and delegate to the original-flags owner");
+        }
+        const auto effects = owner.effects;
+        sdk.RestreamIPL();
+        Check(sdk.GetAvailableVehicleMod(999) == -1 && sdk.GetAvailableVehicleMod(1194) == -1, "invalid upgrade IDs produce the SDK sentinel");
+        Check(Refuses([&] { sdk.GetAvailableVehicleMod(1000); }) && Refuses([&] { sdk.GetAvailableVehicleMod(1193); }) &&
+                  Refuses([&] { sdk.IsUpgradeAvailable(VEHICLE_UPGRADE_POSN_BONET); }) && Refuses([&] { sdk.GetNameIfVehicle(); }) &&
+                  Refuses([&] { sdk.SetCustomCarPlateText("CJ"); }) && Refuses([&] { sdk.GetNumRemaps(); }) &&
+                  Refuses([&] { sdk.GetVehicleSuspensionData(); }) && Refuses([&] { sdk.SetVehicleSuspensionData(nullptr); }),
+              "vehicle-only SDK calls reject a stock ped receiver");
+        Check(Refuses([&] { sdk.MakePedModel("other"); }) && Refuses([&] { sdk.MakeVehicleAutomobile(400); }) && Refuses([&] { sdk.MakeObjectModel(1); }) &&
+                  Refuses([&] { sdk.MakeObjectDamageableModel(1); }) && Refuses([&] { sdk.MakeTimedObjectModel(1); }) &&
+                  Refuses([&] { sdk.MakeClumpModel(1); }) && Refuses([&] { sdk.DeallocateModel(); }),
+              "a reserved stock slot cannot be allocated or released by a resource");
+        Check(effects == owner.effects && owner.keysMatch && game.streamingReads == 0, "IPL exclusion and inapplicable calls leave the native owner untouched");
+        Check(Refuses([&] { sdk.AddColRef(); }), "a missing collision store cannot acquire a collision reference");
+        CollisionStore store;
+        game.collisionStore = &store;
+        owner.bounds.present = true;
+        owner.bounds.collisionSlot = 7;
+        sdk.AddColRef();
+        owner.bounds.collisionSlot = 9;
+        sdk.RemoveColRef();
+        Check(store.acquired == std::vector<CollisionSlot>{7} && store.released == std::vector<CollisionSlot>{9},
+              "each call uses its currently observed collision slot");
+        owner.boundsStatus = ClockResult::OwnerConflict;
+        Check(Refuses([&] { sdk.AddColRef(); }), "failure to observe the current collider prevents the store call");
+        owner.boundsStatus = ClockResult::Ok;
+        game.onCollisionLookup = [&] { ++owner.interfaceAddress; };
+        Check(Refuses([&] { sdk.RemoveColRef(); }), "a replaced model during collision store lookup cannot release its predecessor's collision");
+        game.onCollisionLookup = {};
+        Check(store.acquired.size() == 1 && store.released.size() == 1, "failed collision operations preserve both store counters");
+        owner.playerStatus = ClockResult::OwnerConflict;
+        Check(Refuses([&] { sdk.GetInterface(); }), "a subsequent owner refusal is reported at lookup");
+        Check(Refuses([&] { sdk.SetIdeFlags(0); }) && cj.flagWrites.size() == 32, "an unavailable current owner prevents a ped flag write");
+        owner.playerStatus = ClockResult::Ok;
+        owner.type.hasModel = false;
+        Check(Refuses([&] { sdk.IsValid(); }), "a mismatched current type observation cannot advertise a valid CJ");
+        owner.interfaceAddress = 0;
+        sdk.SetIdeFlags(0);
+        Check(cj.flagWrites.size() == 32, "absent stock metadata receives no IDE flag writes");
+        Check(!sdk.GetInterface() && !sdk.IsValid() && Refuses([&] { sdk.IsDamageableAtomic(); }),
+              "disappearance remains distinguishable from a present stock ped");
+    }
     void ModelVoiceBoundsAndAlpha()
     {
         Scenario    scenario;
@@ -472,15 +601,68 @@ namespace
         Check(!type && !voice, "unknown numeric type has neither name");
 
         Check(sdk.GetDistanceFromCentreOfMassToBaseOfModel() == 0.0f, "a model without collision has zero base distance");
-        CBoundingBox box{};
-        box.vecBoundMin.fZ = -2.75f;
-        scenario.model.bounds = &box;
+        auto& sample = scenario.owner.bounds;
+        sample = {{-3.0f, -2.0f, -2.75f}, {1.0f, 4.0f, 5.0f}, {0.5f, 1.5f, -0.5f}, 6.0f, true};
+        auto* box = sdk.GetBoundingBox();
+        Check(box && box->vecBoundMin == CVector(-3.0f, -2.0f, -2.75f) && box->vecBoundMax == CVector(1.0f, 4.0f, 5.0f) &&
+                  box->vecBoundOffset == CVector(0.5f, 1.5f, -0.5f) && box->fRadius == 6.0f,
+              "the current box and sphere come from the same observation");
         Check(sdk.GetDistanceFromCentreOfMassToBaseOfModel() == 2.75f, "model base distance uses the current lower Z");
-        box.vecBoundMin.fZ = 1.25f;
+        sample.minimum[2] = 1.25f;
         Check(sdk.GetDistanceFromCentreOfMassToBaseOfModel() == -1.25f, "a positive lower Z keeps its signed base distance");
+        scenario.owner.boundsStatus = ClockResult::BindingChanged;
+        sample.minimum[2] = 4.0f;
+        Check(Refuses([&] { sdk.GetBoundingBox(); }) && box->vecBoundMin.fZ == 1.25f, "expired model leaves the last SDK copy intact");
         Check(!sdk.IsAlphaTransparencyEnabled(), "the model starts with draw-last disabled");
-        scenario.model.drawLast = true;
+        scenario.model.flags = 2;
         Check(sdk.IsAlphaTransparencyEnabled(), "alpha observes changes to the current draw-last flag");
+    }
+    void ModelIdeFlags()
+    {
+        Scenario    scenario;
+        CModelInfo& sdk = scenario.model;
+        using Flag = eModelIdeFlag;
+        struct Bit
+        {
+            Flag           flag;
+            unsigned short mask;
+            bool           inverted;
+        };
+        const Bit bits[] = {{Flag::DRAW_LAST, 0x02, false},
+                            {Flag::ADDITIVE, 0x04, false},
+                            {Flag::IGNORE_LIGHTING, 0x04, false},
+                            {Flag::NO_ZBUFFER_WRITE, 0x08, false},
+                            {Flag::DONT_RECEIVE_SHADOWS, 0x10, false},
+                            {Flag::DISABLE_BACKFACE_CULLING, 0x40, true},
+                            {Flag::IS_ROAD, 0x100, false},
+                            {Flag::DOES_NOT_COLLIDE_WITH_FLYER, 0x400, false}};
+        for (const auto& bit : bits)
+        {
+            scenario.model.flags = bit.mask;
+            Check(sdk.GetIdeFlag(bit.flag) != bit.inverted, "IDE flag reads its set SDK bit");
+            scenario.model.flags = static_cast<unsigned short>(~bit.mask);
+            Check(sdk.GetIdeFlag(bit.flag) == bit.inverted, "IDE flag ignores other set bits");
+        }
+        struct Special
+        {
+            Flag           flag;
+            unsigned short value;
+        };
+        const Special special[] = {{Flag::IS_TREE, 1}, {Flag::IS_PALM, 2},        {Flag::IS_GLASS_TYPE_1, 4}, {Flag::IS_GLASS_TYPE_2, 5},
+                                   {Flag::IS_TAG, 6},  {Flag::IS_GARAGE_DOOR, 7}, {Flag::IS_CRANE, 9},        {Flag::IS_BREAKABLE_STATUE, 11}};
+        for (const auto& selected : special)
+        {
+            bool matches = true;
+            for (unsigned short value = 0; value != 16; ++value)
+            {
+                scenario.model.flags = static_cast<unsigned short>(0x87ff | (value << 11));
+                matches = matches && (sdk.GetIdeFlag(selected.flag) == (selected.value == value));
+            }
+            Check(matches, "special model flags match only the exact SDK enumeration");
+        }
+        Check(!sdk.GetIdeFlag(static_cast<Flag>(-1)), "an unknown IDE flag is false");
+        scenario.model.onFlags = [&] { ++scenario.owner.interfaceAddress; };
+        Check(Refuses([&] { sdk.GetIdeFlag(Flag::IS_ROAD); }), "a replaced model cannot supply another model's IDE flags");
     }
 
     void SupportedUpgradeCache()
@@ -742,6 +924,8 @@ int main()
         SupportedUpgradeCache();
         SupportedUpgradeDiscovery();
         ModelVoiceBoundsAndAlpha();
+        ModelIdeFlags();
+        StockCJ();
         std::puts("Production model startup composition SDK fixture completed");
         std::printf("Passed %u model startup composition SDK checks (%u-bit; CPU provider doubles only)\n", checks,
                     static_cast<unsigned>(sizeof(std::uintptr_t) * 8));

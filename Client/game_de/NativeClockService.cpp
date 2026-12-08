@@ -168,6 +168,7 @@
 #include "NativeWorldIplCalls.h"
 #include "NativeModelArchiveReader.h"
 #include "NativeModelObjectReader.h"
+#include "NativePedModelBounds.h"
 #include "NativeVehicleComponentReader.h"
 #include "NativeModelAnimationReader.h"
 #include "NativeStreamingModelGroupsReader.h"
@@ -451,6 +452,7 @@ namespace mta::game_de
             ClockResult ReadModelRender(std::uint32_t, std::uintptr_t&) noexcept override;
             ClockResult ReadModelVehicleUpgradeComponents(std::uint32_t, std::uintptr_t, std::vector<std::string>&) noexcept override;
             ClockResult ReadModelPlayerPredicate(std::uint32_t, bool&) noexcept override;
+            ClockResult ReadModelBounds(std::uint32_t, NativeModelBounds&) noexcept override;
             ClockResult ReadModelAnimFileIndex(std::uint32_t, std::uint32_t&) noexcept override;
             ClockResult CreateAndPublishPedModelMetadata(std::uint32_t) noexcept override;
             ClockResult CopyStartupModelCollision(std::uint32_t, std::uint32_t) noexcept override;
@@ -629,6 +631,7 @@ namespace mta::game_de
             ClockResult RemoveEntityRope(std::uintptr_t key) noexcept override;
             ClockResult GetPlayerInfo(CPlayerInfo*& output) noexcept override;
             ClockResult ReadPlayerFloat(NativePlayerInfoFloatField field, float& output) noexcept override;
+            ClockResult ReadLocalPlayerAddress(std::uintptr_t& output) noexcept override;
             ClockResult ReadPlayerDword(NativePlayerInfoDwordField field, std::uint32_t& output) noexcept override;
             ClockResult ReadPlayerByte(NativePlayerInfoByteField field, std::uint8_t& output) noexcept override;
             ClockResult SetPlayerCamDrunkLevel(std::uint8_t value) noexcept override;
@@ -2734,6 +2737,18 @@ namespace mta::game_de
                 return owner;
             output = &runtime.playerInfoSdk;
             return ClockResult::Ok;
+        }
+
+        ClockResult NativeAccess::ReadLocalPlayerAddress(std::uintptr_t& output) noexcept
+        {
+            auto result = RequirePlayerInfo();
+            if (result != ClockResult::Ok)
+                return result;
+            NativePlayerInfoMemory::Identity current;
+            result = runtime.playerInfo.ReadIdentity(current, &CheckPlayerInfoOwner);
+            if (result == ClockResult::Ok)
+                output = current.ped;
+            return result;
         }
 
         ClockResult NativeAccess::ReadPlayerFloat(NativePlayerInfoFloatField field, float& output) noexcept
@@ -6676,6 +6691,10 @@ namespace mta::game_de
             if (result == ClockResult::Ok)
                 output = next;
             return result;
+        }
+        ClockResult NativeAccess::ReadModelBounds(std::uint32_t model, NativeModelBounds& output) noexcept
+        {
+            return ReadPedModelBounds(runtime.image, &CheckTimingOwner, model, output);
         }
         ClockResult NativeAccess::ReadModelRender(std::uint32_t model, std::uintptr_t& output) noexcept
         {

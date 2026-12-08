@@ -12,6 +12,7 @@
 #include "StdInc.h"
 #include "GamePad.h"
 #include <game/CGame.h>
+#include <game/CLocalPlayerPool.h>
 #include <game/CPed.h>
 #include <game/CPedIntelligence.h>
 #include <game/CPools.h>
@@ -2186,15 +2187,18 @@ void CKeyBinds::DoPostFramePulse()
         return;
 
     CPad*             pad = nullptr;
+    CPools*           pools = nullptr;
+    CPed*             ped = nullptr;
     MtaInput::Context context;
     auto              currentPad = [&] { return GetCurrentPad(*m_pCore, game) == pad; };
+    auto              currentPlayer = [&] { return currentPad() && pools == game->GetPools() && MtaGame::GetLocalPlayerPed(pools) == ped && currentPad(); };
     try
     {
         pad = GetCurrentPad(*m_pCore, game);
         if (!pad)
             return;
-        auto* pools = game->GetPools();
-        CPed* ped = pools && currentPad() ? pools->GetPedFromRef(1) : nullptr;
+        pools = game->GetPools();
+        ped = currentPad() ? MtaGame::GetLocalPlayerPed(pools) : nullptr;
         auto* intelligence = ped && currentPad() ? ped->GetPedIntelligence() : nullptr;
         auto* tasks = intelligence && currentPad() ? intelligence->GetTaskManager() : nullptr;
         if (!tasks || !currentPad())
@@ -2226,11 +2230,12 @@ void CKeyBinds::DoPostFramePulse()
     bool wroteControls = false;
     try
     {
-        if (!currentPad())
+        // A control callback can switch the local actor while retaining the pad.
+        if (!currentPlayer())
             return;
         pad->SetCurrentControllerState(&cs);
         wroteControls = true;
-        if (currentPad())
+        if (currentPlayer())
             pad->SetHornHistoryValue(cs.ShockButtonL == 255);
     }
     catch (const std::runtime_error&)

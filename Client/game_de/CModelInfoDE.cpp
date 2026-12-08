@@ -13,6 +13,23 @@
 #include <vector>
 namespace mta::game_de
 {
+    CBoundingBox* CModelInfoDE::GetBoundingBox()
+    {
+        NativeModelBounds sample;
+        const auto        status = access.ReadModelBounds(model, sample);
+        if (status != ClockResult::Ok)
+            throw std::runtime_error("DE model owner refused GetBoundingBox: " + std::to_string(static_cast<unsigned>(status)));
+        if (!sample.present)
+            return nullptr;
+        // SDK consumers read this snapshot synchronously. Each query refreshes
+        // the wrapper's copy, including corrections made by the game since the last read.
+        sampledBounds.vecBoundMin = CVector(sample.minimum[0], sample.minimum[1], sample.minimum[2]);
+        sampledBounds.vecBoundMax = CVector(sample.maximum[0], sample.maximum[1], sample.maximum[2]);
+        sampledBounds.vecBoundOffset = CVector(sample.center[0], sample.center[1], sample.center[2]);
+        sampledBounds.fRadius = sample.radius;
+        return &sampledBounds;
+    }
+
     float CModelInfoDE::GetDistanceFromCentreOfMassToBaseOfModel()
     {
         const auto* bounds = GetBoundingBox();
@@ -22,6 +39,60 @@ namespace mta::game_de
     bool CModelInfoDE::IsAlphaTransparencyEnabled()
     {
         return GetIdeFlag(eModelIdeFlag::DRAW_LAST);
+    }
+
+    bool CModelInfoDE::GetIdeFlag(eModelIdeFlag flag)
+    {
+        const auto* before = GetInterface();
+        if (!before)
+            return false;
+        if (flag == eModelIdeFlag::IS_DAMAGABLE)
+            return IsDamageableAtomic();
+        if (static_cast<unsigned>(flag) > static_cast<unsigned>(eModelIdeFlag::IS_CRANE))
+            return false;
+
+        // GetFlags supplies the MTA SDK flag word. These are its flag and
+        // special-model-type values from CBaseModelInfoSAInterface.
+        const auto flags = GetFlags();
+        if (GetInterface() != before)
+            throw std::runtime_error("DE model changed while reading IDE flags");
+        const auto special = (flags >> 11) & 0x0f;
+        switch (flag)
+        {
+            case eModelIdeFlag::IS_ROAD:
+                return (flags & (1u << 8)) != 0;
+            case eModelIdeFlag::DRAW_LAST:
+                return (flags & (1u << 1)) != 0;
+            case eModelIdeFlag::ADDITIVE:
+            case eModelIdeFlag::IGNORE_LIGHTING:
+                return (flags & (1u << 2)) != 0;
+            case eModelIdeFlag::NO_ZBUFFER_WRITE:
+                return (flags & (1u << 3)) != 0;
+            case eModelIdeFlag::DONT_RECEIVE_SHADOWS:
+                return (flags & (1u << 4)) != 0;
+            case eModelIdeFlag::IS_GLASS_TYPE_1:
+                return special == 4;
+            case eModelIdeFlag::IS_GLASS_TYPE_2:
+                return special == 5;
+            case eModelIdeFlag::IS_GARAGE_DOOR:
+                return special == 7;
+            case eModelIdeFlag::IS_TREE:
+                return special == 1;
+            case eModelIdeFlag::IS_PALM:
+                return special == 2;
+            case eModelIdeFlag::DOES_NOT_COLLIDE_WITH_FLYER:
+                return (flags & (1u << 10)) != 0;
+            case eModelIdeFlag::IS_TAG:
+                return special == 6;
+            case eModelIdeFlag::DISABLE_BACKFACE_CULLING:
+                return (flags & (1u << 6)) == 0;
+            case eModelIdeFlag::IS_BREAKABLE_STATUE:
+                return special == 11;
+            case eModelIdeFlag::IS_CRANE:
+                return special == 9;
+            default:
+                return false;
+        }
     }
 
     void CModelInfoDE::GetVoice(const char** typeName, const char** voiceName)

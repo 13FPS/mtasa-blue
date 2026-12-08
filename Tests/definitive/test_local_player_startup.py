@@ -31,7 +31,13 @@ CASES = ("init-refusal", "missing-pools", "pool-replaced", "missing-ped", "wrong
          "configure-jetpack", "configure-rebuild", "configure-backface-read", "configure-backface-write", "configure-restore",
          "configure-transfer", "configure-transfer-backface", "configure-registry-refusal", "configure-restream",
          "configure-max-health", "configure-health", "configure-armor", "configure-weapons", "configure-position",
-         "skin-not-installed", "skin-changed-during-setup", "skin-replaced-before-publication")
+         "skin-not-installed", "skin-changed-during-setup", "skin-replaced-before-publication",
+         "selected-player-spawn", "selected-player-withdrawal", "selected-player-stored-transfer",
+         "selected-player-cleanup-invalidate-camera", "selected-player-cleanup-reset-state", "selected-player-cleanup-model-read",
+         "selected-player-cleanup-render-object", "selected-player-cleanup-refusal", "selected-player-foreign-stored",
+         "selected-player-expired-during-setup", "selected-player-cleanup-expired", "selected-player-constructor-refusal",
+         "cleanup-vehicle-read", "cleanup-vehicle-remove", "pool-claim-replaced", "pool-claim-replaced-during-lookup",
+         "pool-claim-classic-after-destruction", "pool-claim-reused-address")
 
 
 def method(source, owner, name):
@@ -120,12 +126,18 @@ def main():
         fixture = Path(__file__).with_name("LocalPlayerStartupTests.cpp")
         receipt["sourceHashes"][fixture.name] = hashlib.sha256(fixture.read_bytes()).hexdigest()
         shutil.copyfile(fixture, work / fixture.name)
+        local_pool = ROOT / "Client/sdk/game/CLocalPlayerPool.h"
+        receipt["sourceHashes"][local_pool.relative_to(ROOT).as_posix()] = hashlib.sha256(local_pool.read_bytes()).hexdigest()
+        shutil.copyfile(local_pool, work / local_pool.name)
+        (work / "CPools.h").write_text("#pragma once\n")
         (work / "production.inl").write_text("\n\n".join(parts), encoding="utf-8")
         # Exercise the actual exception specifications: a noexcept wrapper around
         # a refusing SDK call otherwise terminates before startup can unwind.
         armor = next(line.strip() for line in ped_header.splitlines() if "SetArmor(float armor)" in line)
         position = next(line.strip() for line in ped_header.splitlines() if "SetPosition(const CVector& vecPosition)" in line)
         (work / "constructor-ops.inl").write_text(armor + "\n" + position + "\n", encoding="utf-8")
+        cleanup = next((line.strip() for line in ped_header.splitlines() if "m_localPlayerCleanup;" in line), "")
+        (work / "cleanup-member.inl").write_text(cleanup + "\n", encoding="utf-8")
         returns = event.split(" ", 1)[0]
         (work / "declaration.inl").write_text(f"{returns} Event_OnIngame();\n", encoding="utf-8")
         if "enum class IngameStartup" in game_header:

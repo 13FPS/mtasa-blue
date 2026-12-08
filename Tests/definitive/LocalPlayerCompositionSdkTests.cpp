@@ -13,7 +13,7 @@
 #include <game/CProjectileInfo.h>
 #include <game/CWanted.h>
 #include "../../Client/game_de/CPlayerPedCompositionDE.h"
-#include "../../Client/game_de/CPedBorrowedFactoryDE.h"
+#include "../../Client/game_de/CLocalPlayerFactoryDE.h"
 #include "../../Client/game_de/CPedIntelligenceDE.h"
 #include "../../Client/game_de/CTaskManagerDE.h"
 #include <game/CWeapon.h>
@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -41,7 +42,10 @@ namespace
     {
         ++checks;
         if (!value)
+        {
+            std::fprintf(stderr, "Check %u failed: %s\n", checks, reason);
             throw std::runtime_error(reason);
+        }
     }
     bool Same(const NativePedReferenceToken& a, const NativePedReferenceToken& b) noexcept
     {
@@ -55,12 +59,28 @@ namespace
         ClockResult                   status = ClockResult::Ok;
         float                         health = 83.25f, armor = 61.5f;
         std::uintptr_t                render;
+        std::uint16_t                 modelIndex = 0x4321;
+        std::uint32_t                 boundsModel{};
+        NativeModelBounds             bounds;
+        ClockResult                   boundsResult = ClockResult::Ok;
+        bool                          changeModelOnBounds = false;
         std::int32_t                  move = MOVE_SNEAK;
         unsigned                      calls = 0, acquires = 0, releases = 0, vitalReads = 0, vitalWrites = 0, metadataReads = 0, renderReads = 0, moveReads = 0;
         unsigned*                     destroyed = nullptr;
         CPoolsDE*                     pools = nullptr;
         bool                          releaseAfterDestruction = false;
         std::uintptr_t                intelligenceAddress = 41;
+        std::uintptr_t                localAddress{};
+        unsigned                      localReads = 0, replaceOnLocalRead = 0;
+        ClockResult                   ReadLocalPlayerAddress(std::uintptr_t& output) noexcept override
+        {
+            if (status != ClockResult::Ok)
+                return status;
+            if (++localReads == replaceOnLocalRead)
+                ++localAddress;
+            output = localAddress;
+            return ClockResult::Ok;
+        }
         bool                          replaceIntelligence = false;
         unsigned                      intelligenceReads = 0;
         ClockResult ReadReferencedPedIntelligence(const NativePedReferenceToken& selected, NativePedIntelligenceReader::Value& output) noexcept override
@@ -81,6 +101,7 @@ namespace
             value.objects = reinterpret_cast<std::uintptr_t>(nativeBytes.data());
             value.flags = value.objects + 1;
             value.nativePed = value.objects;
+            localAddress = value.nativePed;
             value.vtable = value.objects + 8;
             value.firstMethod = value.objects + 16;
             value.capacity = static_cast<std::int32_t>(NativePedPoolProfile::NativeCapacity);
@@ -170,9 +191,18 @@ namespace
             ++calls;
             ++metadataReads;
             observed = selected;
-            output.modelIndex = 0x4321;
+            output.modelIndex = modelIndex;
             output.entityType = static_cast<std::uint8_t>(ENTITY_TYPE_PED);
             return status;
+        }
+        ClockResult ReadModelBounds(std::uint32_t model, NativeModelBounds& output) noexcept override
+        {
+            boundsModel = model;
+            if (changeModelOnBounds)
+                ++modelIndex;
+            if (boundsResult == ClockResult::Ok)
+                output = bounds;
+            return boundsResult;
         }
         ClockResult ReadPedRender(const NativePedReferenceToken& selected, std::uintptr_t& output) noexcept override
         {
@@ -265,15 +295,322 @@ namespace
         Check(!pools.GetPedClientEntity(&ped) && row->pEntity == &ped && pools.GetPedCount() == 1, "invalidation preserves factory registration");
     }
 
+    void CheckLocalPlayerFactory()
+    {
+        Owner                                   owner;
+        Game                                    game;
+        local_player_composition_fixture::Pools pools(owner);
+        game.pools = &pools;
+        owner.value.handle = 0x502;
+        owner.value.slot = 5;
+        owner.value.generation = 2;
+        CClientEntity first, second;
+        using Factory = CPedBorrowedFactoryDE<Player>;
+
+        ++owner.localAddress;
+        Factory foreign(pools);
+        Check(foreign.CreateLocalPlayer(owner.value.handle, &first, game, pools, nullptr, 7u) == ClockResult::BindingChanged && !owner.acquires,
+              "a real but nonlocal ped handle cannot acquire a local registration");
+        owner.localAddress = owner.value.nativePed;
+        owner.replaceOnLocalRead = owner.localReads + 2;
+        Factory changed(pools);
+        Check(changed.CreateLocalPlayer(owner.value.handle, &first, game, pools, nullptr, 7u) == ClockResult::BindingChanged && owner.acquires == 1 &&
+                  owner.releases == 1 && !pools.GetPedCount(),
+              "a local-player change during construction withdraws the unpublished wrapper and token");
+        owner.localAddress = owner.value.nativePed;
+        Factory current(pools);
+        Check(current.CreateLocalPlayer(owner.value.handle, nullptr, game, pools, nullptr, 7u) == ClockResult::Ok && !pools.GetPedFromRef(1),
+              "the actual selected handle registers at a nonzero slot without aliasing legacy reference 1");
+        auto* row = pools.GetLocalPlayerRow();
+        Check(row && row == pools.GetPed(std::size_t{5}) && pools.GetPedFromRef(owner.value.handle) == row->pEntity &&
+                  MtaGame::GetLocalPlayerPed(&pools) == row->pEntity,
+              "both normal SDK local-player and explicit handle lookup resolve the same registered player");
+        Check(pools.AssociateLocalPlayer(game, &first) && row->pClientEntity == &first, "Deathmatch associates the selected slot");
+        auto cleanup = pools.GetClientCleanup();
+        row->pEntity->SetStoredPointer(&first);
+        pools.ClearLocalPlayerClient(nullptr, &second);
+        Check(row->pClientEntity == &first && row->pEntity->GetStoredPointer() == &first, "a different client cannot clear local ownership");
+        ++owner.localAddress;
+        Check(!pools.GetLocalPlayerRow() && pools.GetPedFromRef(owner.value.handle) == row->pEntity,
+              "switching the current player withdraws local lookup while the old explicit registration is still valid");
+        owner.status = ClockResult::Stopped;
+        game.pools = nullptr;
+        const auto callsBeforeCleanup = owner.calls, readsBeforeCleanup = owner.localReads;
+        cleanup.Clear(nullptr, &second);
+        Check(row->pClientEntity == &first && row->pEntity->GetStoredPointer() == &first, "a retained pool handle still requires the exact client");
+        cleanup.Clear(nullptr, &first);
+        Check(!row->pClientEntity && !row->pEntity->GetStoredPointer() && pools.GetPedCount() == 1 && owner.calls == callsBeforeCleanup &&
+                  owner.localReads == readsBeforeCleanup,
+              "partial startup drops its original pool claim after GetPools expires without any native access");
+        game.pools = &pools;
+        owner.status = ClockResult::Ok;
+        owner.localAddress = owner.value.nativePed;
+        Check(pools.AssociateLocalPlayer(game, &second), "a new client can claim the same active player");
+        row->pEntity->SetStoredPointer(&first);
+        pools.InvalidateLocalPlayerClientEntity();
+        Check(!row->pClientEntity && row->pEntity->GetStoredPointer() == &first, "legacy invalidation leaves a foreign stored pointer untouched");
+        Check(current.Retire() == ClockResult::Ok && !pools.GetPedCount() && owner.acquires == 2 && owner.releases == 2,
+              "local factory retirement removes the same nonzero registration and releases its reference exactly once");
+    }
+
+    void CheckCleanupLifetime()
+    {
+        Owner         owner;
+        CClientEntity client;
+        using Handle = MtaGame::CLocalPlayerPool::ClientCleanup;
+        Handle first, copied, reassigned;
+        first.Clear(nullptr, &client);
+        Check(!first && !copied && !reassigned, "default cleanup handles are empty and safe to clear");
+        {
+            local_player_composition_fixture::Pools outer(owner);
+            first = outer.GetClientCleanup();
+            Handle temporary(first);
+            copied = temporary;
+            reassigned = first;
+            temporary = {};
+            {
+                local_player_composition_fixture::Pools inner(owner);
+                reassigned = inner.GetClientCleanup();
+                Check(first && copied && reassigned, "copied handles remain independently attached to their selected pools");
+            }
+            reassigned.Clear(nullptr, &client);
+            Check(first && copied && !reassigned, "destroying a different pool expires only the reassigned handle");
+        }
+        first.Clear(nullptr, &client);
+        copied.Clear(nullptr, &client);
+        Check(!first && !copied && !owner.calls && !owner.localReads, "all surviving copies expire on pool destruction and cleanup performs no native reads");
+        std::optional<local_player_composition_fixture::Pools> transient(std::in_place, owner);
+        const Handle                                           retained = transient->GetClientCleanup();
+        transient.reset();
+        retained.Clear(nullptr, &client);
+        Check(!retained && !owner.calls && !owner.localReads, "a const cleanup handle can also safely outlive its pool");
+    }
+
+    struct SessionLocalPlayer final : CPoolsDE::LocalPlayerFactory
+    {
+        explicit SessionLocalPlayer(Owner& native)
+            : factory(
+                  [&](CGame&, CPoolsDE&, std::uint32_t& handle)
+                  {
+                      if (refuse)
+                          return ClockResult::Busy;
+                      handle = native.value.handle;
+                      return ClockResult::Ok;
+                  },
+                  nullptr, 7u)
+        {
+        }
+        CLocalPlayerFactoryDE<Player, CWanted*, unsigned> factory;
+        unsigned                                          creates = 0, cancels = 0;
+        bool                                              refuse = false, missingOutput = false;
+        std::function<void()>                             duringCreate;
+
+        ClockResult Create(CGame& game, CPoolsDE& pools, CPlayerPed*& output) override
+        {
+            ++creates;
+            const auto result = factory.Create(game, pools, output);
+            if (result != ClockResult::Ok)
+                return result;
+            if (missingOutput)
+                output = nullptr;
+            if (duringCreate)
+                duringCreate();
+            return ClockResult::Ok;
+        }
+        void Cancel() noexcept override
+        {
+            ++cancels;
+            factory.Cancel();
+        }
+    };
+
+    void CheckOnDemandLocalPlayer()
+    {
+        Owner                                   owner;
+        Game                                    game;
+        SessionLocalPlayer                      session(owner);
+        local_player_composition_fixture::Pools pools(owner, &session);
+        game.pools = &pools;
+        CClientEntity first, second;
+        Check(!pools.GetLocalPlayerRow() && session.creates == 0, "looking up a missing local wrapper does not construct one");
+        session.refuse = true;
+        Check(!pools.AssociateLocalPlayer(game, &first) && session.creates == 1 && !session.cancels && !owner.acquires,
+              "a session owner can refuse construction without publishing a row or a client");
+        session.refuse = false;
+        bool nested = true;
+        session.duringCreate = [&]
+        {
+            nested = pools.AssociateLocalPlayer(game, &second);
+            pools.ClearLocalPlayerClient(nullptr, &first);
+        };
+        Check(!pools.AssociateLocalPlayer(game, &first) && !nested && session.creates == 2 && session.cancels == 1 && !pools.GetPedCount() &&
+                  owner.acquires == owner.releases,
+              "a partial startup cancellation rolls back the new player once and refuses a competing client");
+        session.duringCreate = [&] { ++owner.localAddress; };
+        Check(!pools.AssociateLocalPlayer(game, &first) && session.cancels == 2 && !pools.GetPedCount() && owner.acquires == owner.releases,
+              "a change of current player before the factory returns withdraws the unpublished registration");
+        session.duringCreate = {};
+        owner.localAddress = owner.value.nativePed;
+        session.missingOutput = true;
+        Check(!pools.AssociateLocalPlayer(game, &first) && session.cancels == 3 && !pools.GetPedCount() && owner.acquires == owner.releases,
+              "a factory must return the actual typed player before its row can be claimed");
+        session.missingOutput = false;
+        CPedBorrowedFactoryDE<Player> remote(pools);
+        const auto                    oldToken = owner.token;
+        Check(remote.Create(owner.value.handle, nullptr, game, pools, nullptr, 7u) == ClockResult::Ok,
+              "a separate ped can remain registered during local startup");
+        owner.value.nativePed += 16;
+        owner.localAddress = owner.value.nativePed;
+        owner.value.slot = 5;
+        owner.value.handle = 0x502;
+        owner.value.generation = 2;
+        ++owner.token.version;
+        Check(pools.AssociateLocalPlayer(game, &first) && session.creates == 5 && session.cancels == 3 && pools.GetPedCount() == 2,
+              "the session constructs and claims the current local player even when an unrelated ped's token has expired");
+        auto* row = pools.GetLocalPlayerRow();
+        Check(row && row == pools.GetPed(std::size_t{5}) && pools.GetPedFromRef(owner.value.handle) == row->pEntity && row->pClientEntity == &first,
+              "on-demand startup publishes the current typed wrapper in the real selected SDK row");
+        Check(pools.AssociateLocalPlayer(game, &first) && !pools.AssociateLocalPlayer(game, &second) && session.creates == 5,
+              "repeated startup uses the existing registration and an unrelated client cannot take it over");
+        pools.ClearLocalPlayerClient(nullptr, &first);
+        Check(pools.AssociateLocalPlayer(game, &second) && session.creates == 5 && row->pClientEntity == &second,
+              "a new client can use the retained session player after the original client releases it");
+        pools.ClearLocalPlayerClient(nullptr, &second);
+        session.factory.Retire();
+        owner.token = oldToken;
+        Check(remote.Retire() == ClockResult::Ok && !pools.GetPedCount() && owner.acquires == owner.releases,
+              "both registrations are withdrawn before session shutdown and every issued token is released");
+    }
+
+    void CheckSessionRetirement()
+    {
+        Owner         owner;
+        Game          game;
+        CClientEntity client;
+        bool          retireDuringLookup = true;
+        unsigned      handleReads = 0, destroyed = 0;
+        using Factory = CLocalPlayerFactoryDE<Player, CWanted*, unsigned, unsigned*>;
+        Factory* active = nullptr;
+        Factory  factory(
+            [&](CGame&, CPoolsDE&, std::uint32_t& handle)
+            {
+                ++handleReads;
+                if (retireDuringLookup)
+                    Check(active->Retire() == ClockResult::Busy, "a session retirement waits for active player construction");
+                handle = owner.value.handle;
+                return ClockResult::Ok;
+            },
+            nullptr, 7u, &destroyed);
+        active = &factory;
+        local_player_composition_fixture::Pools pools(owner, &factory);
+        game.pools = &pools;
+        Check(!pools.AssociateLocalPlayer(game, &client) && !pools.GetPedCount() && !owner.acquires && handleReads == 1,
+              "cancelling during handle selection stops acquisition and the factory remains reusable");
+        retireDuringLookup = false;
+        Check(pools.AssociateLocalPlayer(game, &client) && pools.GetLocalPlayerRow()->pClientEntity == &client && owner.acquires == 1,
+              "normal startup registers the session's typed player without a custom factory");
+        Check(factory.Retire() == ClockResult::Ok && factory.Retire() == ClockResult::Ok && !pools.GetPedCount() && owner.releases == 1 && destroyed == 1,
+              "explicit retirement is repeatable and releases the first wrapper and native token once");
+        owner.value.nativePed += 16;
+        owner.localAddress = owner.value.nativePed;
+        owner.value.slot = 3;
+        owner.value.handle = 0x303;
+        owner.value.generation = 3;
+        ++owner.token.version;
+        Check(pools.AssociateLocalPlayer(game, &client) && handleReads == 3 && !pools.GetPedFromRef(1) &&
+                  pools.GetPedFromRef(0x303) == pools.GetLocalPlayerRow()->pEntity,
+              "a fresh selection after retirement uses the replacement actor's current handle");
+        auto*         row = pools.GetLocalPlayerRow();
+        CClientEntity foreign;
+        row->pClientEntity = &foreign;
+        Check(factory.Retire() == ClockResult::BindingChanged && row->pEntity && owner.releases == 1 && destroyed == 1,
+              "a foreign mutable row edit defers deletion while the row still names the session player");
+        CPlayerPed* output = nullptr;
+        Check(factory.Create(game, pools, output) == ClockResult::Busy && !output && handleReads == 3,
+              "the factory refuses to replace a wrapper that is still retained by an externally edited row");
+        row->pEntity = nullptr;
+        row->pClientEntity = nullptr;
+        Check(factory.Retire() == ClockResult::BindingChanged && factory.Retire() == ClockResult::Ok && destroyed == 2 && owner.releases == 2,
+              "the owner finishes deferred retirement after the external link is released");
+    }
+
+#ifdef MTA_TEST_LOCAL_PLAYER_ADAPTER
+    void CheckAdapterPlayerRegistration()
+    {
+        struct Adapter
+        {
+            IGameAdapter* value = CreateGameAdapter(AdapterAbiVersion);
+            ~Adapter()
+            {
+                if (value)
+                    value->Release();
+            }
+        } adapter;
+        alignas(void*) std::array<unsigned char, sizeof(void*)> coreIdentity{};
+        Check(adapter.value && adapter.value->Initialize(reinterpret_cast<CCoreInterface*>(coreIdentity.data())) == Status::Ok,
+              "isolated module initialized its retained adapter for the session factory");
+        DefinitiveLocalPlayer::SampleV1 sample;
+        sample.generation = 21;
+        sample.sequence = 1;
+        sample.sampleAtMs = GetTickCount64();
+        sample.localPedHandle = 0x502;
+        Check(UpdateGameLocalPlayerSampleV1(adapter.value, &sample) == Status::Ok, "retained module accepted the current script observation");
+        Owner         owner;
+        Game          game;
+        CClientEntity client;
+        owner.value.handle = sample.localPedHandle;
+        owner.value.slot = 5;
+        owner.value.generation = 2;
+        unsigned                                                     destroyed = 0;
+        CLocalPlayerFactoryDE<Player, CWanted*, unsigned, unsigned*> session(*adapter.value, sample.generation, nullptr, 7u, &destroyed);
+        local_player_composition_fixture::Pools                      pools(owner, &session);
+        game.pools = &pools;
+        ++owner.localAddress;
+        Check(!pools.AssociateLocalPlayer(game, &client) && !owner.acquires && !pools.GetPedCount(),
+              "even a fresh module sample cannot register a different current native actor");
+        owner.localAddress = owner.value.nativePed;
+        Check(pools.AssociateLocalPlayer(game, &client) && pools.GetLocalPlayerRow()->pClientEntity == &client &&
+                  pools.GetLocalPlayerRow()->pEntity == pools.GetPedFromRef(sample.localPedHandle) && !pools.GetPedFromRef(1),
+              "normal startup registers the actor selected by the real adapter's sample at the matching pool handle");
+        Check(session.Retire() == ClockResult::Ok && destroyed == 1 && owner.releases == 1 && !pools.GetPedCount(),
+              "the adapter-backed session withdraws the selected wrapper exactly once");
+        ++sample.generation;
+        sample.sampleAtMs = GetTickCount64();
+        Check(adapter.value->Reset() == Status::Ok && UpdateGameLocalPlayerSampleV1(adapter.value, &sample) == Status::Ok &&
+                  !pools.AssociateLocalPlayer(game, &client) && owner.acquires == 1,
+              "a retired generation cannot register from a new frontend even when the actor handle is unchanged");
+        Check(adapter.value->Shutdown() == Status::Ok && !pools.AssociateLocalPlayer(game, &client),
+              "a stopped adapter cannot supply another registration candidate");
+    }
+#endif
+
     struct SlotWeapon final : local_player_composition_fixture::WeaponBase
     {
         std::string* events = nullptr;
         char         identity = 0;
+        CPed*                 ped = nullptr;
+        eWeaponSlot           slot = WEAPONSLOT_MAX;
+        std::function<void()> onPed, onSlot;
+        CPed*                 GetPed() const noexcept override
+        {
+            if (onPed)
+                onPed();
+            return ped;
+        }
+        eWeaponSlot GetSlot() const noexcept override
+        {
+            if (onSlot)
+                onSlot();
+            return slot;
+        }
         void         Record(char action)
         {
             events->push_back(identity);
             events->push_back(action);
+            if (onWrite)
+                onWrite();
         }
+        std::function<void()> onWrite;
         void SetAmmoInClip(std::uint32_t ammo) override
         {
             if (ammo != 0)
@@ -289,23 +626,50 @@ namespace
         void Remove() override { Record('R'); }
     };
 
-    void CheckWeaponServices(Player& implementation, CPed& ped, Game& game)
+    void CheckWeaponServices(Player& implementation, CPed& ped, Game& game, Owner& owner)
     {
-        std::string                            events, expected;
-        std::array<SlotWeapon, WEAPONSLOT_MAX> bank;
+        std::string                                          events, expected;
+        std::array<std::shared_ptr<CWeapon>, WEAPONSLOT_MAX> bank;
         for (std::size_t i = 0; i < bank.size(); ++i)
         {
-            bank[i].events = &events;
-            bank[i].identity = static_cast<char>('a' + i);
-            implementation.slots[i] = &bank[i];
+            auto weapon = std::make_shared<SlotWeapon>();
+            weapon->ped = &ped;
+            weapon->slot = static_cast<eWeaponSlot>(i);
+            weapon->events = &events;
+            weapon->identity = static_cast<char>('a' + i);
+            bank[i] = weapon;
             for (const char operation : {'C', 'T', 'R'})
             {
-                expected.push_back(bank[i].identity);
+                expected.push_back(weapon->identity);
                 expected.push_back(operation);
             }
         }
 
-        implementation.slots.back() = nullptr;
+        const auto cannotBind = [&]
+        {
+            try
+            {
+                implementation.BindWeaponSlots(bank);
+            }
+            catch (const std::exception&)
+            {
+                return !ped.GetWeapon(WEAPONSLOT_TYPE_UNARMED);
+            }
+            return false;
+        };
+        auto last = std::static_pointer_cast<SlotWeapon>(bank.back());
+        bank.back().reset();
+        Check(cannotBind(), "incomplete weapon bank publishes no slots");
+        bank.back() = last;
+        last->ped = nullptr;
+        Check(cannotBind(), "a weapon owned by another ped cannot bind");
+        last->ped = &ped;
+        last->slot = WEAPONSLOT_TYPE_UNARMED;
+        Check(cannotBind(), "a misindexed weapon cannot bind");
+        last->slot = static_cast<eWeaponSlot>(bank.size() - 1);
+        owner.status = ClockResult::Stopped;
+        Check(cannotBind(), "retired player cannot bind a weapon bank");
+        owner.status = ClockResult::Ok;
         bool refused = false;
         try
         {
@@ -316,10 +680,52 @@ namespace
             refused = true;
         }
         Check(refused && events.empty(), "an incomplete weapon bank is refused before modifying an earlier slot");
-        implementation.slots.back() = &bank.back();
+        unsigned reentries = 0;
+        bool     inCallback = false;
+        auto     rebind = [&]
+        {
+            if (inCallback)
+                return;
+            inCallback = true;
+            try
+            {
+                implementation.BindWeaponSlots(bank);
+            }
+            catch (const std::logic_error&)
+            {
+                ++reentries;
+            }
+            inCallback = false;
+        };
+        last->onPed = last->onSlot = rebind;
+        implementation.BindWeaponSlots(bank);
+        last->onPed = last->onSlot = {};
+        Check(reentries == 2, "neither slot getter can replace the in-progress weapon bank");
+        std::weak_ptr<CWeapon> retained = bank[0];
+        bank.fill(nullptr);
+        Check(ped.GetWeapon(WEAPONSLOT_TYPE_UNARMED) == retained.lock().get() && !retained.expired() && !ped.GetWeapon(WEAPONSLOT_MAX),
+              "bound slots are held by the player and out-of-range slots are unavailable");
+        owner.status = ClockResult::Stopped;
+        Check(!ped.GetWeapon(WEAPONSLOT_TYPE_UNARMED), "retired player cannot expose a bound weapon");
+        owner.status = ClockResult::Ok;
+        auto first = std::static_pointer_cast<SlotWeapon>(retained.lock());
+        first->onWrite = [&] { owner.localAddress = 0; };
+        refused = false;
+        try
+        {
+            ped.ClearWeapons();
+        }
+        catch (const std::runtime_error&)
+        {
+            refused = true;
+        }
+        Check(refused && events == "aC" && !ped.GetWeapon(WEAPONSLOT_TYPE_UNARMED),
+              "clearing stops at the last accepted write when a live ped loses local selection");
+        first->onWrite = {};
+        owner.localAddress = owner.value.nativePed;
+        events.clear();
         ped.ClearWeapons();
         Check(events == expected, "all weapon slots get zero clip, zero total, then removal in slot order");
-        implementation.slots.fill(nullptr);
 
         CVector     origin(2, -4, 8), destination(-3, 10, 5);
         Projectiles projectiles;
@@ -341,9 +747,12 @@ namespace
         short       typeID = -1;
         short       voiceID = -1;
         std::string calls;
+        std::function<void()> onTypeRead, onTypeWrite;
         short       GetVoiceTypeID() override
         {
             calls += 't';
+            if (onTypeRead)
+                onTypeRead();
             return typeID;
         }
         short GetVoiceID() override
@@ -355,6 +764,8 @@ namespace
         {
             calls += 'T';
             typeID = value;
+            if (onTypeWrite)
+                onTypeWrite();
         }
         void SetVoiceID(short value) override
         {
@@ -367,16 +778,50 @@ namespace
         void                  DisablePedSpeech(bool) override { std::abort(); }
     };
 
-    void CheckNumericVoice(Player& implementation, CPed& ped)
+    void CheckNumericVoice(Player& implementation, CPed& ped, Owner& owner)
     {
         std::int16_t type = 17, id = 23;
         const CPed&  readable = ped;
         ped.SetVoice(-2, 41);
+        ped.ResetVoice();
         readable.GetVoice(&type, &id);
         Check(type == 17 && id == 23, "an absent ped sound leaves both caller outputs intact");
 
-        Sound sound;
-        implementation.sound = &sound;
+        auto   service = std::make_shared<Sound>();
+        Sound& sound = *service;
+        sound.typeID = 5;
+        sound.voiceID = 119;
+        sound.onTypeRead = [&] { owner.status = ClockResult::Stopped; };
+        bool refused = false;
+        try
+        {
+            implementation.BindPedSound(service);
+        }
+        catch (const std::runtime_error&)
+        {
+            refused = true;
+        }
+        Check(refused && !ped.GetPedSound() && sound.calls == "t", "binding never captures defaults across a retired player");
+        owner.status = ClockResult::Ok;
+        sound.calls.clear();
+        bool nestedRefused = false;
+        sound.onTypeRead = [&]
+        {
+            try
+            {
+                implementation.BindPedSound(std::make_shared<Sound>());
+            }
+            catch (const std::logic_error&)
+            {
+                nestedRefused = true;
+            }
+        };
+        implementation.BindPedSound(service);
+        Check(nestedRefused, "voice read cannot replace the in-progress sound binding");
+        sound.onTypeRead = {};
+        service.reset();
+        Check(ped.GetPedSound() == &sound && sound.calls == "tv", "binding retains the sound wrapper and reads its original voice once");
+        sound.calls.clear();
         ped.SetVoice(-2, 41);
         Check(sound.calls == "TV" && sound.typeID == -2 && sound.voiceID == 41, "voice assignment preserves signed IDs and sets type first");
 
@@ -413,9 +858,28 @@ namespace
         Check(sound.typeID == 1 && sound.voiceID == 45, "the last emergency voice retains its retail ID");
         ped.SetVoice("PED_TYPE_GFD", "VOICE_GFD_WMYPIZZ");
         Check(sound.typeID == 4 && sound.voiceID == 17, "the last girlfriend voice retains its retail ID");
-        implementation.sound = nullptr;
+        sound.calls.clear();
+        ped.ResetVoice();
+        Check(sound.calls == "TV" && sound.typeID == 5 && sound.voiceID == 119, "reset restores this player's original voice");
+        ped.SetVoice(2, 10);
+        sound.calls.clear();
+        sound.onTypeWrite = [&] { owner.status = ClockResult::Stopped; };
+        ped.ResetVoice();
+        Check(sound.calls == "T" && sound.typeID == 5 && sound.voiceID == 10, "a retired voice provider receives no second write or replay");
+        sound.onTypeWrite = {};
+        owner.status = ClockResult::Stopped;
+        sound.calls.clear();
+        ped.ResetVoice();
         readable.GetVoice(&typeName, &voiceName);
-        Check(!typeName && !voiceName, "a missing sound provider supplies no named voice");
+        Check(!typeName && !voiceName && !ped.GetPedSound() && sound.calls.empty(),
+              "an expired player's sound is unavailable and cannot receive a voice reset");
+        owner.status = ClockResult::Ok;
+        sound.onTypeWrite = [&] { ++owner.localAddress; };
+        ped.ResetVoice();
+        ped.ResetVoice();
+        Check(sound.calls == "T" && !ped.GetPedSound() && sound.voiceID == 10, "a live but deselected actor receives no further voice writes");
+        sound.onTypeWrite = {};
+        owner.localAddress = owner.value.nativePed;
     }
 
     struct Wanted final : CWanted
@@ -471,6 +935,13 @@ int main()
                   "same-owner construction copies existing bindings only and preserves nullable wanted association");
         }
         Check(!owner.calls && !owner.acquires && !owner.releases, "ordinary borrowed composition destruction does not acquire or release native lifetime");
+        CheckLocalPlayerFactory();
+        CheckCleanupLifetime();
+        CheckOnDemandLocalPlayer();
+        CheckSessionRetirement();
+#ifdef MTA_TEST_LOCAL_PLAYER_ADAPTER
+        CheckAdapterPlayerRegistration();
+#endif
         std::puts("Actual local player composition owner admission fixture completed");
         owner.destroyed = &destroyed;
         owner.pools = &pools;
@@ -529,8 +1000,8 @@ int main()
         Check(ped->GetOccupiedSeat() == 0xff, "a newly registered player starts unseated");
         player->SetOccupiedSeat(0);
         Check(ped->GetOccupiedSeat() == 0, "both player and ped SDK views share the driver seat");
-        CheckNumericVoice(*implementation, *player);
-        CheckWeaponServices(*implementation, *player, game);
+        CheckNumericVoice(*implementation, *player, owner);
+        CheckWeaponServices(*implementation, *player, game, owner);
         unsigned identity = 0;
         player->SetStoredPointer(&identity);
         Check(static_cast<CPed*>(static_cast<CPedPooledDE*>(implementation))->GetStoredPointer() == &identity,
@@ -543,6 +1014,38 @@ int main()
               "actual setter and getter share the one native owner across SDK views");
         Check(ped->GetModelIndex() == 0x4321 && ped->GetEntityType() == ENTITY_TYPE_PED && owner.metadataReads == 2,
               "actual inherited metadata methods remain genuine production dispatch");
+        owner.bounds.present = true;
+        owner.bounds.minimum[2] = -1.75f;
+        Check(ped->GetDistanceFromCentreOfMassToBaseOfModel() == 1.75f && owner.boundsModel == owner.modelIndex && Same(owner.observed, expected),
+              "the player's current skin selects the actual collision-box lower Z");
+        owner.bounds.minimum[2] = 0.25f;
+        Check(player->GetDistanceFromCentreOfMassToBaseOfModel() == -0.25f, "a positive lower Z keeps its signed base distance");
+        owner.boundsResult = ClockResult::Busy;
+        Check(Refused([&] { (void)ped->GetDistanceFromCentreOfMassToBaseOfModel(); }, ClockResult::Busy), "busy model bounds cannot return a stale distance");
+        owner.boundsResult = ClockResult::Ok;
+        owner.bounds.present = false;
+        auto distanceRejected = [&]
+        {
+            try
+            {
+                (void)ped->GetDistanceFromCentreOfMassToBaseOfModel();
+            }
+            catch (const std::runtime_error&)
+            {
+                return true;
+            }
+            return false;
+        };
+        Check(distanceRejected(), "an actor without a collision model cannot report a base distance");
+        owner.bounds.present = true;
+        owner.changeModelOnBounds = true;
+        Check(distanceRejected(), "a skin change during the read discards the previous model's distance");
+        owner.changeModelOnBounds = false;
+        owner.status = ClockResult::Stopped;
+        owner.boundsModel = 0;
+        Check(Refused([&] { (void)ped->GetDistanceFromCentreOfMassToBaseOfModel(); }, ClockResult::Stopped) && owner.boundsModel == 0,
+              "an expired player cannot query the model bank");
+        owner.status = ClockResult::Ok;
         Check(reinterpret_cast<std::uintptr_t>(player->GetRpClump()) == owner.render && owner.renderReads == 1 && Same(owner.observed, expected),
               "GetRpClump inherits the qualified raw opaque-render getter rather than a strict historical rejector");
         owner.render = 0;
@@ -565,8 +1068,8 @@ int main()
         Check(factory.Retire() == ClockResult::Ok && destroyed == 1 && owner.releases == 1 && !wantedDestroyed,
               "completed typed retirement is idempotent and does not destroy the borrowed wanted view");
         Check(std::is_abstract_v<CPlayerPedCompositionDE>, "production composition remains abstract despite the strict test-only complete receiver");
-        Check(!std::is_abstract_v<Player>, "exact 90 SDK and one backend strict declarations close only the fixture");
-        std::puts("All 90 local player SDK methods and one backend hook remain abstract");
+        Check(!std::is_abstract_v<Player>, "exact 86 SDK and one backend strict declarations close only the fixture");
+        std::puts("All 86 local player SDK methods and one backend hook remain abstract");
         std::puts("Actual local player composition SDK fixture completed");
         std::printf("Passed %u local player composition SDK checks (%zu-bit; no native engine code executed)\n", checks, sizeof(void*) * 8);
         return 0;

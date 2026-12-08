@@ -35,7 +35,7 @@ function Write-PedPoolRegistryFixture([string]$RepositoryRoot,[string]$OutputPat
     $lines+=@($pedMethods | ForEach-Object {$_.signature+' override {Unqualified();}'})
     $lines+=@('private:std::function<void()> destructionCallbackValue;','};',
         'class Pools final : public mta::game_de::CPoolsDE { public:',
-        'explicit Pools(mta::game_de::NativeGameTimingAccess& owner) noexcept : CPoolsDE(owner){}',
+        'explicit Pools(mta::game_de::NativeGameTimingAccess& owner,LocalPlayerFactory* factory=nullptr) noexcept : CPoolsDE(owner,factory){}',
         '~Pools() override=default;',
         'using CPoolsDE::BindBorrowedPed;')
     $lines+=@($poolMethods | ForEach-Object {$_.signature+' override {Unqualified();}'})

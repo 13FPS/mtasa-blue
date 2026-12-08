@@ -9,6 +9,7 @@
  *****************************************************************************/
 
 #include <StdInc.h>
+#include <game/CModelInfoBounds.h>
 #include <game/CModelInfoLookup.h>
 
 #define MTA_BUILDINGS
@@ -752,19 +753,10 @@ void CClientObject::SetTurnSpeed(const CVector& vecTurnSpeed)
 
 CSphere CClientObject::GetWorldBoundingSphere()
 {
-    CSphere     sphere;
-    CModelInfo* pModelInfo = g_pGame->GetModelInfo(GetModel());
-    if (pModelInfo)
-    {
-        CBoundingBox* pBoundingBox = pModelInfo->GetBoundingBox();
-        if (pBoundingBox)
-        {
-            sphere.vecPosition = pBoundingBox->vecBoundOffset;
-            sphere.fRadius = pBoundingBox->fRadius;
-        }
-    }
-    sphere.vecPosition += GetStreamPosition();
-    return sphere;
+    const auto bounds = MtaGame::ReadModelBounds(g_pGame, GetModel());
+    if (bounds)
+        return CSphere(GetStreamPosition() + bounds->vecBoundOffset, bounds->fRadius);
+    return CSphere(GetStreamPosition(), 0.0f);
 }
 
 bool CClientObject::IsBreakable(bool bCheckModelList)

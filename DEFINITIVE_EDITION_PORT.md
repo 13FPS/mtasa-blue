@@ -1,6 +1,6 @@
 # GTA San Andreas Definitive Edition: findings and port tracker
 
-## Current port status (2026-12-08)
+## Current port status (2026-12-09)
 
 **Full multiplayer on DE is still unavailable.** The real MTA Core, Deathmatch
 client and DE backend all built in Release/x64. MTA's menu, Settings, console,
@@ -28,6 +28,32 @@ wrappers to create the local entity.
 [Player sample contract](Client/sdk/core/DefinitiveLocalPlayerSample.h) ·
 [Core and adapter lifecycle tests](Tests/definitive/CoreFrontendStartupHostTests.cpp)
 
+Deathmatch now selects the local SDK player through the DE pool. The pool
+matches GTA's current player to a registered ped and can ask its session to
+construct a missing player during `InitLocalPlayer`. Core input follows the
+same actor. Deathmatch can release its claim in the original registry after a
+save change withdraws the game pool. Destroying the registry expires that
+claim. Deathmatch preserves another client's stored pointer and clears camera
+focus after a failed spawn.
+The Win32 and x64 startup tests cover these cases with controlled actors.
+The x64 SDK tests exercise registration in slot 5, cancellation and reacquisition.
+[Pool registration](Client/game_de/CPoolsDE.cpp) ·
+[Deathmatch startup tests](Tests/definitive/LocalPlayerStartupTests.cpp)
+
+The DE game can construct model wrappers on their first request. A cold CJ
+request also needs a wrapper for skin 7. The stock CJ class checks slot 0's
+model type and collision identity. Deathmatch copies a model's bounds while
+its allocation is current and uses those bounds for the streaming sphere and
+Lua element size queries. The stock CJ class overrides 80 of the 92 SDK
+methods. Its 12 remaining methods cover raw flags, texture dictionaries,
+alpha changes, numeric voice metadata and forced unloading. The SDK player
+still needs 86 public methods and a physics repair operation. For an actor
+already using skin 0, the first missing write during local startup is
+`SetLanding(false)`. The adapter still returns a null `CGame`, so a retail
+Deathmatch spawn requires further engine work independently of the network DLL.
+[Stock CJ model](Client/game_de/CModelInfoCJDE.h) ·
+[Game and streaming tests](Tests/definitive/GameCameraAudioDETests.cpp)
+
 The DE game can classify stock player, vehicle and object models before their
 individual streaming wrappers have been published. Lua's player-model catalog
 and the DFF loader use this metadata. Entity creation and skin changes require a
@@ -53,12 +79,12 @@ linked the production services from the Release build and constructed two
 sessions with different providers. It verified that each session used its own
 services and refused a cached player after its owner expired. `GetModelInfo`
 now looks up the current session’s typed model directory, and `InitLocalPlayer`
-associates the client with the registered local player at reference 1. The
+associates the client with the actor selected by GTA's player-info service. The
 retail session still needs to supply that directory and player. The x64
 compiler reports 71 unimplemented public `CGame` methods and six backend
 lifecycle methods on this class. Its presentation subclass implements
 `DisableVSync`, leaving 70 public methods and the same six lifecycle methods.
-The startup model class supplies 59 SDK methods and needs 33 more, including
+The startup model class includes model bounds and IDE flag decoding. Outstanding operations include
 live flag and texture-dictionary updates, collision access and model allocation.
 The retail camera transition source and
 world-sound playback and cancellation are also outstanding. The installed

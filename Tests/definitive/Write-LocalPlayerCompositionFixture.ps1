@@ -12,10 +12,10 @@ function Write-LocalPlayerCompositionFixture([string]$RepositoryRoot,[string]$Ou
     $class=$text.Substring($begin)
     $lines=@($class -split '\r?\n' | Where-Object {$_ -match '\s+override\b'})
     $pedRejectors=@($lines | Where-Object {
-        $_ -notmatch '\b(?:GetInterface|GetRpClump|GetOccupiedSeat|SetOccupiedSeat|ClearWeapons|AddProjectile)\s*\(' -and
-        $_ -notmatch '\bGetWeapon\s*\(eWeaponType\b' -and $_ -notmatch '\b(?:GetVoice|SetVoice|HasPedIntelligence|GetPedIntelligence)\s*\('
+        $_ -notmatch '\b(?:GetInterface|GetRpClump|GetOccupiedSeat|SetOccupiedSeat|ClearWeapons|AddProjectile|GetDistanceFromCentreOfMassToBaseOfModel)\s*\(' -and
+        $_ -notmatch '\bGetWeapon\s*\(eWeapon(?:Type|Slot)\b' -and $_ -notmatch '\b(?:GetPedSound|GetVoice|SetVoice|ResetVoice|HasPedIntelligence|GetPedIntelligence)\s*\('
     })
-    if($lines.Count -ne 101 -or $pedRejectors.Count -ne 88){throw 'Expected 88 remaining ped and backend overrides from the rebuild fixture.'}
+    if($lines.Count -ne 101 -or $pedRejectors.Count -ne 84){throw 'Expected 84 remaining ped and backend overrides from the rebuild fixture.'}
     $player=[IO.File]::ReadAllText((Join-Path $RepositoryRoot 'Client/sdk/game/CPlayerPed.h'))
     $playerRejectors=@(foreach($match in [regex]::Matches($player,'virtual\s+(?<signature>[^;{}]+?)\s*=\s*0\s*;')) {
         $signature=[regex]::Replace($match.Groups['signature'].Value,'\s+',' ').Trim()
@@ -24,12 +24,11 @@ function Write-LocalPlayerCompositionFixture([string]$RepositoryRoot,[string]$Ou
     if($playerRejectors.Count -ne 3){throw 'Strict remaining player surface changed.'}
     $rejectors=@($pedRejectors)+@($playerRejectors)
     $declarations=@($rejectors | ForEach-Object {([regex]::Replace($_,'\s+override\b.*$',' override;')).Replace('protected:','').Trim()})
-    if($declarations.Count -ne 91){throw 'Expected 90 SDK methods and one backend hook.'}
-    $playerMethods=@($rejectors | Where-Object {$_ -notmatch '\bGetPedSound\s*\(' -and $_ -notmatch '\bGetWeapon\s*\(eWeaponSlot\b'})
+    if($declarations.Count -ne 87){throw 'Expected 86 SDK methods and one backend hook.'}
     $weaponHeader=[IO.File]::ReadAllText((Join-Path $RepositoryRoot 'Client/sdk/game/CWeapon.h'))
     $rejectingWeaponMethods=@(foreach($match in [regex]::Matches($weaponHeader,'virtual\s+(?<signature>[^;{}]+?)\s*=\s*0\s*;')) {
         $signature=[regex]::Replace($match.Groups['signature'].Value,'\s+',' ').Trim()
-        if($signature -notmatch '\b(?:SetAmmoInClip|SetAmmoTotal|Remove)\s*\('){$signature+' override {Unqualified("Weapon");}'}
+        if($signature -notmatch '\b(?:GetPed|GetSlot|SetAmmoInClip|SetAmmoTotal|Remove)\s*\('){$signature+' override {Unqualified("Weapon");}'}
     })
     $body=@($prefix,'class WeaponBase : public CWeapon {public:')+@($rejectingWeaponMethods)+@('};',
         'class Player final : public mta::game_de::CPlayerPedCompositionDE { public:',
@@ -39,10 +38,8 @@ function Write-LocalPlayerCompositionFixture([string]$RepositoryRoot,[string]$Ou
         'using CPlayerPedCompositionDE::HasPedIntelligence;',
         'const mta::game_de::NativePedReferenceToken* FixtureTokenAddress() const noexcept {return &ReferenceToken();}',
         'void FixtureCustomMoveAnim(int value) noexcept {m_iCustomMoveAnim=value;}',
-        'std::array<CWeapon*,WEAPONSLOT_MAX> slots{};',
-        'CWeapon* GetWeapon(eWeaponSlot slot) const noexcept override {return slots.at(static_cast<std::size_t>(slot));}',
-        'CPedSound* sound=nullptr;',
-        'CPedSound* GetPedSound() const noexcept override {return sound;}')+@($playerMethods)+@(
+        'using CPlayerPedCompositionDE::BindWeaponSlots;',
+        'using CPlayerPedCompositionDE::BindPedSound;')+@($rejectors)+@(
         'private:unsigned* destructionCount;','};',
         'static_assert(!std::is_abstract_v<Player>);',
         'static_assert(std::is_convertible_v<Player*,CPed*> && std::is_convertible_v<Player*,CPlayerPed*>);',
@@ -68,7 +65,7 @@ function Write-LocalPlayerCompositionFixture([string]$RepositoryRoot,[string]$Ou
     $body=@('#pragma once','#if defined(_MSC_VER)','#pragma warning(push)','#pragma warning(disable : 4100 4250)','#endif')+$body+@('#if defined(_MSC_VER)','#pragma warning(pop)','#endif')
     [IO.File]::WriteAllLines($OutputPath,$body,[Text.UTF8Encoding]::new($false))
     [ordered]@{path=$OutputPath;sha256=(Get-FileHash -LiteralPath $OutputPath -Algorithm SHA256).Hash.ToLowerInvariant();
-        inheritedSdkSignatures=80;rejectingPedSdkSignatures=85;fixturePedSoundProviders=1;fixtureWeaponSlotProviders=1;rejectingPlayerSdkSignatures=3;rejectingBackendHooks=1;
-        pureOmissionProbes=91;historicalTestsExecuted=$false;productionFactoryPublished=$false;
+        inheritedSdkSignatures=84;rejectingPedSdkSignatures=83;rejectingPlayerSdkSignatures=3;rejectingBackendHooks=1;
+        pureOmissionProbes=87;historicalTestsExecuted=$false;productionFactoryPublished=$false;
         parentRebuild=$parent;parentPools=$poolReceipt}
 }

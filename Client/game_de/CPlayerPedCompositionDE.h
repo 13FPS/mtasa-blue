@@ -7,6 +7,8 @@
 #include "CPedRebuildDE.h"
 #include "CPedPooledDE.h"
 #include "CPlayerPedMoveAnimDE.h"
+#include <array>
+#include <memory>
 
 namespace mta::game_de
 {
@@ -25,6 +27,11 @@ namespace mta::game_de
     public:
         ~CPlayerPedCompositionDE() override = default;
         CPedIntelligence* GetPedIntelligence() const noexcept override;
+        using CPedGiveWeaponDE::GetWeapon;
+        CWeapon*   GetWeapon(eWeaponSlot slot) const noexcept override;
+        CPedSound* GetPedSound() const noexcept override;
+        void       ResetVoice() override;
+        float      GetDistanceFromCentreOfMassToBaseOfModel() override;
 
     protected:
         // Match CPedBorrowedFactoryDE's owner/token constructor prefix. Copying
@@ -39,10 +46,21 @@ namespace mta::game_de
         // Both must outlive SDK access to this player.
         void BindPedIntelligence(CPedIntelligenceDE& service);
         bool HasPedIntelligence() const noexcept override;
+        // The enclosing player creates these services for the selected local ped. Hold
+        // their typed owners until the player retires, including unloaded slots.
+        using WeaponSlots = std::array<std::shared_ptr<CWeapon>, WEAPONSLOT_MAX>;
+        void BindWeaponSlots(WeaponSlots slots);
+        void BindPedSound(std::shared_ptr<CPedSound> service);
 
     private:
         static NativeGameTimingAccess& RequirePoolOwner(CPoolsDE&, NativeGameTimingAccess&);
+        bool                           IsSelectedLocalPlayer() const noexcept;
+        NativeGameTimingAccess&        playerOwner;
         CPedIntelligenceDE*            intelligence = nullptr;
+        WeaponSlots                    weapons{};
+        std::shared_ptr<CPedSound>     sound;
+        std::int16_t                   defaultVoiceType{}, defaultVoiceID{};
+        bool                           bindingWeapons{}, bindingSound{};
     };
 #if defined(_MSC_VER)
     #pragma warning(pop)

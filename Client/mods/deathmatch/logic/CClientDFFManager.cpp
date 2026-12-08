@@ -15,7 +15,6 @@ CClientDFFManager::CClientDFFManager(CClientManager* pManager)
     // Init
     m_pObjectManager = pManager->GetObjectManager();
     m_pVehicleManager = pManager->GetVehicleManager();
-    m_bRemoveFromList = true;
 }
 
 CClientDFFManager::~CClientDFFManager()
@@ -26,18 +25,9 @@ CClientDFFManager::~CClientDFFManager()
 
 void CClientDFFManager::RemoveAll()
 {
-    // Make sure they don't remove themselves from our list
-    m_bRemoveFromList = false;
-
-    // Run through our list deleting the DFF's
-    std::list<CClientDFF*>::iterator iter = m_List.begin();
-    for (; iter != m_List.end(); iter++)
-    {
-        delete *iter;
-    }
-
-    // Allow list removal again
-    m_bRemoveFromList = true;
+    // Destruction unlinks first. A restore callback may also delete a later DFF.
+    while (!m_List.empty())
+        delete m_List.front();
 }
 
 bool CClientDFFManager::Exists(CClientDFF* pDFF)
@@ -89,11 +79,7 @@ bool CClientDFFManager::RestoreModel(unsigned short usModel)
     CClientDFF* pDFF = GetElementThatReplaced(usModel);
     if (pDFF)
     {
-        // Restore it
-        pDFF->RestoreModel(usModel);
-
-        // Success
-        return true;
+        return pDFF->RestoreModel(usModel);
     }
 
     // Nothing to restore
@@ -102,9 +88,5 @@ bool CClientDFFManager::RestoreModel(unsigned short usModel)
 
 void CClientDFFManager::RemoveFromList(CClientDFF* pDFF)
 {
-    // Can we remove anything from the list?
-    if (m_bRemoveFromList)
-    {
-        m_List.remove(pDFF);
-    }
+    m_List.remove(pDFF);
 }

@@ -1091,50 +1091,77 @@ void CClientPed::SetTargetTarget(unsigned long ulDelay, const CVector& vecSource
 
 bool CClientPed::SetModel(unsigned long ulModel, bool bTemp)
 {
-    // Valid model?
-    if (CClientPlayerManager::IsValidModel(ulModel))
+    // Classification can succeed before the DE session has published the
+    // corresponding SDK wrapper. Keep the current selection until both exist.
+    const auto  registration = m_pManager->GetModelManager()->FindModelByID(ulModel);
+    CModelInfo* selected = nullptr;
+    try
     {
-        if (!bTemp)
-        {
-            m_ulStoredModel = 0;
-            m_storedClientModel.reset();
-        }
-        // Different model from what we have now?
-        if (m_ulModel != ulModel)
-        {
-            if (m_bisCurrentAnimationCustom)
-            {
-                m_bisNextAnimationCustom = true;
-            }
-
-            if (bTemp)
-            {
-                m_ulStoredModel = m_ulModel;
-                m_storedClientModel = m_clientModel;
-            }
-
-            // Set the model we're changing to
-            m_ulModel = ulModel;
-            m_clientModel = m_pManager->GetModelManager()->FindModelByID(ulModel);
-            m_pModelInfo = g_pGame->GetModelInfo(ulModel);
-            UpdateSpatialData();
-
-            // Are we loaded?
-            if (m_pPlayerPed)
-            {
-                // Request the model
-                if (m_pRequester->Request(static_cast<unsigned short>(ulModel), this))
-                {
-                    m_pModelInfo->MakeCustomModel();
-                    // Change the model immediately if it was loaded
-                    _ChangeModel();
-                }
-            }
-        }
-
-        return true;
+        if (!CClientPlayerManager::IsValidModel(ulModel))
+            return false;
+        selected = g_pGame->GetModelInfo(ulModel);
     }
+    catch (const std::runtime_error&)
+    {
+        return false;
+    }
+    if (!selected || m_pManager->GetModelManager()->FindModelByID(ulModel) != registration)
+        return false;
 
+    if (m_ulModel == ulModel && m_pPlayerPed && (selected != m_pModelInfo || registration != m_clientModel))
+        return false;
+    const auto  previousId = m_ulModel;
+    auto* const previousInfo = m_pModelInfo;
+    const auto  previousOwner = m_clientModel;
+    const auto  savedId = m_ulStoredModel;
+    const auto  savedOwner = m_storedClientModel;
+    if (!bTemp)
+    {
+        m_ulStoredModel = 0;
+        m_storedClientModel.reset();
+    }
+    if (m_ulModel == ulModel && selected == m_pModelInfo && registration == m_clientModel)
+        return true;
+    const auto selectionVersion = ++m_modelSelectionVersion;
+    if (m_bisCurrentAnimationCustom)
+        m_bisNextAnimationCustom = true;
+    if (bTemp && m_ulModel != ulModel)
+    {
+        m_ulStoredModel = m_ulModel;
+        m_storedClientModel = m_clientModel;
+    }
+    m_ulModel = ulModel;
+    m_clientModel = registration;
+    m_pModelInfo = selected;
+    UpdateSpatialData();
+    // A ready request already made this model custom. Its callbacks may also
+    // have selected a different skin before returning.
+    if (!m_pPlayerPed)
+        return true;
+    auto* const player = m_pPlayerPed;
+    const bool  ready = m_pRequester->Request(static_cast<unsigned short>(ulModel), this);
+    auto        stillSelected = [&]
+    { return m_modelSelectionVersion == selectionVersion && m_ulModel == ulModel && m_pModelInfo == selected && m_clientModel == registration; };
+    if (!stillSelected() || m_pPlayerPed != player)
+        return false;
+    if (ready ? _ChangeModel() : m_pRequester->GetRequestedModelInfo(this) == selected)
+        return stillSelected();
+    // A reentrant request can return to the original numeric model under a
+    // different temporary selection. Only undo this call's own changes.
+    if (selectionVersion != m_modelSelectionVersion)
+        return false;
+    if (stillSelected())
+    {
+        m_ulModel = previousId;
+        m_pModelInfo = previousInfo;
+        m_clientModel = previousOwner;
+        UpdateSpatialData();
+    }
+    if (m_ulModel == previousId && m_pModelInfo == previousInfo && m_clientModel == previousOwner)
+    {
+        m_ulStoredModel = savedId;
+        m_storedClientModel = savedOwner;
+    }
     return false;
 }
 
@@ -1142,10 +1169,15 @@ void CClientPed::RestoreTemporaryModel()
 {
     if (!m_ulStoredModel || m_ulModel != 0)
         return;
-    const auto model = std::exchange(m_ulStoredModel, 0UL);
-    auto       registration = std::move(m_storedClientModel);
-    if (m_pManager->GetModelManager()->FindModelByID(model) == registration)
-        SetModel(model);
+    if (m_pManager->GetModelManager()->FindModelByID(m_ulStoredModel) != m_storedClientModel)
+    {
+        m_ulStoredModel = 0;
+        m_storedClientModel.reset();
+        return;
+    }
+    // A transiently unavailable model directory can be retried on the next pulse.
+    // SetModel clears the saved selection once it accepts the restoration.
+    SetModel(m_ulStoredModel);
 }
 
 bool CClientPed::GetCanBeKnockedOffBike()
@@ -3951,6 +3983,7 @@ void CClientPed::_CreateLocalModel()
     // slot zero before registering so cleanup never needs a native handle read.
     auto configure = [&]
     {
+        const auto requestedId = m_ulModel;
         if (!AcquireRequestedModel("CClientPed::_CreateLocalModel"))
             return false;
         pools = g_pGame->GetPools();
@@ -3966,7 +3999,8 @@ void CClientPed::_CreateLocalModel()
         // getter or setter. Recheck before the next operation uses the wrapper.
         auto requireOwner = [&]
         {
-            if (!ownsSlot() || pools->GetPedFromRef(1) != player || !ownsSlot())
+            if (!ownsSlot() || pools->GetPedFromRef(1) != player || !ownsSlot() || m_ulModel != requestedId || m_pModelInfo != m_pLoadedModelInfo ||
+                m_clientModel != m_loadedClientModel)
                 throw std::runtime_error("Local player association changed during setup");
         };
         auto* intelligence = player->GetPedIntelligence();
@@ -3982,9 +4016,12 @@ void CClientPed::_CreateLocalModel()
         requireOwner();
         const auto model = player->GetModelIndex();
         requireOwner();
-        if (model != m_ulModel)
+        if (model != requestedId)
         {
-            player->SetModelIndex(m_ulModel);
+            player->SetModelIndex(requestedId);
+            requireOwner();
+            if (player->GetModelIndex() != requestedId)
+                return false;
             requireOwner();
         }
         player->SetLanding(false);
@@ -4014,6 +4051,9 @@ void CClientPed::_CreateLocalModel()
         SetDoubleSided(doubleSided);
         requireOwner();
         m_pManager->RestoreEntity(this);
+        requireOwner();
+        if (player->GetModelIndex() != requestedId)
+            return false;
         requireOwner();
         return true;
     };
@@ -4203,33 +4243,43 @@ void CClientPed::ReleaseLocalModel()
     ReleaseLoadedModel();
 }
 
-void CClientPed::_ChangeModel()
+bool CClientPed::_ChangeModel()
 {
-    if (!m_pPlayerPed || m_settingLocalSkin || (m_bIsLocalPlayer && !HasLocalModel()))
-        return;
+    // A nested selection is applied by the outer setter after its readback.
+    if (m_settingLocalSkin)
+        return true;
+    if (!m_pPlayerPed || (m_bIsLocalPlayer && !HasLocalModel()))
+        return false;
     auto* const player = m_pPlayerPed;
     if (m_pUnconfirmedSkin && m_pUnconfirmedSkinOwner != player)
-        return;
+        return false;
     const auto currentModel = player->GetModelIndex();
+    if (m_pPlayerPed != player || (m_bIsLocalPlayer && !HasLocalModel()))
+        return false;
     if (m_pUnconfirmedSkin)
+    {
         ResolveUnconfirmedSkin(currentModel == m_unconfirmedSkinId);
+        if (m_pPlayerPed != player || !HasLocalModel())
+            return false;
+    }
 
     if (currentModel == m_ulModel)
-        return;
+        return true;
 
     const auto                    requestedId = m_ulModel;
     std::shared_ptr<CClientModel> requestedRegistration;
     CModelInfo*                   requested = nullptr;
     if (m_bIsLocalPlayer && !RetainRequestedModel("CClientPed::_ChangeModel", requested, requestedRegistration))
-        return;
+        return false;
     CModelInfo* pendingRelease = requested;
-    auto stillOwnsPlayer = [&] { return m_pPlayerPed == player && HasLocalModel(); };
+    auto        stillOwnsPlayer = [&] { return m_pPlayerPed == player && HasLocalModel(); };
 
     // Only the outermost skin change restores vehicle startup. Both restoration
     // and model release call virtual SDK methods that can report failure.
     static unsigned int suppressionDepth = 0;
-    bool suppressing = false;
-    auto apply = [&]
+    bool                suppressing = false;
+    bool                accepted = false;
+    auto                apply = [&]
     {
         if (m_bIsLocalPlayer && !stillOwnsPlayer())
             return;
@@ -4337,17 +4387,34 @@ void CClientPed::_ChangeModel()
                 throw;
             }
             finishSetting();
-            if (!stillOwnsPlayer() || !resolveSetting(true))
+            if (!stillOwnsPlayer())
                 return;
-            if (m_ulModel != requestedId)
+            // A void setter can leave the old skin installed. Keep its model
+            // alive until the same player's readback confirms the replacement.
+            const auto observedModel = player->GetModelIndex();
+            const bool installed = observedModel == requestedId;
+            if (!stillOwnsPlayer() || !resolveSetting(installed) || !stillOwnsPlayer())
+                return;
+            if (m_ulModel != requestedId || m_pModelInfo != requested || m_clientModel != requestedRegistration)
             {
                 if (m_pModelInfo && m_pModelInfo->IsLoaded())
                     _ChangeModel();
                 return;
             }
+            accepted = installed;
+            if (!installed && observedModel == currentModel && m_pLoadedModelInfo)
+            {
+                // A failed asynchronous request has no callback left to retry it.
+                // Publish the retained skin again so an ordinary setElementModel
+                // for the refused skin is a change on the next attempt.
+                m_ulModel = currentModel;
+                m_pModelInfo = m_pLoadedModelInfo;
+                m_clientModel = m_loadedClientModel;
+                UpdateSpatialData();
+            }
 
             // Rebuild the player after a skin change
-            if (m_ulModel == 0)
+            if (installed && m_ulModel == 0)
             {
                 // When the local player changes to CJ, the clothes geometry gets an extra ref from somewhere, causing a memory leak.
                 // So make sure clothes geometry is built now...
@@ -4379,15 +4446,19 @@ void CClientPed::_ChangeModel()
             }
 
             // Set the voice that corresponds to the new model
-            short sVoiceType, sVoiceID;
-            m_pModelInfo->GetVoice(&sVoiceType, &sVoiceID);
-            SetVoice(sVoiceType, sVoiceID);
+            if (installed)
+            {
+                short sVoiceType, sVoiceID;
+                m_pModelInfo->GetVoice(&sVoiceType, &sVoiceID);
+                SetVoice(sVoiceType, sVoiceID);
+            }
         }
         else
         {
             // ChrML: Changing the skin in certain cases causes player sliding. So we recreate instead.
 
             m_shouldRecreate = true;
+            accepted = true;
         }
 
         // ReAttach satchels
@@ -4430,6 +4501,7 @@ void CClientPed::_ChangeModel()
     ReleaseModelReference(pendingRelease, failure);
     if (failure)
         std::rethrow_exception(failure);
+    return accepted;
 }
 
 void CClientPed::ReCreateModel()
@@ -6605,7 +6677,8 @@ bool CClientPed::ShouldBeStealthAiming()
                                 if (pAssoc)
                                 {
                                     // Our game checks for stealth killing
-                                    if (m_pPlayerPed->GetPedIntelligence()->TestForStealthKill(pTargetPed->GetGamePlayer(), false))
+                                    auto* intelligence = m_pPlayerPed->GetPedIntelligence();
+                                    if (intelligence && intelligence->TestForStealthKill(pTargetPed->GetGamePlayer(), false))
                                     {
                                         return true;
                                     }

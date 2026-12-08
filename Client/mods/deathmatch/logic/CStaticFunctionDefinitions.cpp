@@ -1606,6 +1606,8 @@ bool CStaticFunctionDefinitions::SetElementModel(CClientEntity& Entity, unsigned
 
     auto callOnChangeEvent = [](auto& element, uint16_t usCurrentModel, uint16_t usModel)
     {
+        if (element.GetModel() != usModel)
+            return false;
         CLuaArguments Arguments;
         Arguments.PushNumber(usCurrentModel);
         Arguments.PushNumber(usModel);
@@ -1654,6 +1656,8 @@ bool CStaticFunctionDefinitions::SetElementModel(CClientEntity& Entity, unsigned
                 return false;
 
             Vehicle.SetModelBlocking(usModel, 255, 255);
+            if (Vehicle.GetModel() != usModel)
+                return false;
 
             CLuaArguments Arguments;
             Arguments.PushNumber(usCurrentModel);

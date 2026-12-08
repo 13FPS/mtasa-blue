@@ -44,8 +44,7 @@ namespace mta::game_de
     }
     bool CPoolsDE::HasExactBorrowedPedBinding(const CPedVitalsDE& wrapper, const NativePedReferenceToken& expected) const noexcept
     {
-        return &wrapper.native == static_cast<const NativePedVitalsAccess*>(&pedRegistryOwner) && wrapper.reference.version == expected.version &&
-               wrapper.reference.ownerGeneration == expected.ownerGeneration && wrapper.reference.slot == expected.slot;
+        return wrapper.HasPedBinding(pedRegistryOwner, expected);
     }
     bool CPoolsDE::HasBorrowedPedLink(const CPed& wrapper) const noexcept
     {

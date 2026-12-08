@@ -9,6 +9,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <game/CModelInfoLookup.h>
 #include <game/CBike.h>
 #include <game/CBikeHandlingEntry.h>
 #include <game/CBoat.h>
@@ -1013,9 +1014,22 @@ void CClientVehicle::SetModelBlocking(unsigned short usModel, unsigned char ucVa
     if (m_usModel != usModel)
     {
         auto model = m_pManager->GetModelManager()->FindModelByID(usModel);
+        auto* info = MtaGame::FindAvailableModelInfo(*g_pGame, usModel);
+        if (!info || m_pManager->GetModelManager()->FindModelByID(usModel) != model)
+            return;
+        const auto previousId = m_usModel;
+        const auto previousOwner = m_clientModel;
         // Destroy the old vehicle if we have one
         if (m_pVehicle)
             Destroy();
+        if (m_usModel != previousId || m_clientModel != previousOwner)
+            return;
+        if (MtaGame::FindAvailableModelInfo(*g_pGame, usModel) != info || m_pManager->GetModelManager()->FindModelByID(usModel) != model)
+        {
+            if (IsStreamedIn())
+                InternalStreamOut();
+            return;
+        }
 
         // Get rid of our upgrades, they might be incompatible
         if (m_pUpgrades)
@@ -1075,7 +1089,7 @@ void CClientVehicle::SetModelBlocking(unsigned short usModel, unsigned char ucVa
         m_usAdjustablePropertyValue = 0;
 
         // Grab the model info and the bounding box
-        m_pModelInfo = g_pGame->GetModelInfo(usModel);
+        m_pModelInfo = info;
         m_ucMaxPassengers = CClientVehicleManager::GetMaxPassengerCount(usModel);
 
         // Reset handling to fit the vehicle

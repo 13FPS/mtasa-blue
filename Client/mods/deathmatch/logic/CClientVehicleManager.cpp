@@ -9,6 +9,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <game/CGameModelQuery.h>
 #include <game/TaskCar.h>
 #include <enums/VehicleType.h>
 
@@ -424,15 +425,7 @@ bool CClientVehicleManager::IsTrainModel(unsigned long ulModel)
 
 bool CClientVehicleManager::IsValidModel(unsigned long ulModel)
 {
-    CModelInfo* pModelInfo = g_pGame->GetModelInfo(ulModel);
-    if (!pModelInfo || !pModelInfo->GetInterface())
-        return false;
-
-    // Custom models allocated via engineRequestModel have a parent ID
-    if (pModelInfo->GetParentID() != 0)
-        return pModelInfo->GetModelType() == eModelInfoType::VEHICLE;
-
-    return pModelInfo->IsVehicle();
+    return MtaGame::MatchesModel(g_pGame, ulModel, MtaGame::ModelKind::Vehicle, MtaGame::ModelQuery::RequireWrapper);
 }
 
 bool CClientVehicleManager::IsStandardModel(unsigned long ulModel)

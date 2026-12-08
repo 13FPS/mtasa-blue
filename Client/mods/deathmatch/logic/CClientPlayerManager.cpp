@@ -9,6 +9,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <game/CGameModelQuery.h>
 
 #define REMOTE_PLAYER_CONNECTION_TROUBLE_TIME 6000
 
@@ -178,19 +179,7 @@ bool CClientPlayerManager::IsPlayerLimitReached()
 
 bool CClientPlayerManager::IsValidModel(unsigned long ulModel)
 {
-    CModelInfo* pModelInfo = g_pGame->GetModelInfo(ulModel);
-    if (!pModelInfo || !pModelInfo->GetInterface())
-        return false;
-
-    // Custom models allocated via engineRequestModel have a parent ID
-    if (pModelInfo->GetParentID() != 0)
-        return pModelInfo->GetModelType() == eModelInfoType::PED;
-
-    // Standard GTA models must be in valid range
-    if (ulModel >= static_cast<unsigned long>(g_pGame->GetBaseIDforTXD()))
-        return false;
-
-    return pModelInfo->IsPlayerModel();
+    return MtaGame::MatchesModel(g_pGame, ulModel, MtaGame::ModelKind::Player, MtaGame::ModelQuery::RequireWrapper);
 }
 
 void CClientPlayerManager::ResetAll()

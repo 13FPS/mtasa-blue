@@ -13,6 +13,7 @@ class CClientDFFManager;
 #pragma once
 
 #include <list>
+#include <set>
 #include "CClientDFF.h"
 
 class CClientDFFManager
@@ -41,6 +42,6 @@ private:
     class CClientObjectManager*  m_pObjectManager;
     class CClientVehicleManager* m_pVehicleManager;
 
-    std::list<CClientDFF*> m_List;
-    bool                   m_bRemoveFromList;
+    std::list<CClientDFF*>   m_List;
+    std::set<unsigned short> m_changingModels;
 };

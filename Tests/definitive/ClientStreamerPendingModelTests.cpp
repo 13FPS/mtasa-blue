@@ -1,6 +1,7 @@
 // Build with test_client_streamer_pending_model.py. The grid, streamer, entity
 // lifecycle, object stream methods and model request queue come from the client.
 #include <algorithm>
+#include <game/CModelInfoLookup.h>
 #include <array>
 #include <cassert>
 #include <cmath>

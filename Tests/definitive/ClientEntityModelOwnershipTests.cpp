@@ -1,11 +1,14 @@
 // Production entity setters and streaming callbacks run against a controlled model
 // registry. A retired registration may die only after native refs are released.
 #include <cstdint>
+#include "CModelInfoLookup.h"
+#include "CModelClumpSource.h"
 #include <cstdio>
 #include <exception>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <list>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -22,8 +25,23 @@ static void Check(bool ok, const char* why)
     }
 }
 constexpr int BLOCKING = 1;
-struct CModelInfo
+using ushort = unsigned short;
+struct RpClump
 {
+};
+struct CModelInfo : MtaGame::CModelClumpBorrower
+{
+    bool acceptsClump = true, alpha = false;
+    int  wheelResets = 0;
+    bool SetCustomModel(RpClump* clump)
+    {
+        if (acceptsClump)
+            m_pCustomClump = clump;
+        return acceptsClump;
+    }
+    void        ResetVehicleDummies(bool) {}
+    void        SetAlphaTransparencyEnabled(bool value) { alpha = value; }
+    void        ResetVehicleWheelSizes() { ++wheelResets; }
     bool ready = true;
     int  refs = 0, releaseCalls = 0;
     const char* releaseFailure = nullptr;
@@ -50,6 +68,38 @@ struct CClientModel
     int         GetModelID() const { return id; }
     ~CClientModel() { Check(native.refs == 0, "last client owner outlives every native reference"); }
 };
+struct CClientDFF;
+struct DffManager
+{
+    CClientDFF* previous = nullptr;
+    CClientDFF* GetElementThatReplaced(ushort, CClientDFF* exclude) { return previous == exclude ? nullptr : previous; }
+};
+struct CClientDFF
+{
+    DffManager*       m_pDFFManager;
+    std::list<ushort> m_Replaced;
+    struct Loaded
+    {
+        RpClump*                   pClump{};
+        MtaGame::CModelClumpSource source;
+    };
+    std::map<ushort, Loaded> m_LoadedClumpInfoMap;
+    bool                     HasReplaced(ushort model)
+    {
+        for (auto id : m_Replaced)
+            if (id == model)
+                return true;
+        return false;
+    }
+    void ReleaseClump(ushort model) { m_LoadedClumpInfoMap.erase(model); }
+    bool InstallClump(RpClump*, ushort, bool, bool);
+};
+template <class K, class V>
+V* MapFind(std::map<K, V>& map, K key)
+{
+    auto it = map.find(key);
+    return it == map.end() ? nullptr : &it->second;
+}
 using Handle = std::shared_ptr<CClientModel>;
 struct Handling
 {
@@ -65,8 +115,15 @@ struct Game
 {
     std::map<unsigned long, CModelInfo> models;
     Handling                            handling;
-    CModelInfo*                         GetModelInfo(unsigned long id) { return &models[id]; }
-    Handling*                           GetHandlingManager() { return &handling; }
+    int                                 unavailable = -1;
+    bool                                expired = false;
+    CModelInfo*                         GetModelInfo(unsigned long id)
+    {
+        if (expired)
+            throw std::runtime_error("model directory expired");
+        return id == static_cast<unsigned long>(unavailable) ? nullptr : &models[id];
+    }
+    Handling* GetHandlingManager() { return &handling; }
 } game;
 auto* g_pGame = &game;
 struct CVector
@@ -113,6 +170,7 @@ struct Requester
         return ready;
     }
     bool RequestForStreamIn(unsigned short id, void* entity) { return Request(id, entity); }
+    CModelInfo* GetRequestedModelInfo(void*) const { return pending; }
     bool RequestBlocking(unsigned short, const char*) const { return ready; }
 } requester;
 struct Streamer
@@ -286,6 +344,7 @@ struct CClientPed
     Streamer*     m_pStreamer = &streamer;
     Handle        m_clientModel, m_loadedClientModel, m_storedClientModel;
     unsigned long m_ulModel = 400, m_ulStoredModel = 0;
+    std::uint64_t   m_modelSelectionVersion = 0;
     bool m_bIsLocalPlayer = true, m_bisCurrentAnimationCustom = false, m_bisNextAnimationCustom = false, m_bDontChangeRadio = false, m_shouldRecreate = false;
     bool m_pAnimationBlock = false;
     int  m_ucInterior = 0;
@@ -332,7 +391,7 @@ struct CClientPed
     void ReleaseLoadedModel();
     void RestoreTemporaryModel();
     bool SetModel(unsigned long, bool = false);
-    void _ChangeModel();
+    bool          _ChangeModel();
     void ModelRequestCallback(CModelInfo*);
     void ReCreateGameEntity();
 };
@@ -366,6 +425,109 @@ static void CheckStreamingCompletion(Entity& entity, SetModel setModel)
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::strcmp(argv[1], "directory-lost-during-destroy") == 0)
+    {
+        CClientObject  object;
+        CClientVehicle vehicle;
+        auto* const    prior = game.GetModelInfo(400);
+        object.onDestroy = vehicle.onDestroy = [&] { game.unavailable = 1001; };
+        object.SetModel(1001);
+        game.unavailable = -1;
+        vehicle.SetModelBlocking(1001, 0, 0);
+        Check(object.m_usModel == 400 && vehicle.m_usModel == 400 && object.m_pModelInfo == prior && vehicle.m_pModelInfo == prior,
+              "losing the target while tearing down must keep the original selection");
+        Check(!object.IsStreamedIn() && !vehicle.IsStreamedIn(), "the streamer must be able to recreate the original selection");
+        game.unavailable = -1;
+        object.StreamIn(true);
+        vehicle.StreamIn(true);
+        Check(object.created == std::vector<unsigned short>{400} && vehicle.created == object.created, "the next stream-in recreates the old model");
+        return 0;
+    }
+#ifdef HAS_DFF_INSTALL_CLUMP
+    if (argc == 2 && std::strcmp(argv[1], "dff-owner") == 0)
+    {
+        DffManager owner;
+        CClientDFF previous{&owner, {411}}, next{&owner, {}};
+        owner.previous = &previous;
+        RpClump clump;
+        next.m_LoadedClumpInfoMap[411].pClump = &clump;
+        auto* info = game.GetModelInfo(411);
+        info->acceptsClump = false;
+        Check(!next.InstallClump(&clump, 411, true, true), "refused replacement must fail");
+        game.expired = true;
+        Check(!next.InstallClump(&clump, 411, true, true), "absent wrapper must refuse replacement");
+        Check(previous.m_Replaced.size() == 1 && next.m_Replaced.empty() && info->wheelResets == 0 && !info->alpha,
+              "failed DFF replacement must leave restoration with the previous owner");
+        game.expired = false;
+        info->acceptsClump = true;
+        Check(next.InstallClump(&clump, 411, true, true) && previous.m_Replaced.empty() && next.m_Replaced == std::list<ushort>{411} &&
+                  info->wheelResets == 1 && info->alpha,
+              "only an accepted replacement transfers restoration responsibility");
+        return 0;
+    }
+#endif
+    if (argc == 2 && (std::strcmp(argv[1], "directory-absent") == 0 || std::strcmp(argv[1], "directory-expired") == 0))
+    {
+        CClientPed     p;
+        CClientObject  object;
+        CClientVehicle vehicle;
+        auto* const    previous = object.m_pModelInfo;
+        int            destroyed = 0;
+        object.onDestroy = vehicle.onDestroy = [&] { ++destroyed; };
+        auto* prior = p.m_pModelInfo;
+        p.m_ulStoredModel = 77;
+        p.m_pPlayerPed = nullptr;
+        game.unavailable = 1001;
+        game.expired = std::strcmp(argv[1], "directory-expired") == 0;
+        Check(!p.SetModel(1001) && p.m_pModelInfo == prior && p.m_ulModel == 400 && p.m_ulStoredModel == 77,
+              "a missing or withdrawn directory must preserve the previous model selection");
+        object.SetModel(1001);
+        vehicle.SetModelBlocking(1001, 0, 0);
+        Check(destroyed == 0 && object.m_usModel == 400 && object.m_pModelInfo == previous && vehicle.m_usModel == 400 && vehicle.m_pModelInfo == previous &&
+                  vehicle.m_pVehicle,
+              "an unavailable replacement must preserve the current object and vehicle");
+        return 0;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "skin-not-installed") == 0)
+    {
+        CClientPed p;
+        p.SetModel(1000);
+        auto* current = game.GetModelInfo(1000);
+        auto* next = game.GetModelInfo(1001);
+        p.actor.afterSwitch = [&] { p.actor.id = 1000; };
+        Check(!p.SetModel(1001) && p.m_ulModel == 1000 && p.m_pModelInfo == current && p.m_pLoadedModelInfo == current && current->refs == 1 &&
+                  next->refs == 0 && multiplayer.automatic,
+              "a synchronous skin refusal keeps the old public model and its reference");
+        p.actor.afterSwitch = {};
+        Check(p.SetModel(1001) && p.m_pLoadedModelInfo == next && p.actor.id == 1001 && current->refs == 0 && next->refs == 1,
+              "a second public skin request installs the refused model and retires the previous reference");
+        requester.ready = false;
+        Check(p.SetModel(1000) && requester.pending == current && p.actor.id == 1001 && p.m_ulModel == 1000,
+              "a real pending request accepts the selected model before the callback");
+        p.actor.afterSwitch = [&] { p.actor.id = 1001; };
+        p.ModelRequestCallback(current);
+        Check(p.m_ulModel == 1001 && p.m_pModelInfo == next && current->refs == 0 && next->refs == 1,
+              "a deferred native refusal exposes the retained skin to the next public caller");
+        requester.ready = true;
+        p.actor.afterSwitch = {};
+        Check(p.SetModel(1000) && p.actor.id == 1000 && p.m_pLoadedModelInfo == current && next->refs == 0 && current->refs == 1,
+              "the public request retries a refused deferred skin");
+        p.m_ulStoredModel = 77;
+        bool superseded = false;
+        p.actor.afterSwitch = [&]
+        {
+            if (!superseded)
+            {
+                superseded = true;
+                p.SetModel(1000);
+            }
+        };
+        Check(!p.SetModel(1001) && p.m_ulModel == 1000 && p.actor.id == 1000 && !p.m_ulStoredModel && current->refs == 1 && next->refs == 0,
+              "a superseded setter cannot revive temporary state canceled by the later selection");
+        p.actor.afterSwitch = {};
+        p.ReleaseLoadedModel();
+        return 0;
+    }
     if (argc == 2)
     {
         if (std::strcmp(argv[1], "object-completion") == 0)
@@ -716,6 +878,10 @@ int main(int argc, char** argv)
         Check(p.m_ulModel == 0 && !p.m_storedClientModel, "explicit same-ID CJ supersedes temporary restoration");
         p.SetModel(a);
         p.SetModel(0, true);
+        game.unavailable = a;
+        p.RestoreTemporaryModel();
+        Check(p.m_ulModel == 0 && p.m_ulStoredModel == a && p.m_storedClientModel == fresh.lock(), "unavailable temporary skin can be retried");
+        game.unavailable = -1;
         p.RestoreTemporaryModel();
         Check(p.m_ulModel == a, "temporary live registration is restored");
         manager.active.erase(a);

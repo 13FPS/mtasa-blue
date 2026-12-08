@@ -13,8 +13,10 @@
 #include "NativeGameStateReader.h"
 #include "NativeDataFileNamesReader.h"
 #include <CJetpackWeaponPolicy.h>
+#include <game/CGameModelQuery.h>
 #include "WeaponFireHandlerAccess.h"
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace mta::game_de
@@ -24,13 +26,14 @@ namespace mta::game_de
     // engine callback owner's existing instance, so a future complete CGame
     // cannot accidentally create a second native clock or cleanup owner.
     // Unimplemented SDK methods remain pure: this is not yet a factory product.
-    class CGameDE : public CGameWeaponInfoDE, public WeaponFireHandlerAccess
+    class CGameDE : public CGameWeaponInfoDE, public WeaponFireHandlerAccess, public MtaGame::CGameModelQuery
     {
     public:
         eGameVersion        GetGameVersion() override;
         CClock*             GetClock() noexcept override;
         CPlayerInfo*        GetPlayerInfo() override;
         CModelInfo*         GetModelInfo(DWORD model, bool canBeInvalid = false) override;
+        bool                MatchesModel(DWORD model, MtaGame::ModelKind kind, MtaGame::ModelQuery query) override;
         CRopes*             GetRopes() override;
         CStats*             GetStats() override;
         CWeaponStatManager* GetWeaponStatManager() override;
@@ -75,10 +78,9 @@ namespace mta::game_de
 
     protected:
         using ModelInfoStore = std::vector<std::shared_ptr<CModelInfoRequestDE>>;
-        // Model wrappers refer back to this game, so the session supplies the
-        // complete directory after constructing both. Returned SDK pointers
-        // remain valid throughout the game's lifetime.
-        void BindModelInfoStore(ModelInfoStore models);
+        // The session can supply the complete directory or publish a contiguous
+        // range as its models become available. Every published pointer is stable.
+        void BindModelInfoStore(ModelInfoStore models, std::optional<DWORD> firstSlot = std::nullopt);
 
         CWeaponInfo* ResolveWeaponInfoSlot(std::size_t slot) override;
         // Later startup services share this game's captured constructor graph.
@@ -116,6 +118,7 @@ namespace mta::game_de
         TaskSimpleBeHitHandler* GetTaskSimpleBeHitHandler() const noexcept { return taskSimpleBeHitHandler; }
 
     private:
+        bool                                 MatchesStockModel(DWORD model, MtaGame::ModelKind kind);
         NativeStreamingFileIds               RequireStreamingLayout() const;
         const NativeGameConstructorServices& RequirePreparedServices(const char* operation);
 

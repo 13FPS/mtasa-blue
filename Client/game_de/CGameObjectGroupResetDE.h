@@ -13,6 +13,7 @@ namespace mta::game_de
     protected:
         using CGameWorldCoverDE::CGameWorldCoverDE;
         void RestoreObjectModelGroups() override;
+        void RestoreDefaultObjectGroupProperties() override;
     };
     // One more real Reset effect does not qualify the remaining game services,
     // world restoration prerequisites or the complete CGame factory.

@@ -13,6 +13,7 @@
 
 #include <game/Common.h>
 #include <game/CModelInfo.h>
+#include <game/CModelClumpSource.h>
 #include "CRenderWareSA.h"
 #include "game/RenderWare.h"
 
@@ -332,7 +333,7 @@ public:
 };
 static_assert(sizeof(CVehicleModelInfoSAInterface) == 0x308, "Invalid size of CVehicleModelInfoSAInterface class");
 
-class CModelInfoSA : public CModelInfo
+class CModelInfoSA : public CModelInfo, public MtaGame::CModelClumpBorrower
 {
 protected:
     CBaseModelInfoSAInterface*                                                        m_pInterface;
@@ -343,7 +344,6 @@ protected:
     CColModel*                                                                        m_pCustomColModel;
     CColModelSAInterface*                                                             m_pOriginalColModelInterface;
     std::uint16_t                                                                     m_originalFlags = 0;
-    RpClump*                                                                          m_pCustomClump;
     static std::map<unsigned short, int>                                              ms_RestreamTxdIDMap;
     static std::map<DWORD, float>                                                     ms_ModelDefaultLodDistanceMap;
     static std::map<DWORD, unsigned short>                                            ms_ModelDefaultFlagsMap;

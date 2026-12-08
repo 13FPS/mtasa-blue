@@ -13,6 +13,7 @@ class CClientDFF;
 #pragma once
 
 #include <list>
+#include <game/CModelClumpSource.h>
 #include "CClientEntity.h"
 
 struct RpClump;
@@ -20,8 +21,10 @@ struct RpClump;
 struct SLoadedClumpInfo
 {
     SLoadedClumpInfo() : bTriedLoad(false), pClump(NULL) {}
-    bool     bTriedLoad;
-    RpClump* pClump;
+    bool                       bTriedLoad;
+    RpClump*                   pClump;
+    class CRenderWare*         renderer = nullptr;
+    MtaGame::CModelClumpSource source;
 };
 
 class CClientDFF final : public CClientEntity
@@ -42,8 +45,7 @@ public:
 
     bool HasReplaced(unsigned short usModel);
 
-    void RestoreModel(unsigned short usModel);
-    void RestoreModels();
+    bool RestoreModel(unsigned short usModel);
 
     static bool IsDFFData(const SString& strData);
 
@@ -58,7 +60,10 @@ private:
 
     bool DoReplaceModel(unsigned short usModel, bool bAlphaTransparency);
     void UnloadDFF();
-    void InternalRestoreModel(unsigned short usModel);
+    void ReleaseClump(unsigned short model);
+    void RestoreModels();
+    bool InternalRestoreModel(unsigned short usModel);
+    bool InstallClump(RpClump* clump, ushort model, bool alphaTransparency, bool resetWheelSizes = false);
 
     bool ReplaceClothes(ushort usModel);
     bool ReplaceObjectModel(RpClump* pClump, ushort usModel, bool bAlphaTransparency);
@@ -73,6 +78,7 @@ private:
     SString                            m_strDffFilename;
     SString                            m_RawDataBuffer;
     bool                               m_bIsRawData = false;
+    bool                               m_addedClothingFile = false;
     std::map<ushort, SLoadedClumpInfo> m_LoadedClumpInfoMap;
 
     std::list<unsigned short> m_Replaced;

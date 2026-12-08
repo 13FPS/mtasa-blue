@@ -12,6 +12,7 @@
 #include <functional>
 #include <list>
 #include <memory>
+#include <stdexcept>
 #include <string_view>
 
 enum EModelRequestType
@@ -43,8 +44,9 @@ enum class Failure
     Callback,
     Release
 };
-struct CModelInfo
+class CModelInfo
 {
+public:
     std::weak_ptr<CClientModel> registration;
     int                         references = 0, removals = 0, applied = 0;
     bool                        loaded = false, releasedWithRegistration = true;
@@ -113,7 +115,13 @@ struct ClientGame
 struct Game
 {
     std::array<CModelInfo, 2> models;
-    CModelInfo*               GetModelInfo(unsigned id) { return &models.at(id); }
+    bool                      directoryAvailable = true;
+    CModelInfo*               GetModelInfo(unsigned long id)
+    {
+        if (!directoryAvailable)
+            throw std::runtime_error("model directory unavailable");
+        return &models.at(id);
+    }
     bool                      IsASyncLoadingEnabled() const { return true; }
 };
 Game*       g_pGame;
@@ -207,6 +215,21 @@ int main(int argc, char** argv)
     if (scenario == "mixed-queue")
     {
         MixedQueue(game, client.manager);
+        return 0;
+    }
+    if (scenario == "directory-refusal")
+    {
+        CClientModelRequestManager requests;
+        CClientEntity              entity;
+        requests.Request(0, &entity);
+        game.directoryAvailable = false;
+        Check(!requests.IsLoaded(1) && !requests.RequestBlocking(1, "test") && !requests.Request(1, &entity),
+              "unavailable model lookup refuses every request entry point");
+        Check(requests.GetRequestedModelInfo(&entity) == &oldModel && oldModel.references == 1 && newModel.references == 0,
+              "failed lookup preserves the previous request and its reference");
+        game.directoryAvailable = true;
+        newModel.loaded = true;
+        Check(requests.Request(1, &entity) && oldModel.references == 0, "ordinary retry replaces the old request");
         return 0;
     }
     CClientEntity entity, other;

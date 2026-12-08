@@ -11,6 +11,7 @@
 class CClientPed;
 
 #pragma once
+#include <cstdint>
 #include <exception>
 
 #include "CAntiCheatModule.h"
@@ -611,7 +612,7 @@ protected:
     void ReleaseLocalModel();
     void _DestroyModel();
     void _DestroyLocalModel();
-    void _ChangeModel();
+    bool _ChangeModel();
 
     void ModelRequestCallback(CModelInfo* pModelInfo);
 
@@ -656,6 +657,7 @@ public:
     bool                        m_bIsLocalPlayer;
     int                         m_pRespawnState;
     unsigned long               m_ulModel;
+    std::uint64_t               m_modelSelectionVersion = 0;
     CMatrix                     m_matFrozen;
     bool                        m_bRadioOn;
     unsigned char               m_ucRadioChannel;

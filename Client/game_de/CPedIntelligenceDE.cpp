@@ -55,14 +55,25 @@ namespace mta::game_de
         // this same-owner relation and is deliberately not accepted.
         Require(HasManagerBinding() ? ClockResult::Ok : ClockResult::OwnerConflict, "constructor");
     }
+    ClockResult CPedIntelligenceDE::CheckCurrentBinding() const noexcept
+    {
+        if (!HasManagerBinding())
+            return ClockResult::OwnerConflict;
+        NativePedIntelligenceReader::Value before, after;
+        auto                               result = native.ReadReferencedPedIntelligence(reference, before);
+        if (result != ClockResult::Ok)
+            return result;
+        if (!before.ped.nativePed || !before.nativeIntelligence || !before.taskManager)
+            return ClockResult::NotInitialized;
+        result = native.ReadReferencedPedIntelligence(reference, after);
+        if (result != ClockResult::Ok)
+            return result;
+        return PedIntelligenceSdkDetail::Same(before, after) && HasManagerBinding() ? ClockResult::Ok : ClockResult::BindingChanged;
+    }
+
     CTaskManager* CPedIntelligenceDE::GetTaskManager()
     {
-        Require(HasManagerBinding() ? ClockResult::Ok : ClockResult::OwnerConflict, "GetTaskManager");
-        NativePedIntelligenceReader::Value before, after;
-        Require(native.ReadReferencedPedIntelligence(reference, before), "GetTaskManager");
-        Require(before.ped.nativePed && before.nativeIntelligence && before.taskManager ? ClockResult::Ok : ClockResult::NotInitialized, "GetTaskManager");
-        Require(native.ReadReferencedPedIntelligence(reference, after), "GetTaskManager");
-        Require(PedIntelligenceSdkDetail::Same(before, after) && HasManagerBinding() ? ClockResult::Ok : ClockResult::BindingChanged, "GetTaskManager");
+        Require(CheckCurrentBinding(), "GetTaskManager");
         return &manager;
     }
 

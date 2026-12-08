@@ -9,6 +9,7 @@
  *****************************************************************************/
 
 #include <StdInc.h>
+#include <game/CModelInfoLookup.h>
 
 #define MTA_BUILDINGS
 #define CCLIENTOBJECT_MAX 250
@@ -282,21 +283,36 @@ void CClientObject::SetModel(unsigned short usModel)
     // Valid model ID?
     if (CClientObjectManager::IsValidModel(usModel))
     {
-        auto model = usModel == m_usModel && m_clientModel ? m_clientModel : m_pManager->GetModelManager()->FindModelByID(usModel);
+        const auto previousId = m_usModel;
+        const auto previousOwner = m_clientModel;
+        const auto registration = m_pManager->GetModelManager()->FindModelByID(usModel);
+        const auto model = usModel == previousId && previousOwner ? previousOwner : registration;
+        auto*      info = MtaGame::FindAvailableModelInfo(*g_pGame, usModel);
+        if (!info || m_pManager->GetModelManager()->FindModelByID(usModel) != registration ||
+            (usModel == previousId && previousOwner && (m_pModelInfo != info || (registration && registration != previousOwner))))
+            return;
         // Destroy current model
         Destroy();
+        if (m_usModel != previousId || m_clientModel != previousOwner)
+            return;
+        if (MtaGame::FindAvailableModelInfo(*g_pGame, usModel) != info || m_pManager->GetModelManager()->FindModelByID(usModel) != registration)
+        {
+            if (IsStreamedIn())
+                InternalStreamOut();
+            return;
+        }
 
         // Set the new model ID and recreate the model
         m_usModel = usModel;
-        m_clientModel = std::move(model);
-        m_pModelInfo = g_pGame->GetModelInfo(usModel);
+        m_clientModel = model;
+        m_pModelInfo = info;
         UpdateSpatialData();
 
         // Create the object if we're streamed in
         if (IsStreamedIn())
         {
             // Request the new model so we can recreate when it's done
-            if (m_pModelRequester->Request(usModel, this))
+            if (m_pModelRequester->Request(usModel, this) && m_usModel == usModel && m_pModelInfo == info && m_clientModel == model)
             {
                 Create();
             }

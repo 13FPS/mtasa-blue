@@ -11,6 +11,7 @@
 
 #include "StdInc.h"
 #include <core/CCameraProjection.h>
+#include <game/CModelInfoLookup.h>
 #include <net/SyncStructures.h>
 #include <core/CStreamingMemorySettings.h>
 #include <game/C3DMarkers.h>
@@ -2033,7 +2034,9 @@ void CClientGame::UpdateFireKey()
                         if (pGameTarget)
                         {
                             // Would GTA let us stealth kill now?
-                            if (m_pLocalPlayer->GetGamePlayer()->GetPedIntelligence()->TestForStealthKill(pGameTarget, false))
+                            auto* player = m_pLocalPlayer->GetGamePlayer();
+                            auto* intelligence = player ? player->GetPedIntelligence() : nullptr;
+                            if (intelligence && intelligence->TestForStealthKill(pGameTarget, false))
                             {
                                 // Grab our local position
                                 CVector vecLocalPosition;
@@ -5087,7 +5090,9 @@ void CClientGame::GameRunNamedAnimDestructorHandler(class CTaskSimpleRunNamedAni
         {
             if (pPed->GetTaskTypeToBeRestoredOnAnimEnd() == TASK_SIMPLE_DUCK)
             {
-                pPed->GetGamePlayer()->GetPedIntelligence()->SetTaskDuckSecondary(0);
+                auto* player = pPed->GetGamePlayer();
+                if (auto* intelligence = player ? player->GetPedIntelligence() : nullptr)
+                    intelligence->SetTaskDuckSecondary(0);
                 pPed->SetTaskToBeRestoredOnAnimEnd(false);
             }
         }
@@ -6928,8 +6933,10 @@ bool CClientGame::RestreamModel(std::uint16_t model)
         // loaded when we do the restore. The streamer will
         // eventually stream them back in with async loading.
         m_pManager->GetObjectManager()->RestreamObjects(model);
-        g_pGame->GetModelInfo(model)->RestreamIPL();
-
+        auto* info = MtaGame::FindAvailableModelInfo(*g_pGame, model);
+        if (!info)
+            return false;
+        info->RestreamIPL();
         return true;
     }
     // Is this an ped ID?

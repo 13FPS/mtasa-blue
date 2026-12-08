@@ -13,6 +13,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[2]
 LOGIC = Path("Client/mods/deathmatch/logic")
 METHODS = {
+    "CClientDFF": ["InstallClump"],
     "CClientObject": ["SetModel", "StreamIn", "ModelRequestCallback"],
     "CClientVehicle": ["SetModelBlocking", "StreamIn", "ModelRequestCallback"],
     "CClientPed": ["SetModel", "RestoreTemporaryModel", "AcquireRequestedModel", "RetainRequestedModel", "ReleaseModelReference", "ResolveUnconfirmedSkin", "ReleaseLoadedModel",
@@ -34,6 +35,10 @@ def main():
     try:
         with tempfile.TemporaryDirectory(dir=parent) as temp:
             w = Path(temp)
+            for name in ("CModelInfoLookup.h", "CModelClumpSource.h"):
+                lookup = ROOT / "Client/sdk/game" / name
+                shutil.copyfile(lookup, w / name)
+                result["inputSha256"][name] = hashlib.sha256(lookup.read_bytes()).hexdigest()
             pieces = []
             for cls, methods in METHODS.items():
                 path = LOGIC / (cls + ".cpp")
@@ -50,11 +55,15 @@ def main():
                                      "ReleaseLoadedModel": "void CClientPed::ReleaseLoadedModel(){}"}
                         if commit and method in ("ResolveUnconfirmedSkin", "RetainRequestedModel", "ReleaseModelReference"):
                             continue
+                        if commit and method == "InstallClump":
+                            continue
                         if not commit or method not in fallbacks:
                             raise RuntimeError(f"Missing {cls}::{method}")
                         pieces.append(fallbacks[method])
                     else:
                         end = source.index("\n}", found.end()) + 2
+                        if method == "InstallClump":
+                            pieces.append("#define HAS_DFF_INSTALL_CLUMP 1")
                         pieces.append(source[found.start():end])
             (w / "EntityModelOwnership.generated.inl").write_text("\n\n".join(pieces))
             fixture = Path(__file__).with_name("ClientEntityModelOwnershipTests.cpp")
@@ -82,7 +91,10 @@ def main():
                 result["cases"] = {}
                 with (output / "execute.log").open("wb") as log:
                     for case in ("ownership", "object-completion", "vehicle-completion", "release-refusal", "restore-refusal",
-                                 "two-releases", "destruction-releases", "early-release", "final-restore"):
+                                 "two-releases", "destruction-releases", "early-release", "final-restore",
+                                 "directory-absent", "directory-expired", "directory-lost-during-destroy", "skin-not-installed", "dff-owner"):
+                        if case == "dff-owner" and "#define HAS_DFF_INSTALL_CLUMP 1" not in pieces:
+                            continue
                         args = [str(exe)] if case == "ownership" else [str(exe), case]
                         cp = subprocess.run(args, cwd=w, env=env, capture_output=True, timeout=120)
                         log.write(case.encode() + b"\n" + cp.stdout + cp.stderr)

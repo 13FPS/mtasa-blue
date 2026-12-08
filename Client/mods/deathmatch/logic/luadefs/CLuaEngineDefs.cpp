@@ -841,9 +841,6 @@ int CLuaEngineDefs::EngineReplaceModel(lua_State* luaVM)
 
         if (modelId != INVALID_MODEL_ID)
         {
-            // Fixes vehicle dff leak problem with engineReplaceModel
-            m_pDFFManager->RestoreModel(modelId);
-
             if (pDFF->ReplaceModel(modelId, bAlphaTransparency))
             {
                 lua_pushboolean(luaVM, true);

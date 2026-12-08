@@ -12,25 +12,35 @@
 #include <game/CPools.h>
 #include <game/CWeaponStatManager.h>
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
 namespace mta::game_de
 {
-    void CGameDE::BindModelInfoStore(ModelInfoStore models)
+    void CGameDE::BindModelInfoStore(ModelInfoStore models, std::optional<DWORD> firstSlot)
     {
         RequirePreparedServiceBinding("BindModelInfoStore");
-        if (!modelInfo.empty())
-            throw std::logic_error("DE model directory is already bound");
-        if (models.empty() || models.size() != GetCountOfAllFileIDs())
-            throw std::invalid_argument("DE model directory must cover every streaming file ID");
-        for (std::size_t slot = 0; slot < models.size(); ++slot)
-        {
-            if (!models[slot] || !models[slot]->BelongsToModelSlot(*this, NativeWrites(), slot))
-                throw std::invalid_argument("DE model directory has an absent, foreign or misindexed wrapper");
-        }
+        const auto count = GetCountOfAllFileIDs();
+        const auto first = firstSlot.value_or(0);
         RequirePreparedServiceBinding("BindModelInfoStore");
-        modelInfo = std::move(models);
+        if (!modelInfo.empty() && (!firstSlot || modelInfo.size() != count))
+            throw std::logic_error("DE model directory is already bound");
+        if (models.empty() || first >= count || models.size() > count - first || (!firstSlot && models.size() != count))
+            throw std::invalid_argument("DE model publication is outside its streaming file range");
+        for (std::size_t i = 0; i < models.size(); ++i)
+        {
+            const auto slot = first + i;
+            if (!models[i] || !models[i]->BelongsToModelSlot(*this, NativeWrites(), slot))
+                throw std::invalid_argument("DE model directory has an absent, foreign or misindexed wrapper");
+            if (!modelInfo.empty() && modelInfo[slot])
+                throw std::logic_error("DE model slot already has a published SDK wrapper");
+        }
+        // All validation and allocation precede publication, so a failed range
+        // cannot leave a prefix installed. SDK callers can keep earlier pointers.
+        if (modelInfo.empty())
+            modelInfo.resize(count);
+        std::move(models.begin(), models.end(), modelInfo.begin() + first);
     }
 
     CModelInfo* CGameDE::GetModelInfo(DWORD model, bool canBeInvalid)
@@ -40,13 +50,78 @@ namespace mta::game_de
         RequirePreparedServiceBinding("GetModelInfo");
         if (model >= count)
             return nullptr;
-        if (modelInfo.size() != count)
-            throw std::runtime_error("DE GetModelInfo requires the current session's complete model directory");
+        if (modelInfo.size() != count || !modelInfo[model])
+            throw std::runtime_error("DE GetModelInfo requires a model wrapper published for this session and slot");
 
         auto*      selected = modelInfo[model].get();
         const bool valid = selected->IsValid();
         RequirePreparedServiceBinding("GetModelInfo");
         return valid || canBeInvalid ? selected : nullptr;
+    }
+
+    bool CGameDE::MatchesModel(DWORD model, MtaGame::ModelKind kind, MtaGame::ModelQuery query)
+    {
+        RequirePreparedServiceBinding("MatchesModel");
+        const auto count = GetCountOfAllFileIDs();
+        RequirePreparedServiceBinding("MatchesModel");
+        if (model >= count)
+            return false;
+        if (!modelInfo.empty() && modelInfo.size() != count)
+            throw std::runtime_error("DE streaming file layout changed after model publication");
+
+        bool matches = false;
+        if (!modelInfo.empty() && modelInfo[model])
+        {
+            auto* info = MtaGame::FindAvailableModelInfo(*this, model);
+            auto* before = info ? info->GetInterface() : nullptr;
+            RequirePreparedServiceBinding("MatchesModel");
+            if (before && MtaGame::MatchesModelInfo(*this, *info, model, kind))
+            {
+                RequirePreparedServiceBinding("MatchesModel");
+                matches = before == info->GetInterface();
+            }
+        }
+        else if (query == MtaGame::ModelQuery::Metadata)
+            matches = MatchesStockModel(model, kind);
+        RequirePreparedServiceBinding("MatchesModel");
+        return matches;
+    }
+
+    bool CGameDE::MatchesStockModel(DWORD model, MtaGame::ModelKind kind)
+    {
+        const auto firstTxd = GetBaseIDforTXD();
+        RequirePreparedServiceBinding("MatchesModel");
+        if (model >= firstTxd)
+            return false;
+        auto& owner = NativeWrites();
+        if (kind == MtaGame::ModelKind::Player)
+        {
+            bool player{};
+            RequireNativeWrite(owner.ReadModelPlayerPredicate(model, player), "MatchesModel");
+            return player;
+        }
+        if (kind == MtaGame::ModelKind::Object && !MtaGame::IsStockObjectModelId(model))
+            return false;
+        std::uintptr_t before{};
+        RequireNativeWrite(owner.ReadModelInterface(model, before), "MatchesModel");
+        if (!before)
+            return false;
+        RequirePreparedServiceBinding("MatchesModel");
+        bool allocated{};
+        RequireNativeWrite(owner.ReadModelArchiveAllocated(model, allocated), "MatchesModel");
+        if (!allocated)
+            return false;
+        RequirePreparedServiceBinding("MatchesModel");
+        NativeModelTypeObservation type;
+        RequireNativeWrite(owner.ReadModelType(model, type), "MatchesModel");
+        if (!type.hasModel || !MtaGame::MatchesModelType(kind, static_cast<eModelInfoType>(type.nativeType)))
+            return false;
+        // The archive and type readers describe a slot in separate calls. A
+        // successful classification must still belong to the same bank entry.
+        RequirePreparedServiceBinding("MatchesModel");
+        std::uintptr_t after{};
+        RequireNativeWrite(owner.ReadModelInterface(model, after), "MatchesModel");
+        return before == after;
     }
 
     CGameDE::CGameDE(const NativeGameTimingReader& reader, CClockDE& nativeClock, NativeGameTimingAccess& timingWriter,

@@ -43,6 +43,11 @@ namespace mta::game_de
         // Additional qualified SDK slices share this one immutable CPU token;
         // borrowing it adds no native pointer or reference-retirement claim.
         const NativePedReferenceToken& ReferenceToken() const noexcept { return reference; }
+        bool                           HasPedBinding(const NativePedVitalsAccess& owner, const NativePedReferenceToken& token) const noexcept
+        {
+            return &native == &owner && reference.version == token.version && reference.ownerGeneration == token.ownerGeneration &&
+                   reference.slot == token.slot;
+        }
 
     private:
         // The abstract pool lookup slice may validate this immutable binding

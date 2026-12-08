@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 from uuid import uuid4
@@ -72,7 +73,7 @@ def main():
     if not all(obj.is_file() for obj in objects) or not any(project_objects(command) == expected_paths for command in link_commands):
         parser.error("the normal Game DE link did not include the current object set")
     required_objects = {"CGameClientServicesDE.obj", "CGameCameraAudioDE.obj", "CCameraCamsDE.obj", "CCameraTransitionDE.obj",
-                        "CPoolsDE.obj", "CGameDE.obj", "GameSdkStrings.obj"}
+                        "CPoolsDE.obj", "CGameDE.obj", "GameSdkStrings.obj", "CGameObjectGroupResetDE.obj"}
     if required_objects.difference(obj.name for obj in objects):
         parser.error("build the current Game DE Release x64 project first")
     output = ROOT / "Build/definitive-recovery" / ("game-camera-audio-" + uuid4().hex)
@@ -99,8 +100,9 @@ def main():
                    "/DMTA_RELEASE", "/D_CRT_SECURE_NO_WARNINGS", "/D_SCL_SECURE_NO_WARNINGS", *["/I" + str(path) for path in includes]]
         types = {"Game": "mta::game_de::CGameClientServicesDE", "Settings": "mta::game_de::CGameSettingsDE", "Audio": "mta::game_de::CAudioEngineDE",
                  "Camera": "mta::game_de::CCameraTransitionDE", "Pools": "mta::game_de::CPoolsDE",
-                 "Model": "mta::game_de::CModelInfoRequestDE"}
-        required_methods = {"Game": {"GetCamera", "GetAudioEngine", "GetAESoundManager", "GetSettings", "GetPools", "InitLocalPlayer", "GetModelInfo"},
+                 "Model": "mta::game_de::CModelInfoRequestDE", "LegacyGame": "CGame"}
+        required_methods = {"Game": {"GetCamera", "GetAudioEngine", "GetAESoundManager", "GetSettings", "GetPools", "InitLocalPlayer", "GetModelInfo",
+                                     "RestoreDefaultObjectGroupProperties", "RestoreObjectModelGroups"},
                             "Model": {"IsValid", "GetInterface", "GetModel", "GetRefCount"},
                             "Settings": {"GetVolumetricShadowsEnabledByVideoSetting", "IsDynamicPedShadowsEnabledByVideoSetting",
                                          "ResetVolumetricShadows", "ResetDynamicPedShadows", "UpdateFieldOfViewFromSettings", "GetNumVideoModes",
@@ -116,30 +118,61 @@ def main():
                              '#include "CCameraTransitionDE.h"\n#include "CPoolsDE.h"\n#include "CModelInfoRequestDE.h"\n'
                              + f"struct Receiver : {typename} {{}};\nvoid CheckAbstract(Receiver) {{}}\n")
             methods = missing_methods(run("inspect-" + label, ["cl", *options, "/Zs", probe], check=False))
-            outstanding[label] = [name for name, _ in methods]
+            remaining = [name for name, _ in methods]
+            if label != "LegacyGame":
+                outstanding[label] = remaining
             forbidden = required_methods.get(label, set())
-            if forbidden.intersection(outstanding[label]):
-                raise RuntimeError(f"missing production {label} methods: {forbidden.intersection(outstanding[label])}")
+            if forbidden.intersection(remaining):
+                raise RuntimeError(f"missing production {label} methods: {forbidden.intersection(remaining)}")
             (work / f"{label}.generated.inl").write_text("\n".join(sig + " override { std::abort(); }" for name, sig in methods
-                                                                   if label != "Settings" or name not in settings_receivers))
+                                                                   if not (label == "Settings" and name in settings_receivers
+                                                                           or label == "Model" and name == "GetParentID"
+                                                                           or label == "LegacyGame" and name in ("GetBaseIDforTXD", "GetModelInfo"))))
 
         (work / "objects.rsp").write_text("\n".join(f'"{obj}"' for obj in objects))
         run("archive", ["lib", "/nologo", "/out:game.lib", "@objects.rsp"])
         # Deathmatch discovers the optional interface across the game DLL boundary.
         probe = work / "camera_client.cpp"
-        probe.write_text('#include <cstdint>\n#include <SharedUtil.IntTypes.h>\n#include <game/CCamera.h>\n#include <game/CCameraTransitionFOV.h>\n'
-                         '#include <game/CCameraTransitionView.h>\n'
-                         'extern "C" __declspec(dllexport) const CCameraTransitionFOV* FindFovService(const CCamera* camera) {\n'
+        lua_callback = ROOT / "Client/mods/deathmatch/logic/lua/CLuaFunctionDefs.Util.cpp"
+        lua_source = lua_callback.read_text()
+        start = lua_source.index("int CLuaFunctionDefs::GetValidPedModels(")
+        (work / "get-valid-ped-models.inl").write_text(lua_source[start:lua_source.index("\n}", start) + 2])
+        catalog_fixture = HOST.with_name("LuaPedModelCatalogFixture.h")
+        lua_dir = ROOT / "Bin/mods/deathmatch/x64"
+        lua_dll, lua_lib = lua_dir / "lua5.1c.dll", lua_dir / "lua5.1c.lib"
+        shutil.copy2(lua_dll, work / lua_dll.name)
+        managers = []
+        model_probes = []
+        for kind in ("Player", "Object", "Vehicle"):
+            manager = f"CClient{kind}Manager"
+            source = ROOT / f"Client/mods/deathmatch/logic/{manager}.cpp"
+            managers.append(source)
+            code = source.read_text()
+            start = code.index(f"bool {manager}::IsValidModel(")
+            method = code[start:code.index("\n}", start) + 2]
+            model_probes.append(f"class {manager} {{ public: static bool IsValidModel(unsigned long); }};\n"
+                                + method + f'\nextern "C" __declspec(dllexport) bool CanUse{kind}Model(CGame* game, DWORD model) {{\n'
+                                f'    g_pGame = game; return {manager}::IsValidModel(model);\n}}\n')
+        probe.write_text('#include <windows.h>\n#include <cstdint>\n#include <SharedUtil.Defines.h>\n#include <SharedUtil.IntTypes.h>\n'
+                         '#include <game/CCamera.h>\n#include <game/CCameraTransitionFOV.h>\n'
+                         '#include <game/CCameraTransitionView.h>\n#include <game/CGameModelQuery.h>\nstatic CGame* g_pGame;\n' + "".join(model_probes)
+                         + 'extern "C" __declspec(dllexport) bool ModelMetadataMatches(CGame* game, DWORD model, MtaGame::ModelKind kind) {\n'
+                         '    return MtaGame::MatchesModel(game, model, kind, MtaGame::ModelQuery::Metadata);\n}\n'
+                         + 'extern "C" __declspec(dllexport) const CCameraTransitionFOV* FindFovService(const CCamera* camera) {\n'
                          '    return dynamic_cast<const CCameraTransitionFOV*>(camera);\n}\n'
                          'extern "C" __declspec(dllexport) const CCameraTransitionView* FindViewService(const CCamera* camera) {\n'
-                         '    return dynamic_cast<const CCameraTransitionView*>(camera);\n}\n')
-        run("client-dll", ["cl", *options, "/LD", probe, "/Fe:camera_client.dll"])
+                         '    return dynamic_cast<const CCameraTransitionView*>(camera);\n}\n'
+                         '#include "LuaPedModelCatalogFixture.h"\n')
+        run("client-dll", ["cl", *options, "/I" + str(ROOT / "vendor/lua/src"), "/I" + str(HOST.parent), "/LD", probe, "/Fe:camera_client.dll",
+                           "/link", lua_lib])
         run("compile", ["cl", *options, HOST, "/Fe:host.exe", "/link", "game.lib", "camera_client.lib", "bcrypt.lib", "dxgi.lib",
                         "d3d12.lib", "user32.lib", "/OPT:REF"])
         if args.cooked_root:
             env["MTA_DE_AUDIO_ROOT"] = str(args.cooked_root.resolve(strict=True))
-        run("execute", [work / "host.exe", *(["--cooked"] if args.cooked_root else [])])
+        execution = run("execute", [work / "host.exe", *(["--cooked"] if args.cooked_root else [])])
+        checks = int(re.search(r"^Passed (\d+) DE game service checks\s*$", execution, re.M).group(1))
         sources = [HOST, Path(__file__), ROOT / "Client/game_de/CGameCameraAudioDE.h", ROOT / "Client/game_de/CGameCameraAudioDE.cpp",
+                   ROOT / "Client/game_de/CGameObjectGroupResetDE.h", ROOT / "Client/game_de/CGameObjectGroupResetDE.cpp",
                    ROOT / "Client/game_de/CGameClientServicesDE.h", ROOT / "Client/game_de/CGameClientServicesDE.cpp",
                    ROOT / "Client/game_de/CCameraCamsDE.h", ROOT / "Client/game_de/CGameDE.h", ROOT / "Client/game_de/CGameDE.cpp",
                    ROOT / "Client/game_de/CModelInfoRequestDE.h", ROOT / "Client/game_de/CModelInfoRequestDE.cpp", ROOT / "Client/game_de/CModelInfoDE.h",
@@ -150,8 +183,10 @@ def main():
                    ROOT / "Client/game_de/CCameraTransitionDE.cpp", ROOT / "Client/game_de/CCameraSphereVisibleDE.cpp",
                    ROOT / "Client/game_de/CPoolsDE.h", ROOT / "Client/game_de/CPoolsDE.cpp",
                    ROOT / "Client/sdk/game/CCameraTransitionPose.h", ROOT / "Client/sdk/game/CCameraTransitionFOV.h",
-                   ROOT / "Client/sdk/game/CCameraTransitionView.h", ROOT / "Shared/sdk/CMatrix.h"]
-        record = {"success": True, "abstractMethods": outstanding, "normalObjects": str(object_dir), "normalObjectCount": len(objects),
+                   ROOT / "Client/sdk/game/CCameraTransitionView.h", ROOT / "Client/sdk/game/CGameModelQuery.h",
+                   ROOT / "Client/sdk/game/CModelInfoLookup.h", *managers, ROOT / "Shared/sdk/CMatrix.h",
+                   lua_callback, catalog_fixture, lua_dll, lua_lib, *(ROOT / "vendor/lua/src" / h for h in ("lua.h", "luaconf.h", "lauxlib.h"))]
+        record = {"success": True, "checks": checks, "abstractMethods": outstanding, "normalObjects": str(object_dir), "normalObjectCount": len(objects),
                   "retailAudioRoot": env["MTA_DE_AUDIO_ROOT"] if args.cooked_root else None,
                   "linkTraceSha256": hashlib.sha256(link_logs[0].read_bytes()).hexdigest(),
                   "sources": {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources},

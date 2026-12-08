@@ -18,7 +18,7 @@ SCENARIOS = ("cancel", "replace", "replace-loaded", "complete", "destroy", "repl
              "callback-failure", "apply-failure", "completion-release-failure", "poll-failure",
              "replace-query-failure", "replace-acquire-failure", "replace-release-failure",
              "cancel-release-failure", "teardown-failure", "mixed-queue", "append-during-last-callback",
-             "earlier-model-loads-in-callback")
+             "earlier-model-loads-in-callback", "directory-refusal")
 
 
 def main():
@@ -34,6 +34,8 @@ def main():
     result = {"success": False, "sourceCommit": commit, "sourceHashes": {}, "scenarios": {}}
     with tempfile.TemporaryDirectory(dir=scratch) as temp:
         work = Path(temp)
+        lookup = ROOT / "Client/sdk/game/CModelInfoLookup.h"
+        result["sourceHashes"][lookup.name] = hashlib.sha256(lookup.read_bytes()).hexdigest()
         fixture = Path(__file__).with_name("ClientModelRequestLifetimeTests.cpp")
         shutil.copyfile(fixture, work / fixture.name)
         result["sourceHashes"][fixture.name] = hashlib.sha256(fixture.read_bytes()).hexdigest()
@@ -55,12 +57,12 @@ def main():
                                                     "installationPath"], text=True).strip()
             developer = Path(installation) / "Common7/Tools/VsDevCmd.bat"
             (work / "build.cmd").write_text(f'@echo off\ncall "{developer}" -no_logo -arch=x64 -host_arch=x64\n'
-                                            f'if errorlevel 1 exit /b 1\ncl /nologo /std:c++17 /EHsc /W4 /WX {fixture.name} /Fe:test.exe\n')
+                                            f'if errorlevel 1 exit /b 1\ncl /nologo /std:c++17 /EHsc /W4 /WX /I"{ROOT / "Client/sdk"}" {fixture.name} /Fe:test.exe\n')
             build = [os.environ["COMSPEC"], "/d", "/c", "build.cmd"]
             executable = work / "test.exe"
         else:
             executable = work / "test"
-            build = ["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", fixture.name, "-o", str(executable)]
+            build = ["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "Client/sdk"), fixture.name, "-o", str(executable)]
 
         def run(label, command):
             with (output / f"{label}.log").open("wb") as log:

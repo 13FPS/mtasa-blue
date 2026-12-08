@@ -5,11 +5,31 @@
  ****************************************************************************/
 #include "CPlayerPedCompositionDE.h"
 #include "CPoolsDE.h"
+#include "CPedIntelligenceDE.h"
 #include "NativeGameTimingAccess.h"
 #include <stdexcept>
 
 namespace mta::game_de
 {
+    void CPlayerPedCompositionDE::BindPedIntelligence(CPedIntelligenceDE& service)
+    {
+        if (!HasPedBinding(service.native, service.reference))
+            throw std::invalid_argument("DE intelligence belongs to a different ped");
+        if (intelligence && intelligence != &service)
+            throw std::logic_error("DE player intelligence is already bound");
+        intelligence = &service;
+    }
+
+    CPedIntelligence* CPlayerPedCompositionDE::GetPedIntelligence() const noexcept
+    {
+        return intelligence && intelligence->CheckCurrentBinding() == ClockResult::Ok ? intelligence : nullptr;
+    }
+
+    bool CPlayerPedCompositionDE::HasPedIntelligence() const noexcept
+    {
+        return GetPedIntelligence() != nullptr;
+    }
+
     NativeGameTimingAccess& CPlayerPedCompositionDE::RequirePoolOwner(CPoolsDE& pools, NativeGameTimingAccess& owner)
     {
         // Compare the actual complete typed endpoint, not different interface

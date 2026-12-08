@@ -334,7 +334,7 @@ struct CClientPed : CClientStreamElement
     void ModelRequestCallback(CModelInfo*);
     bool IsVisibleInAllDimensions() const { return false; }
     int GetDimension() const { return 0; }
-    void _ChangeModel() { throw std::logic_error("unexpected change to an existing model"); }
+    bool _ChangeModel() { throw std::logic_error("unexpected change to an existing model"); }
     void NotifyCreate();
     CClientVehicle* GetRealOccupiedVehicle() { return nullptr; }
     CClientVehicle* GetOccupiedVehicle() { return nullptr; }
@@ -416,6 +416,25 @@ static void CheckPed(const std::string& name)
     CClientPed ped, previous;
     pools.row.pClientEntity = &previous;
     native.stored = &previous;
+    if (name == "skin-not-installed" || name == "skin-changed-during-setup" || name == "skin-replaced-before-publication")
+    {
+        scenario.onConfigure = [&](const std::string& stage)
+        {
+            if (stage == "model-write" && name == "skin-not-installed")
+                native.model = 16;
+            if (stage == "style" && name == "skin-changed-during-setup")
+                ++ped.m_ulModel;
+            if (stage == "restore" && name == "skin-replaced-before-publication")
+                native.model = 16;
+        };
+        ped._CreateLocalModel();
+        Expect(!ped.IsStreamedIn() && !ped.HasLocalModel() && !scenario.references && !scenario.streamEvents, "local startup published an unconfirmed skin");
+        scenario.onConfigure = {};
+        ped._CreateLocalModel();
+        Expect(ped.IsStreamedIn() && ped.HasLocalModel() && native.model == ped.m_ulModel && scenario.streamEvents == 1,
+               "local startup failed to retry the requested skin");
+        return;
+    }
     if (name.rfind("configure-", 0) == 0)
     {
         const std::string operation = name.substr(10);

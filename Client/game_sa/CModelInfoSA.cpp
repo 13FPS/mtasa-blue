@@ -1527,7 +1527,8 @@ bool CModelInfoSA::SetCustomModel(RpClump* pClump)
             break;
     }
 
-    m_pCustomClump = success ? pClump : nullptr;
+    if (success)
+        m_pCustomClump = pClump;
     return success;
 }
 

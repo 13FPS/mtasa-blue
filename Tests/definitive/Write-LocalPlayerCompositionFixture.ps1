@@ -13,9 +13,9 @@ function Write-LocalPlayerCompositionFixture([string]$RepositoryRoot,[string]$Ou
     $lines=@($class -split '\r?\n' | Where-Object {$_ -match '\s+override\b'})
     $pedRejectors=@($lines | Where-Object {
         $_ -notmatch '\b(?:GetInterface|GetRpClump|GetOccupiedSeat|SetOccupiedSeat|ClearWeapons|AddProjectile)\s*\(' -and
-        $_ -notmatch '\bGetWeapon\s*\(eWeaponType\b' -and $_ -notmatch '\b(?:GetVoice|SetVoice)\s*\('
+        $_ -notmatch '\bGetWeapon\s*\(eWeaponType\b' -and $_ -notmatch '\b(?:GetVoice|SetVoice|HasPedIntelligence|GetPedIntelligence)\s*\('
     })
-    if($lines.Count -ne 101 -or $pedRejectors.Count -ne 90){throw 'Expected 90 remaining ped and backend overrides from the rebuild fixture.'}
+    if($lines.Count -ne 101 -or $pedRejectors.Count -ne 88){throw 'Expected 88 remaining ped and backend overrides from the rebuild fixture.'}
     $player=[IO.File]::ReadAllText((Join-Path $RepositoryRoot 'Client/sdk/game/CPlayerPed.h'))
     $playerRejectors=@(foreach($match in [regex]::Matches($player,'virtual\s+(?<signature>[^;{}]+?)\s*=\s*0\s*;')) {
         $signature=[regex]::Replace($match.Groups['signature'].Value,'\s+',' ').Trim()
@@ -24,7 +24,7 @@ function Write-LocalPlayerCompositionFixture([string]$RepositoryRoot,[string]$Ou
     if($playerRejectors.Count -ne 3){throw 'Strict remaining player surface changed.'}
     $rejectors=@($pedRejectors)+@($playerRejectors)
     $declarations=@($rejectors | ForEach-Object {([regex]::Replace($_,'\s+override\b.*$',' override;')).Replace('protected:','').Trim()})
-    if($declarations.Count -ne 93){throw 'Expected 91 SDK methods and two backend hooks.'}
+    if($declarations.Count -ne 91){throw 'Expected 90 SDK methods and one backend hook.'}
     $playerMethods=@($rejectors | Where-Object {$_ -notmatch '\bGetPedSound\s*\(' -and $_ -notmatch '\bGetWeapon\s*\(eWeaponSlot\b'})
     $weaponHeader=[IO.File]::ReadAllText((Join-Path $RepositoryRoot 'Client/sdk/game/CWeapon.h'))
     $rejectingWeaponMethods=@(foreach($match in [regex]::Matches($weaponHeader,'virtual\s+(?<signature>[^;{}]+?)\s*=\s*0\s*;')) {
@@ -35,6 +35,8 @@ function Write-LocalPlayerCompositionFixture([string]$RepositoryRoot,[string]$Ou
         'class Player final : public mta::game_de::CPlayerPedCompositionDE { public:',
         'Player(mta::game_de::NativeGameTimingAccess& owner,const mta::game_de::NativePedReferenceToken& token,CGame& game,mta::game_de::CPoolsDE& pools,CWanted* wanted,std::uint32_t wrapperType,unsigned* destroyed=nullptr) : CPlayerPedCompositionDE(owner,token,game,pools,wanted,wrapperType),destructionCount(destroyed) {}',
         '~Player() override {if(destructionCount)++*destructionCount;}',
+        'using CPlayerPedCompositionDE::BindPedIntelligence;',
+        'using CPlayerPedCompositionDE::HasPedIntelligence;',
         'const mta::game_de::NativePedReferenceToken* FixtureTokenAddress() const noexcept {return &ReferenceToken();}',
         'void FixtureCustomMoveAnim(int value) noexcept {m_iCustomMoveAnim=value;}',
         'std::array<CWeapon*,WEAPONSLOT_MAX> slots{};',
@@ -66,7 +68,7 @@ function Write-LocalPlayerCompositionFixture([string]$RepositoryRoot,[string]$Ou
     $body=@('#pragma once','#if defined(_MSC_VER)','#pragma warning(push)','#pragma warning(disable : 4100 4250)','#endif')+$body+@('#if defined(_MSC_VER)','#pragma warning(pop)','#endif')
     [IO.File]::WriteAllLines($OutputPath,$body,[Text.UTF8Encoding]::new($false))
     [ordered]@{path=$OutputPath;sha256=(Get-FileHash -LiteralPath $OutputPath -Algorithm SHA256).Hash.ToLowerInvariant();
-        inheritedSdkSignatures=79;rejectingPedSdkSignatures=86;fixturePedSoundProviders=1;fixtureWeaponSlotProviders=1;rejectingPlayerSdkSignatures=3;rejectingBackendHooks=2;
-        pureOmissionProbes=93;historicalTestsExecuted=$false;productionFactoryPublished=$false;
+        inheritedSdkSignatures=80;rejectingPedSdkSignatures=85;fixturePedSoundProviders=1;fixtureWeaponSlotProviders=1;rejectingPlayerSdkSignatures=3;rejectingBackendHooks=1;
+        pureOmissionProbes=91;historicalTestsExecuted=$false;productionFactoryPublished=$false;
         parentRebuild=$parent;parentPools=$poolReceipt}
 }

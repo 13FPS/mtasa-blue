@@ -9,6 +9,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <game/CModelInfoLookup.h>
 #include <algorithm>
 #include <exception>
 
@@ -57,7 +58,7 @@ SClientModelRequest CClientModelRequestManager::Detach(Requests::iterator iter)
 
 bool CClientModelRequestManager::IsLoaded(unsigned short usModelID)
 {
-    CModelInfo* info = g_pGame->GetModelInfo(usModelID);
+    CModelInfo* info = MtaGame::FindAvailableModelInfo(*g_pGame, usModelID);
     return info && info->IsLoaded();
 }
 
@@ -84,7 +85,7 @@ bool CClientModelRequestManager::RequestBlocking(unsigned short usModelID, const
     if (m_bDoingPulse)
         m_restartPulse = true;
     // Grab the model info
-    CModelInfo* pInfo = g_pGame->GetModelInfo(usModelID);
+    CModelInfo* pInfo = MtaGame::FindAvailableModelInfo(*g_pGame, usModelID);
     if (pInfo)
     {
         pInfo->Request(BLOCKING, szTag);
@@ -117,7 +118,7 @@ bool CClientModelRequestManager::Request(unsigned short usModelID, CClientEntity
     // A callback can replace the very next request or append after the last one.
     if (m_bDoingPulse)
         m_restartPulse = true;
-    CModelInfo* info = g_pGame->GetModelInfo(usModelID);
+    CModelInfo* info = MtaGame::FindAvailableModelInfo(*g_pGame, usModelID);
     if (!info)
         return false;
 

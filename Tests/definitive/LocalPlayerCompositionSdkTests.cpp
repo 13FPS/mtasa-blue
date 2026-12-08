@@ -14,6 +14,8 @@
 #include <game/CWanted.h>
 #include "../../Client/game_de/CPlayerPedCompositionDE.h"
 #include "../../Client/game_de/CPedBorrowedFactoryDE.h"
+#include "../../Client/game_de/CPedIntelligenceDE.h"
+#include "../../Client/game_de/CTaskManagerDE.h"
 #include <game/CWeapon.h>
 #include <array>
 #include <cstdio>
@@ -24,6 +26,7 @@
 #include <type_traits>
 #include <utility>
 #include "LocalPlayerCompositionFixture.generated.h"
+#include "PedIntelligenceFixture.generated.h"
 
 class CClientEntity
 {
@@ -57,6 +60,19 @@ namespace
         unsigned*                     destroyed = nullptr;
         CPoolsDE*                     pools = nullptr;
         bool                          releaseAfterDestruction = false;
+        std::uintptr_t                intelligenceAddress = 41;
+        bool                          replaceIntelligence = false;
+        unsigned                      intelligenceReads = 0;
+        ClockResult ReadReferencedPedIntelligence(const NativePedReferenceToken& selected, NativePedIntelligenceReader::Value& output) noexcept override
+        {
+            if (status != ClockResult::Ok || !Same(selected, token))
+                return status == ClockResult::Ok ? ClockResult::OwnerConflict : status;
+            ++intelligenceReads;
+            output.ped = value;
+            output.nativeIntelligence = intelligenceAddress + (replaceIntelligence ? intelligenceReads : 0);
+            output.taskManager = 49;
+            return ClockResult::Ok;
+        }
         Owner()
         {
             value.handle = 1;
@@ -458,7 +474,9 @@ int main()
         std::puts("Actual local player composition owner admission fixture completed");
         owner.destroyed = &destroyed;
         owner.pools = &pools;
-        CPedBorrowedFactoryDE<Player> factory(pools);
+        ped_intelligence_fixture::ManagerBase  taskManager(owner, owner.token);
+        ped_intelligence_fixture::Intelligence intelligence(owner, owner.token, taskManager);
+        CPedBorrowedFactoryDE<Player>          factory(pools);
         Check(factory.Create(1, nullptr, game, pools, &wanted, 7u, &destroyed) == ClockResult::Ok && owner.acquires == 1 && pools.GetPedCount() == 1,
               "existing typed owner acquires once and registers the actual composed CPU wrapper");
         CPed* ped = nullptr;
@@ -467,6 +485,39 @@ int main()
         auto* player = dynamic_cast<CPlayerPed*>(ped);
         auto* implementation = dynamic_cast<Player*>(ped);
         Check(player && implementation && static_cast<CPed*>(player) == ped, "actual dynamic player conversion shares the same virtual CPed object");
+        Check(!ped->GetPedIntelligence() && !implementation->HasPedIntelligence(), "an unbound player has no intelligence provider");
+        auto checkForeignBinding = [&](Owner& candidate, const NativePedReferenceToken& token)
+        {
+            ped_intelligence_fixture::ManagerBase  otherManager(candidate, token);
+            ped_intelligence_fixture::Intelligence other(candidate, token, otherManager);
+            try
+            {
+                implementation->BindPedIntelligence(other);
+                return false;
+            }
+            catch (const std::invalid_argument&)
+            {
+                return !ped->GetPedIntelligence();
+            }
+        };
+        auto differentPed = owner.token;
+        ++differentPed.version;
+        Check(checkForeignBinding(foreign, owner.token) && checkForeignBinding(owner, differentPed), "foreign owner and stale token cannot bind intelligence");
+        implementation->BindPedIntelligence(intelligence);
+        implementation->BindPedIntelligence(intelligence);
+        auto* const selectedIntelligence = ped->GetPedIntelligence();
+        Check(selectedIntelligence == &intelligence && selectedIntelligence->GetTaskManager() == &taskManager && implementation->HasPedIntelligence(),
+              "public player and intelligence getters return the same ped's task manager");
+        owner.replaceIntelligence = true;
+        Check(!ped->GetPedIntelligence() && !implementation->HasPedIntelligence(), "a changing intelligence allocation prevents publication");
+        owner.replaceIntelligence = false;
+        owner.intelligenceAddress = 0;
+        Check(!ped->GetPedIntelligence(), "a missing intelligence allocation is unavailable through the noexcept getter");
+        owner.intelligenceAddress = 41;
+        owner.status = ClockResult::Stopped;
+        Check(!ped->GetPedIntelligence(), "expired ped ownership withdraws the borrowed intelligence");
+        owner.status = ClockResult::Ok;
+        Check(ped->GetPedIntelligence() == &intelligence, "a current owner may retry the same player binding");
         Check(static_cast<CPed*>(static_cast<CPedRebuildDE*>(implementation)) == ped && static_cast<CPed*>(static_cast<CPedPooledDE*>(implementation)) == ped &&
                   static_cast<CPed*>(static_cast<CPlayerPedMoveAnimDE*>(implementation)) == ped,
               "all three production branches converge on one SDK ped identity");
@@ -514,8 +565,8 @@ int main()
         Check(factory.Retire() == ClockResult::Ok && destroyed == 1 && owner.releases == 1 && !wantedDestroyed,
               "completed typed retirement is idempotent and does not destroy the borrowed wanted view");
         Check(std::is_abstract_v<CPlayerPedCompositionDE>, "production composition remains abstract despite the strict test-only complete receiver");
-        Check(!std::is_abstract_v<Player>, "exact 91 SDK and two backend strict declarations close only the fixture");
-        std::puts("All 91 local player SDK methods and two backend hooks remain abstract");
+        Check(!std::is_abstract_v<Player>, "exact 90 SDK and one backend strict declarations close only the fixture");
+        std::puts("All 90 local player SDK methods and one backend hook remain abstract");
         std::puts("Actual local player composition SDK fixture completed");
         std::printf("Passed %u local player composition SDK checks (%zu-bit; no native engine code executed)\n", checks, sizeof(void*) * 8);
         return 0;

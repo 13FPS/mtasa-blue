@@ -9,6 +9,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <game/CGameModelQuery.h>
 
 int CLuaFunctionDefs::GetValidPedModels(lua_State* luaVM)
 {
@@ -24,12 +25,14 @@ int CLuaFunctionDefs::GetValidPedModels(lua_State* luaVM)
     // Gather default and possibly custom GTASA ped model IDs
     for (std::size_t i = 0; i <= 312; i++)
     {
-        if (CClientPlayerManager::IsValidModel(i))
+        const auto registration = modelManager->FindModelByID(i);
+        if (registration && !includeCustom)
+            continue;
+        // A registered skin must still own its model. A stock collision match
+        // in a reused slot cannot establish the registered model's identity.
+        const auto query = registration ? MtaGame::ModelQuery::RequireWrapper : MtaGame::ModelQuery::Metadata;
+        if (MtaGame::MatchesModel(g_pGame, static_cast<DWORD>(i), MtaGame::ModelKind::Player, query))
         {
-            // Skip custom skins if not requested
-            if (!includeCustom && modelManager->FindModelByID(i))
-                continue;
-
             lua_pushnumber(luaVM, ++index);
             lua_pushnumber(luaVM, i);
             lua_settable(luaVM, -3);

@@ -31,6 +31,8 @@ namespace mta::game_de
         CPedIntelligenceDE(NativeGameTimingAccess&, const NativePedReferenceToken&, CTaskManagerDE&);
 
     private:
+        friend class CPlayerPedCompositionDE;
+        ClockResult                   CheckCurrentBinding() const noexcept;
         bool                          HasManagerBinding() const noexcept;
         static void                   Require(ClockResult, const char*);
         NativeGameTimingAccess&       native;

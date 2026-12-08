@@ -16,13 +16,21 @@ using namespace mta::game_de;
 
 extern "C" __declspec(dllimport) const CCameraTransitionFOV*  FindFovService(const CCamera* camera);
 extern "C" __declspec(dllimport) const CCameraTransitionView* FindViewService(const CCamera* camera);
+extern "C" __declspec(dllimport) bool                         CanUsePlayerModel(CGame* game, DWORD model);
+extern "C" __declspec(dllimport) bool                         CanUseObjectModel(CGame* game, DWORD model);
+extern "C" __declspec(dllimport) bool                         CanUseVehicleModel(CGame* game, DWORD model);
+extern "C" __declspec(dllimport) bool                         ModelMetadataMatches(CGame* game, DWORD model, MtaGame::ModelKind kind);
+extern "C" __declspec(dllimport) bool                         CheckLuaPedCatalog(CGame* game, bool includeCustom, const unsigned* expected, std::size_t count);
 
 namespace
 {
+    unsigned checks = 0;
+
     void Check(bool passed, const char* message)
     {
         if (!passed)
             throw std::runtime_error(message);
+        ++checks;
     }
 
     class Pools final : public CPoolsDE
@@ -90,12 +98,48 @@ namespace
             return supplied.Same(current) ? ClockResult::Ok : ClockResult::OwnerConflict;
         }
         ClockResult CheckPedPoolAccess() noexcept override { return ClockResult::Ok; }
+        ClockResult RestoreAllModelObjectPropertiesGroups() noexcept override
+        {
+            ++assignmentResets;
+            return ClockResult::Ok;
+        }
+        ClockResult RestoreAllObjectGroupProperties() noexcept override
+        {
+            ++propertyResets;
+            if (retireDuringPropertyReset)
+                ++current.generation;
+            return propertyResetStatus;
+        }
         ClockResult ReadModelInterface(std::uint32_t slot, std::uintptr_t& out) noexcept override
         {
             ++modelReads;
-            out = slot == 1 ? 0 : 1;
+            out = slot == 1 ? 0 : modelIdentity;
             if (retireDuringModelRead)
                 ++current.generation;
+            return modelStatus;
+        }
+        ClockResult ReadModelPlayerPredicate(std::uint32_t slot, bool& out) noexcept override
+        {
+            ++playerModelReads;
+            out = slot == 0 || slot == secondPlayer;
+            if (retireDuringPlayerModelRead)
+                ++current.generation;
+            return modelStatus;
+        }
+        ClockResult ReadModelArchiveAllocated(std::uint32_t, bool& out) noexcept override
+        {
+            ++archiveReads;
+            out = allocated;
+            if (retireDuringArchiveRead)
+                ++current.generation;
+            return archiveStatus;
+        }
+        ClockResult ReadModelType(std::uint32_t, NativeModelTypeObservation& out) noexcept override
+        {
+            ++typeReads;
+            out = {typePresent, static_cast<unsigned char>(modelType)};
+            if (replaceOnTypeRead)
+                ++modelIdentity;
             return modelStatus;
         }
         ClockResult ProbePedPoolHandle(std::uint32_t handle, bool& present, NativePedPoolReader::Value&) noexcept override
@@ -110,11 +154,22 @@ namespace
         }
 
         NativeGameConstructorServices current;
+        unsigned                      assignmentResets = 0, propertyResets = 0;
+        bool                          retireDuringPropertyReset = false;
+        ClockResult                   propertyResetStatus = ClockResult::Ok;
         unsigned                      localPedLookups = 0;
         bool                          retireDuringLookup = false;
         bool                          retireDuringModelRead = false;
         unsigned                      modelReads = 0;
+        unsigned                      playerModelReads = 0;
+        DWORD                         secondPlayer = 0;
+        bool                          retireDuringPlayerModelRead = false;
+        eModelInfoType                modelType = eModelInfoType::PED;
         ClockResult                   modelStatus = ClockResult::Ok;
+        ClockResult                   archiveStatus = ClockResult::Ok;
+        bool                          allocated = true, typePresent = true, replaceOnTypeRead = false, retireDuringArchiveRead = false;
+        unsigned                      archiveReads = 0, typeReads = 0;
+        std::uintptr_t                modelIdentity = 1;
     };
 
     class Profile final : public CCVarsInterface
@@ -185,16 +240,31 @@ namespace
         {
         }
         using CGameDE::BindModelInfoStore;
-        std::uint32_t fileCount = 2;
+        using CGameObjectGroupResetDE::RestoreDefaultObjectGroupProperties;
+        using CGameObjectGroupResetDE::RestoreObjectModelGroups;
+        std::uint32_t fileCount = 2, firstTxd = 2;
         std::uint32_t GetCountOfAllFileIDs() override { return fileCount; }
-        std::uint32_t GetBaseIDforTXD() override { return 2; }
+        std::uint32_t GetBaseIDforTXD() override { return firstTxd; }
 #include "Game.generated.inl"
     };
 
     struct Model final : CModelInfoRequestDE
     {
         Model(std::uint32_t slot, Access& owner, CGame& game) : CModelInfoRequestDE(slot, owner, game) {}
+        unsigned parent{};
+        unsigned GetParentID() override { return parent; }
 #include "Model.generated.inl"
+    };
+
+    struct LegacyGame final : CGame
+    {
+        CModelInfo*   model{};
+        std::uint32_t firstTxd = 2;
+        CModelInfo*   GetModelInfo(DWORD, bool = false) override { return model; }
+        std::uint32_t GetBaseIDforTXD() override { return firstTxd; }
+        bool          GetJetpackWeaponEnabled(eWeaponType) override { std::abort(); }
+        void          SetJetpackWeaponEnabled(eWeaponType, bool) override { std::abort(); }
+#include "LegacyGame.generated.inl"
     };
 
     bool Veto(const SWorldSoundEvent&)
@@ -214,6 +284,87 @@ namespace
             return true;
         }
         return false;
+    }
+
+    void CheckWorldModelDirectory(Game& session, Access& owner)
+    {
+        using MtaGame::ModelKind;
+        constexpr DWORD slot = 615;
+        session.fileCount = 26316;
+        session.firstTxd = 20000;
+        auto       describes = [&](DWORD model, ModelKind kind) { return ModelMetadataMatches(&session, model, kind); };
+        auto       row = std::make_shared<Model>(slot, owner, session);
+        LegacyGame legacy;
+        legacy.model = row.get();
+        legacy.firstTxd = session.firstTxd;
+        Check(!CanUseObjectModel(nullptr, slot) && !CanUseVehicleModel(nullptr, slot), "absent game admitted world models");
+        Check(!CanUseObjectModel(&session, slot) && !CanUseVehicleModel(&session, slot), "creation bypassed missing world model wrappers");
+        for (auto type : {eModelInfoType::ATOMIC, eModelInfoType::TIME, eModelInfoType::WEAPON, eModelInfoType::CLUMP, eModelInfoType::VEHICLE,
+                          eModelInfoType::PED, eModelInfoType::LOD_ATOMIC, eModelInfoType::UNKNOWN})
+        {
+            owner.modelType = type;
+            const bool object =
+                type == eModelInfoType::ATOMIC || type == eModelInfoType::TIME || type == eModelInfoType::WEAPON || type == eModelInfoType::CLUMP;
+            const bool vehicle = type == eModelInfoType::VEHICLE;
+            Check(describes(slot, ModelKind::Object) == object && describes(slot, ModelKind::Vehicle) == vehicle, "stock world metadata type mismatch");
+            Check(CanUseObjectModel(&legacy, slot) == object && CanUseVehicleModel(&legacy, slot) == vehicle, "legacy world model classification changed");
+        }
+        owner.modelType = eModelInfoType::ATOMIC;
+        for (DWORD id : {299, 315, 383, 398, 19999})
+            Check(describes(id, ModelKind::Object), "stock object exclusion crossed its boundary");
+        const auto archiveReads = owner.archiveReads;
+        for (DWORD id : {300, 314, 384, 397, 20000, 26315, 26316})
+            Check(!describes(id, ModelKind::Object), "unsafe object or non-DFF model was classified as a stock object");
+        Check(!describes(1, ModelKind::Object) && !describes(20000, ModelKind::Vehicle) && owner.archiveReads == archiveReads,
+              "excluded or empty model reached the archive reader");
+        owner.allocated = false;
+        const auto typeReads = owner.typeReads;
+        Check(!describes(slot, ModelKind::Object) && !describes(slot, ModelKind::Vehicle) && owner.typeReads == typeReads,
+              "unallocated model reached type read");
+        owner.allocated = true;
+        owner.archiveStatus = ClockResult::ReadFailure;
+        Check(!describes(slot, ModelKind::Object) && !CanUseObjectModel(&legacy, slot), "refused archive query granted an object");
+        owner.archiveStatus = ClockResult::Ok;
+        owner.typePresent = false;
+        Check(!describes(slot, ModelKind::Object), "absent type accepted an object");
+        owner.typePresent = true;
+        owner.replaceOnTypeRead = true;
+        Check(!describes(slot, ModelKind::Object), "slot replacement preserved an earlier stock object classification");
+        owner.replaceOnTypeRead = false;
+        owner.secondPlayer = 9;
+        const unsigned stock[] = {9}, missingCustom[] = {9, 350}, custom[] = {0, 9, 350};
+        Check(CheckLuaPedCatalog(&session, false, stock, 1) && CheckLuaPedCatalog(&session, true, missingCustom, 2),
+              "Lua catalog used stock collision for an unpublished custom registration or required a wrapper for a stock skin");
+        auto skin = std::make_shared<Model>(0, owner, session);
+        skin->parent = 25;
+        owner.modelType = eModelInfoType::PED;
+        session.BindModelInfoStore({skin}, 0);
+        Check(CheckLuaPedCatalog(&session, true, custom, 3) && CheckLuaPedCatalog(&session, false, stock, 1),
+              "Lua catalog omitted a published custom skin or included it in a stock-only result");
+        owner.modelType = eModelInfoType::VEHICLE;
+        Check(CheckLuaPedCatalog(&session, true, missingCustom, 2), "Lua catalog reported a registered vehicle as a player");
+        owner.secondPlayer = 0;
+        session.BindModelInfoStore({row}, slot);
+        owner.modelType = eModelInfoType::ATOMIC;
+        Check(CanUseObjectModel(&session, slot) && !CanUseVehicleModel(&session, slot), "published stock object lost its type");
+        row->parent = 25;
+        owner.allocated = false;
+        const auto customArchiveReads = owner.archiveReads;
+        Check(CanUseObjectModel(&session, slot) && !CanUseVehicleModel(&session, slot), "custom object required stock archive metadata");
+        owner.modelType = eModelInfoType::VEHICLE;
+        Check(CanUseVehicleModel(&session, slot) && !CanUseObjectModel(&session, slot) && !CanUsePlayerModel(&session, slot),
+              "custom vehicle was rejected or accepted as a different type");
+        Check(CanUseVehicleModel(&legacy, slot) && !CanUseObjectModel(&legacy, slot) && owner.archiveReads == customArchiveReads,
+              "custom world model triggered the stock archive requirement");
+        owner.replaceOnTypeRead = true;
+        Check(!CanUseVehicleModel(&session, slot), "published wrapper outlived its vehicle association during classification");
+        owner.replaceOnTypeRead = false;
+        owner.allocated = true;
+        owner.retireDuringArchiveRead = true;
+        const auto priorTypeReads = owner.typeReads;
+        Check(!describes(slot + 1, ModelKind::Vehicle) && !CanUseVehicleModel(&session, slot) && owner.typeReads == priorTypeReads,
+              "expired owner queried a replacement session or exposed a previously published wrapper");
+        owner.retireDuringArchiveRead = false;
     }
 
     void CheckModelDirectory(Game& selected, Game& foreign, Access& owner)
@@ -240,11 +391,48 @@ namespace
             }
             Check(rejected && Refused([&] { game.GetModelInfo(1); }), "invalid publication changed the model directory");
         }
-        selected.BindModelInfoStore({first, last});
+        selected.BindModelInfoStore({last}, 1);
+        Check(game.GetModelInfo(1, true) == last.get() && Refused([&] { game.GetModelInfo(0); }),
+              "publishing one row changed another slot or failed to expose the selected row");
+        try
+        {
+            selected.BindModelInfoStore({first, last}, 0);
+            throw std::runtime_error("an overlapping model publication was accepted");
+        }
+        catch (const std::logic_error&)
+        {
+            Check(Refused([&] { game.GetModelInfo(0); }), "an overlap installed the preceding free slot");
+        }
+        Check(!CanUsePlayerModel(&game, 0) && !CanUsePlayerModel(&game, 1) && !CanUsePlayerModel(&game, 2) && owner.playerModelReads == 0,
+              "entity creation accepted a missing player wrapper or used the metadata fallback");
+        Check(ModelMetadataMatches(&game, 0, MtaGame::ModelKind::Player) && owner.playerModelReads == 1, "stock player metadata required a wrapper");
+        owner.modelStatus = ClockResult::ReadFailure;
+        Check(!ModelMetadataMatches(&game, 0, MtaGame::ModelKind::Player), "unreadable stock metadata counted as a player");
+        owner.modelStatus = ClockResult::Ok;
+        selected.BindModelInfoStore({first}, 0);
+        first->parent = 25;
+        const auto stockReads = owner.playerModelReads;
+        Check(CanUsePlayerModel(&game, 0), "registered custom ped did not use its current model class");
+        owner.modelType = eModelInfoType::VEHICLE;
+        Check(!CanUsePlayerModel(&game, 0) && owner.playerModelReads == stockReads, "custom vehicle was classified through stock collision");
+        owner.modelType = eModelInfoType::PED;
+        first->parent = 0;
+        Check(CanUsePlayerModel(&game, 0) && owner.playerModelReads == stockReads + 1, "registered stock model lost its collision identity check");
+        LegacyGame legacy;
+        Check(!CanUsePlayerModel(nullptr, 0) && !CanUsePlayerModel(&legacy, 0), "absent game or legacy model was usable");
+        legacy.model = first.get();
+        Check(CanUsePlayerModel(&legacy, 0) && !CanUsePlayerModel(&legacy, 2), "legacy stock model range or identity changed");
+        first->parent = 25;
+        Check(CanUsePlayerModel(&legacy, 2), "legacy custom model stopped following the parent/type decision before the DFF bound");
+        owner.modelType = eModelInfoType::ATOMIC;
+        Check(!CanUsePlayerModel(&legacy, 0), "legacy custom object was usable as a player");
+        first->parent = 0;
+        owner.modelType = eModelInfoType::PED;
+        const auto           priorReads = owner.modelReads;
         std::weak_ptr<Model> retained = first;
         first.reset();
         Check(game.GetModelInfo(0) == retained.lock().get() && game.GetModelInfo(0)->GetRefCount() == 0, "registered wrapper lost identity or ownership");
-        Check(game.GetModelInfo(1) == nullptr && game.GetModelInfo(1, true) == last.get() && owner.modelReads == 4,
+        Check(game.GetModelInfo(1) == nullptr && game.GetModelInfo(1, true) == last.get() && owner.modelReads == priorReads + 4,
               "allow-invalid bypassed the selected model's actual validity check");
         owner.modelStatus = ClockResult::ReadFailure;
         Check(Refused([&] { game.GetModelInfo(0, true); }), "allow-invalid swallowed a model provider refusal");
@@ -429,6 +617,13 @@ int main(int argc, char** argv)
 
         Game   prepared(settings, camera, audio, timing, clock, owner, streaming, state, services);
         CGame& bound = prepared;
+        prepared.RestoreObjectModelGroups();
+        owner.propertyResetStatus = ClockResult::RestoreFailure;
+        Check(Refused([&] { prepared.RestoreDefaultObjectGroupProperties(); }) && owner.assignmentResets == 1 && owner.propertyResets == 1,
+              "failed physics reset did not reach its own journal");
+        owner.propertyResetStatus = ClockResult::Ok;
+        prepared.RestoreDefaultObjectGroupProperties();
+        Check(owner.assignmentResets == 1 && owner.propertyResets == 2, "retry replayed model assignment restoration");
         CheckModelDirectory(prepared, first, owner);
         Check(bound.GetPools() == &pools, "prepared game lost its pools");
         Check(bound.GetPedContext() == nullptr && owner.localPedLookups == 1, "local player fallback missed the camera's pool");
@@ -437,7 +632,11 @@ int main(int argc, char** argv)
         Check(bound.GetPedContext() == ped && owner.localPedLookups == 1, "explicit ped context did not use its cache");
         Check(bound.GetCamera() == &camera && bound.GetAudioEngine() == &audio && bound.GetAESoundManager() == &manager && bound.GetSettings() == &settings,
               "prepared lookup lost provider");
-        ++services.generation;
+        owner.retireDuringPropertyReset = true;
+        Check(Refused([&] { prepared.RestoreDefaultObjectGroupProperties(); }) && owner.propertyResets == 3, "accepted a reset after the game expired");
+        Check(Refused([&] { prepared.RestoreObjectModelGroups(); }) && Refused([&] { prepared.RestoreDefaultObjectGroupProperties(); }) &&
+                  owner.assignmentResets == 1 && owner.propertyResets == 3,
+              "expired game reset another session's group defaults");
         Check(Refused([&] { bound.GetModelInfo(0, true); }), "an expired session published a model");
         Check(bound.GetPools() == nullptr, "expired game still published the pool registry");
         auto*      client = static_cast<CClientEntity*>(identity);
@@ -458,7 +657,20 @@ int main(int argc, char** argv)
         modelSession.BindModelInfoStore({std::make_shared<Model>(0, owner, modelSession), std::make_shared<Model>(1, owner, modelSession)});
         owner.retireDuringModelRead = true;
         Check(Refused([&] { modelSession.GetModelInfo(0, true); }), "model validity lookup crossed game generations");
-        std::puts("CGame DE camera, audio, settings and pool dispatch, profile FOV, ped context and stale generation passed");
+        owner.retireDuringModelRead = false;
+        Game worldSession(settings, camera, audio, timing, clock, owner, streaming, state, services);
+        CheckWorldModelDirectory(worldSession, owner);
+        Game stockSession(settings, camera, audio, timing, clock, owner, streaming, state, services);
+        stockSession.fileCount = 26316;
+        stockSession.firstTxd = 20000;
+        const auto boundaryReads = owner.playerModelReads;
+        auto       isPlayer = [&](DWORD model) { return ModelMetadataMatches(&stockSession, model, MtaGame::ModelKind::Player); };
+        Check(isPlayer(0) && !isPlayer(19999) && !isPlayer(20000) && !isPlayer(26315) && !isPlayer(26316) && owner.playerModelReads == boundaryReads + 2,
+              "non-DFF streaming IDs reached the native model bank");
+        owner.retireDuringPlayerModelRead = true;
+        const auto playerReads = owner.playerModelReads;
+        Check(!isPlayer(0) && !isPlayer(0) && owner.playerModelReads == playerReads + 1, "a retired stock model observation reached Deathmatch or was reused");
+        std::printf("Passed %u DE game service checks\n", checks);
         return 0;
     }
     catch (const std::exception& e)

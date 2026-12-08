@@ -9,6 +9,27 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <game/CGameModelQuery.h>
+
+namespace
+{
+    class ModelChange
+    {
+    public:
+        ModelChange(std::set<ushort>& active, ushort model) : active(active), model(model), acquired(active.insert(model).second) {}
+        ~ModelChange()
+        {
+            if (acquired)
+                active.erase(model);
+        }
+        bool Acquired() const { return acquired; }
+
+    private:
+        std::set<ushort>& active;
+        ushort            model;
+        bool              acquired;
+    };
+}
 
 CClientDFF::CClientDFF(CClientManager* pManager, ElementID ID) : ClassInit(this), CClientEntity(ID)
 {
@@ -40,14 +61,17 @@ RpClump* CClientDFF::GetLoadedClump(ushort usModelId)
     if (usModelId == 0)
         return NULL;
 
-    SLoadedClumpInfo& info = MapGet(m_LoadedClumpInfoMap, usModelId);
+    SLoadedClumpInfo& info = m_LoadedClumpInfoMap[usModelId];
 
     if (!info.bTriedLoad)
     {
-        info.bTriedLoad = true;
-
         // Make sure previous model+collision is loaded
-        m_pManager->GetModelRequestManager()->RequestBlocking(usModelId, "CClientDFF::LoadDFF");
+        if (!m_pManager->GetModelRequestManager()->RequestBlocking(usModelId, "CClientDFF::LoadDFF"))
+            return nullptr;
+        info.renderer = g_pGame->GetRenderWare();
+        if (!info.renderer)
+            return nullptr;
+        info.bTriedLoad = true;
 
         // Attempt loading it
         if (!m_bIsRawData)  // We have file
@@ -55,12 +79,14 @@ RpClump* CClientDFF::GetLoadedClump(ushort usModelId)
             if (g_pCore->GetNetwork()->CheckFile("dff", m_strDffFilename))
             {
                 g_pClientGame->GetResourceManager()->ValidateResourceFile(m_strDffFilename, nullptr, 0);
-                info.pClump = g_pGame->GetRenderWare()->ReadDFF(m_strDffFilename, SString(), usModelId, CClientVehicleManager::IsValidModel(usModelId));
+                const bool vehicle = MtaGame::MatchesModel(g_pGame, usModelId, MtaGame::ModelKind::Vehicle, MtaGame::ModelQuery::Metadata);
+                info.pClump = info.renderer->ReadDFF(m_strDffFilename, SString(), usModelId, vehicle);
             }
         }
         else  // We have raw data
         {
-            info.pClump = g_pGame->GetRenderWare()->ReadDFF(NULL, m_RawDataBuffer, usModelId, CClientVehicleManager::IsValidModel(usModelId));
+            const bool vehicle = MtaGame::MatchesModel(g_pGame, usModelId, MtaGame::ModelKind::Vehicle, MtaGame::ModelQuery::Metadata);
+            info.pClump = info.renderer->ReadDFF(NULL, m_RawDataBuffer, usModelId, vehicle);
 
             // Remove raw data from memory (can only do one replace when using raw data)
             SString().swap(m_RawDataBuffer);
@@ -89,14 +115,22 @@ bool CClientDFF::Load(bool isRaw, SString input)
 
 void CClientDFF::UnloadDFF()
 {
-    for (std::map<ushort, SLoadedClumpInfo>::iterator iter = m_LoadedClumpInfoMap.begin(); iter != m_LoadedClumpInfoMap.end(); ++iter)
-    {
-        SLoadedClumpInfo& info = iter->second;
-        if (info.pClump)
-            g_pGame->GetRenderWare()->DestroyDFF(info.pClump);
-    }
+    while (!m_LoadedClumpInfoMap.empty())
+        ReleaseClump(m_LoadedClumpInfoMap.begin()->first);
+}
 
-    m_LoadedClumpInfoMap.clear();
+void CClientDFF::ReleaseClump(unsigned short model)
+{
+    auto it = m_LoadedClumpInfoMap.find(model);
+    if (it == m_LoadedClumpInfoMap.end())
+        return;
+    auto* clump = it->second.pClump;
+    auto* renderer = it->second.renderer;
+    // Erasing revokes any remaining model borrow before the original is freed.
+    // RenderWare owns and unloads the separate streamed clone.
+    m_LoadedClumpInfoMap.erase(it);
+    if (clump)
+        renderer->DestroyDFF(clump);
 }
 
 bool CClientDFF::AddClothingModel(const std::string& modelName)
@@ -113,18 +147,31 @@ bool CClientDFF::AddClothingModel(const std::string& modelName)
             return false;
     }
 
-    return g_pGame->GetRenderWare()->ClothesAddFile(m_RawDataBuffer.data(), m_RawDataBuffer.size(), modelName.c_str());
+    const bool added = g_pGame->GetRenderWare()->ClothesAddFile(m_RawDataBuffer.data(), m_RawDataBuffer.size(), modelName.c_str());
+    m_addedClothingFile |= added;
+    return added;
 }
 
 bool CClientDFF::ReplaceModel(unsigned short usModel, bool bAlphaTransparency)
 {
+    ModelChange change(m_pDFFManager->m_changingModels, usModel);
+    if (!change.Acquired() || !m_pDFFManager->Exists(this))
+        return false;
     // Record attempt in case it all goes wrong
     CArgMap argMap;
     argMap.Set("id", usModel);
     argMap.Set("reason", "ReplaceModel");
     SetApplicationSetting("diagnostics", "gta-model-fail", argMap.ToString());
 
-    bool bResult = DoReplaceModel(usModel, bAlphaTransparency);
+    bool bResult = false;
+    try
+    {
+        bResult = DoReplaceModel(usModel, bAlphaTransparency);
+    }
+    catch (const std::runtime_error&)
+    {
+        // A withdrawing backend can refuse a previously available model.
+    }
 
     SetApplicationSetting("diagnostics", "gta-model-fail", "");
     return bResult;
@@ -165,16 +212,6 @@ bool CClientDFF::DoReplaceModel(unsigned short usModel, bool bAlphaTransparency)
     // We have a DFF?
     if (pClump)
     {
-        // Have someone already replaced that model?
-        CClientDFF* pReplaced = m_pDFFManager->GetElementThatReplaced(usModel);
-        if (pReplaced)
-        {
-            // Remove it from its list so it won't restore the object if
-            // it's destroyed or its resource is when it's been replaced
-            // again by an another resource.
-            pReplaced->m_Replaced.remove(usModel);
-        }
-
         // Is this a vehicle ID?
         if (CClientVehicleManager::IsValidModel(usModel))
         {
@@ -232,32 +269,52 @@ bool CClientDFF::HasReplaced(unsigned short usModel)
     return false;
 }
 
-void CClientDFF::RestoreModel(unsigned short usModel)
+bool CClientDFF::RestoreModel(unsigned short usModel)
 {
-    // Restore the model and remove it from the list
-    InternalRestoreModel(usModel);
-    m_Replaced.remove(usModel);
+    ModelChange change(m_pDFFManager->m_changingModels, usModel);
+    if (!change.Acquired() || !HasReplaced(usModel))
+        return false;
+    try
+    {
+        if (!InternalRestoreModel(usModel))
+            return false;
+    }
+    catch (const std::runtime_error&)
+    {
+        return false;
+    }
+    if (CClientPlayerClothes::IsValidModel(usModel))
+        m_Replaced.remove_if([](ushort model) { return CClientPlayerClothes::IsValidModel(model); });
+    else
+        m_Replaced.remove(usModel);
+    return true;
 }
 
 void CClientDFF::RestoreModels()
 {
-    // Loop through our list over replaced models
-    std::list<unsigned short>::iterator iter = m_Replaced.begin();
-    for (; iter != m_Replaced.end(); iter++)
-    {
-        // Restore this model
-        InternalRestoreModel(*iter);
-    }
-
-    // Remove all clothes models
-    g_pGame->GetRenderWare()->ClothesRemoveFile(m_RawDataBuffer.data());
-
-    // Clear the list
-    m_Replaced.clear();
+    // The DFF is already unlinked; callbacks can replace other model IDs.
+    const auto models = m_Replaced;
+    for (auto model : models)
+        RestoreModel(model);
+    if (m_addedClothingFile)
+        g_pGame->GetRenderWare()->ClothesRemoveFile(m_RawDataBuffer.data());
 }
 
-void CClientDFF::InternalRestoreModel(unsigned short usModel)
+bool CClientDFF::InternalRestoreModel(unsigned short usModel)
 {
+    if (CClientPlayerClothes::IsValidModel(usModel))
+    {
+        g_pGame->GetRenderWare()->ClothesRemoveReplacement(m_RawDataBuffer.data());
+        return true;
+    }
+    auto* loaded = MapFind(m_LoadedClumpInfoMap, usModel);
+    auto  current = [&]() -> CModelInfo*
+    {
+        auto* info = g_pGame ? MtaGame::FindAvailableModelInfo(*g_pGame, usModel) : nullptr;
+        return loaded && loaded->source.IsBorrowedBy(dynamic_cast<MtaGame::CModelClumpBorrower*>(info)) ? info : nullptr;
+    };
+    if (!current())
+        return false;
     // Is this a vehicle ID?
     if (CClientVehicleManager::IsValidModel(usModel))
     {
@@ -289,23 +346,32 @@ void CClientDFF::InternalRestoreModel(unsigned short usModel)
         // loaded when we do the restore. The streamer will
         // eventually stream them back in with async loading.
         m_pManager->GetObjectManager()->RestreamObjects(usModel);
-        g_pGame->GetModelInfo(usModel)->RestreamIPL();
-    }
-    // Is This a clothe ID?
-    else if (CClientPlayerClothes::IsValidModel(usModel))
-    {
-        g_pGame->GetRenderWare()->ClothesRemoveReplacement(m_RawDataBuffer.data());
-        return;
+        auto* info = current();
+        if (!info)
+            return false;
+        info->RestreamIPL();
     }
     else
-        return;
+        return false;
 
     // Restore all the models we replaced.
-    CModelInfo* pModelInfo = g_pGame->GetModelInfo(usModel);
+    auto* pModelInfo = current();
+    if (!pModelInfo)
+        return false;
     pModelInfo->ResetVehicleDummies(true);
+    if (current() != pModelInfo)
+        return false;
     pModelInfo->ResetVehicleWheelSizes();
-    pModelInfo->RestoreOriginalModel();
+    if (current() != pModelInfo)
+        return false;
     pModelInfo->ResetAlphaTransparency();
+    if (current() != pModelInfo)
+        return false;
+    auto* borrower = dynamic_cast<MtaGame::CModelClumpBorrower*>(pModelInfo);
+    pModelInfo->RestoreOriginalModel();
+    if (loaded->source.IsBorrowedBy(borrower))
+        return false;
+    ReleaseClump(usModel);
 
     // 'Restream' upgrades after model replacement to propagate visual changes with immediate effect
     if (CClientObjectManager::IsValidModel(usModel) && CVehicleUpgrades::IsUpgrade(usModel))
@@ -315,14 +381,7 @@ void CClientDFF::InternalRestoreModel(unsigned short usModel)
     if (CClientMarkerManager::IsMarkerModel(usModel))
         g_pClientGame->ReinitMarkers();
 
-    // Force dff reload if this model id is used again
-    SLoadedClumpInfo* pInfo = MapFind(m_LoadedClumpInfoMap, usModel);
-    if (pInfo)
-    {
-        if (pInfo->pClump)
-            g_pGame->GetRenderWare()->DestroyDFF(pInfo->pClump);
-        MapRemove(m_LoadedClumpInfoMap, usModel);
-    }
+    return true;
 }
 
 bool CClientDFF::ReplaceClothes(ushort usModel)
@@ -336,7 +395,15 @@ bool CClientDFF::ReplaceClothes(ushort usModel)
             return false;
     }
 
-    m_Replaced.push_back(usModel);
+    if (auto* previous = m_pDFFManager->GetElementThatReplaced(usModel, this))
+    {
+        if (!previous->InternalRestoreModel(usModel))
+            return false;
+        // The clothing renderer removes every replacement using that raw buffer.
+        previous->m_Replaced.remove_if([](ushort model) { return CClientPlayerClothes::IsValidModel(model); });
+    }
+    if (!HasReplaced(usModel))
+        m_Replaced.push_back(usModel);
     g_pGame->GetRenderWare()->ClothesAddReplacement(m_RawDataBuffer.data(), m_RawDataBuffer.size(), usModel - CLOTHES_MODEL_ID_FIRST);
     return true;
 }
@@ -347,21 +414,11 @@ bool CClientDFF::ReplaceObjectModel(RpClump* pClump, ushort usModel, bool bAlpha
     // Streamer will stream them back in async after a frame
     // or so.
     m_pManager->GetObjectManager()->RestreamObjects(usModel);
-    g_pGame->GetModelInfo(usModel)->RestreamIPL();
-
-    // Grab the model info for that model and replace the model
-    CModelInfo* pModelInfo = g_pGame->GetModelInfo(usModel);
-
-    if (!pModelInfo->SetCustomModel(pClump))
+    auto* info = MtaGame::FindAvailableModelInfo(*g_pGame, usModel);
+    if (!info)
         return false;
-
-    pModelInfo->SetAlphaTransparencyEnabled(bAlphaTransparency);
-
-    // Remember that we've replaced that object model
-    m_Replaced.push_back(usModel);
-
-    // Success
-    return true;
+    info->RestreamIPL();
+    return InstallClump(pClump, usModel, bAlphaTransparency);
 }
 
 bool CClientDFF::ReplaceWeaponModel(RpClump* pClump, ushort usModel, bool bAlphaTransparency)
@@ -372,19 +429,7 @@ bool CClientDFF::ReplaceWeaponModel(RpClump* pClump, ushort usModel, bool bAlpha
     m_pManager->GetPedManager()->RestreamWeapon(usModel);
     m_pManager->GetPickupManager()->RestreamPickups(usModel);
 
-    // Grab the model info for that model and replace the model
-    CModelInfo* pModelInfo = g_pGame->GetModelInfo(usModel);
-
-    if (!pModelInfo->SetCustomModel(pClump))
-        return false;
-
-    pModelInfo->SetAlphaTransparencyEnabled(bAlphaTransparency);
-
-    // Remember that we've replaced that weapon model
-    m_Replaced.push_back(usModel);
-
-    // Success
-    return true;
+    return InstallClump(pClump, usModel, bAlphaTransparency);
 }
 
 bool CClientDFF::ReplacePedModel(RpClump* pClump, ushort usModel, bool bAlphaTransparency)
@@ -394,38 +439,15 @@ bool CClientDFF::ReplacePedModel(RpClump* pClump, ushort usModel, bool bAlphaTra
     // or so.
     m_pManager->GetPedManager()->RestreamPeds(usModel);
 
-    // Grab the model info for that model and replace the model
-    CModelInfo* pModelInfo = g_pGame->GetModelInfo(usModel);
-
-    if (!pModelInfo->SetCustomModel(pClump))
-        return false;
-
-    pModelInfo->SetAlphaTransparencyEnabled(bAlphaTransparency);
-
-    // Remember that we've replaced that weapon model
-    m_Replaced.push_back(usModel);
-
-    // Success
-    return true;
+    return InstallClump(pClump, usModel, bAlphaTransparency);
 }
 
 bool CClientDFF::ReplaceVehicleModel(RpClump* pClump, ushort usModel, bool bAlphaTransparency)
 {
     // Make sure previous model+collision is loaded
-    m_pManager->GetModelRequestManager()->RequestBlocking(usModel, "CClientDFF::ReplaceVehicleModel");
-
-    // Grab the model info for that model and replace the model
-    CModelInfo* pModelInfo = g_pGame->GetModelInfo(usModel);
-
-    if (!pModelInfo->SetCustomModel(pClump))
+    if (!m_pManager->GetModelRequestManager()->RequestBlocking(usModel, "CClientDFF::ReplaceVehicleModel") ||
+        !InstallClump(pClump, usModel, bAlphaTransparency, true))
         return false;
-
-    pModelInfo->ResetVehicleWheelSizes();
-
-    pModelInfo->SetAlphaTransparencyEnabled(bAlphaTransparency);
-
-    // Remember that we've replaced that vehicle model
-    m_Replaced.push_back(usModel);
 
     // Stream out all the vehicle models with matching ID.
     // Streamer will stream them back in async after a frame
@@ -434,6 +456,42 @@ bool CClientDFF::ReplaceVehicleModel(RpClump* pClump, ushort usModel, bool bAlph
 
     // Success
     return true;
+}
+
+bool CClientDFF::InstallClump(RpClump* clump, ushort model, bool alphaTransparency, bool resetWheelSizes)
+{
+    auto* info = MtaGame::FindAvailableModelInfo(*g_pGame, model);
+    auto* borrower = dynamic_cast<MtaGame::CModelClumpBorrower*>(info);
+    auto* loaded = MapFind(m_LoadedClumpInfoMap, model);
+    if (!borrower || !loaded || loaded->pClump != clump || !info->SetCustomModel(clump) || !borrower->TrackCustomModelSource(loaded->source, clump))
+        return false;
+
+    // Transfer restoration responsibility only after the game accepts the clump.
+    if (!HasReplaced(model))
+        m_Replaced.push_back(model);
+    auto ownsSource = [&]
+    {
+        auto* current = MtaGame::FindAvailableModelInfo(*g_pGame, model);
+        return current == info && loaded->source.IsBorrowedBy(borrower);
+    };
+    if (auto* previous = m_pDFFManager->GetElementThatReplaced(model, this))
+    {
+        previous->m_Replaced.remove(model);
+        previous->ReleaseClump(model);
+        if (!ownsSource())
+            return false;
+        info->ResetVehicleDummies(true);
+    }
+    if (!ownsSource())
+        return false;
+    if (resetWheelSizes)
+    {
+        info->ResetVehicleWheelSizes();
+        if (!ownsSource())
+            return false;
+    }
+    info->SetAlphaTransparencyEnabled(alphaTransparency);
+    return ownsSource();
 }
 
 // Return true if data looks like DFF file contents

@@ -40,6 +40,8 @@ def main():
     scratch.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch) as temp:
         work = Path(temp)
+        lookup = ROOT / "Client/sdk/game/CModelInfoLookup.h"
+        result["sourceHashes"][lookup.name] = hashlib.sha256(lookup.read_bytes()).hexdigest()
         fixture = Path(__file__).with_name("ClientStreamerPendingModelTests.cpp")
         shutil.copyfile(fixture, work / fixture.name)
         result["sourceHashes"][fixture.name] = hashlib.sha256(fixture.read_bytes()).hexdigest()
@@ -73,7 +75,7 @@ def main():
                         body = body.replace("        m_ucFellThroughMapCount = 1;", "")
                     elif method == "SetModelBlocking":
                         body = body[:body.index("        // Get rid of our upgrades")] + body[body.index("        m_usModel = usModel;"):]
-                        body = body[:body.index("        m_eVehicleType = ")] + body[body.index("        m_pModelInfo = g_pGame->GetModelInfo"):]
+                        body = body[:body.index("        m_eVehicleType = ")] + body[body.index("        m_pModelInfo = "):]
                         body = body[:body.index("        m_ucMaxPassengers ")] + body[body.index("        // Create the vehicle if we're streamed in"):]
                     methods.append(body)
                 source = "\n\n".join(methods)
@@ -94,12 +96,12 @@ def main():
                                                     "installationPath"], text=True).strip()
             developer = Path(installation) / "Common7/Tools/VsDevCmd.bat"
             (work / "build.cmd").write_text(f'@echo off\ncall "{developer}" -no_logo -arch=x64 -host_arch=x64\n'
-                                            f'if errorlevel 1 exit /b 1\ncl /nologo /std:c++17 /EHsc {fixture.name} /Fe:test.exe\n')
+                                            f'if errorlevel 1 exit /b 1\ncl /nologo /std:c++17 /EHsc /I"{ROOT / "Client/sdk"}" {fixture.name} /Fe:test.exe\n')
             build = [os.environ["COMSPEC"], "/d", "/c", "build.cmd"]
             executable = work / "test.exe"
         else:
             executable = work / "test"
-            build = ["c++", "-std=c++17", fixture.name, "-o", str(executable)]
+            build = ["c++", "-std=c++17", "-I", str(ROOT / "Client/sdk"), fixture.name, "-o", str(executable)]
 
         def run(label, command):
             with (output / f"{label}.log").open("wb") as log:

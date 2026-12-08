@@ -30,7 +30,8 @@ CASES = ("init-refusal", "missing-pools", "pool-replaced", "missing-ped", "wrong
          "configure-stored", "configure-model-read", "configure-model-write", "configure-landing", "configure-style", "configure-move",
          "configure-jetpack", "configure-rebuild", "configure-backface-read", "configure-backface-write", "configure-restore",
          "configure-transfer", "configure-transfer-backface", "configure-registry-refusal", "configure-restream",
-         "configure-max-health", "configure-health", "configure-armor", "configure-weapons", "configure-position")
+         "configure-max-health", "configure-health", "configure-armor", "configure-weapons", "configure-position",
+         "skin-not-installed", "skin-changed-during-setup", "skin-replaced-before-publication")
 
 
 def method(source, owner, name):

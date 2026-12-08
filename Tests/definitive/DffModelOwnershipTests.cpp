@@ -64,20 +64,25 @@ public:
     void         SetAlphaTransparencyEnabled(bool) {}
     void         RestreamIPL() {}
 };
-struct Model final : CModelInfo, MtaGame::CModelClumpBorrower
+enum class eModelInfoType
 {
-    bool     accepts = true, silentRestore = false, clone = false;
-    RpClump* Source() const { return m_pCustomClump; }
-    bool     SetCustomModel(RpClump* value) override
-    {
-        if (accepts)
-        {
-            m_pCustomClump = value;
-            clone = true;
-        }
-        return accepts;
-    }
-    void RestoreOriginalModel() override
+    PED,
+    WEAPON,
+    VEHICLE,
+    ATOMIC,
+    LOD_ATOMIC,
+    TIME,
+    UNKNOWN
+};
+struct CModelInfoSA final : CModelInfo, MtaGame::CModelClumpBorrower
+{
+    bool           accepts = true, silentRestore = false, clone = false, loaded = true;
+    unsigned       m_dwModelID = 411;
+    bool           IsLoaded() const { return loaded; }
+    eModelInfoType GetModelType() const { return eModelInfoType::VEHICLE; }
+    RpClump*       Source() const { return m_pCustomClump; }
+    bool           SetCustomModel(RpClump* value) override;
+    void           RestoreOriginalModel() override
     {
         ++counts.restores;
         if (!silentRestore)
@@ -87,6 +92,7 @@ struct Model final : CModelInfo, MtaGame::CModelClumpBorrower
         }
     }
 };
+using Model = CModelInfoSA;
 class CRenderWare
 {
 public:
@@ -100,6 +106,10 @@ public:
     }
     void ClothesRemoveFile(char*) { std::abort(); }
     void ClothesRemoveReplacement(char*) { std::abort(); }
+    bool ReplaceVehicleModel(RpClump*, ushort);
+    bool ReplacePedModel(RpClump*, ushort) { std::abort(); }
+    bool ReplaceWeaponModel(RpClump*, ushort) { std::abort(); }
+    bool ReplaceAllAtomicsInModel(RpClump*, ushort) { std::abort(); }
 };
 struct Game
 {
@@ -116,9 +126,17 @@ struct Game
     CRenderWare* GetRenderWare() { return &renderer; }
 } game;
 static Game* g_pGame = &game;
+static Game* pGame = &game;
+bool         CRenderWare::ReplaceVehicleModel(RpClump*, ushort id)
+{
+    auto* model = game.rows.at(id);
+    if (model->accepts)
+        model->clone = true;
+    return model->accepts;
+}
 struct CClientVehicleManager
 {
-    static bool                 IsValidModel(ushort model) { return g_pGame && g_pGame->GetModelInfo(model); }
+    static bool                 IsValidModel(ushort model) { return g_pGame && MtaGame::FindAvailableModelInfo(*g_pGame, model); }
     std::function<void(ushort)> duringRestream;
     void                        RestreamVehicles(ushort id)
     {
@@ -247,13 +265,14 @@ int main()
     client.vehicles.duringRestream = {};
     Check(first->ReplaceModel(411, false), "could not reinstall for retirement");
     game.expired = true;
-    Check(!manager.RestoreModel(411) && first->HasReplaced(411), "directory refusal consumed the restore");
+    Check(!LuaRestore(411) && !manager.RestoreModel(411) && first->HasReplaced(411), "directory refusal consumed the restore");
     delete first;
     Check(!model.Source() && model.clone, "destruction retained the source or freed the renderer's clone");
     game.expired = false;
     auto retiring = std::make_unique<Model>();
+    retiring->loaded = false;
     game.rows[411] = retiring.get();
-    Check(second->ReplaceModel(411, false), "could not replace retiring model");
+    Check(second->ReplaceModel(411, false) && retiring->Source() && !retiring->clone, "unloaded model lost its deferred clump source");
     retiring.reset();
     game.rows[411] = &replacement;
     const auto restores = counts.restores;
@@ -263,6 +282,7 @@ int main()
     second = new CClientDFF(&client, 4);
     game.rows[411] = &model;
     game.rows[412] = &replacement;
+    replacement.m_dwModelID = 412;
     Check(first->ReplaceModel(411, false) && second->ReplaceModel(412, false), "could not set up session cleanup");
     client.vehicles.duringRestream = [&](ushort id)
     {

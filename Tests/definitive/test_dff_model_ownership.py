@@ -46,6 +46,9 @@ def main():
                        "bool CClientDFF::ReplaceModel", "bool CClientDFF::InstallClump"):
             methods.append(definition(dff, method + "("))
         methods.append(manager[manager.index("CClientDFFManager::CClientDFFManager("):])
+        classic = track(ROOT / "Client/game_sa/CModelInfoSA.cpp").read_text()
+        methods.append(definition(classic, "bool CModelInfoSA::SetCustomModel("))
+        track(ROOT / "Client/game_sa/CModelInfoSA.h")
         methods.append(definition(lua, "int CLuaEngineDefs::EngineRestoreModel("))
         (work / "dff-production.inl").write_text("\n\n".join(methods))
         track(ROOT / "Client/sdk/game/CModelClumpSource.h")

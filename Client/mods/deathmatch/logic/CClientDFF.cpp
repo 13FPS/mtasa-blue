@@ -9,6 +9,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include "CClientModelBinding.h"
 #include <game/CGameModelQuery.h>
 
 namespace
@@ -206,24 +207,27 @@ bool CClientDFF::DoReplaceModel(unsigned short usModel, bool bAlphaTransparency)
     if (CClientPlayerClothes::IsValidModel(usModel))
         return ReplaceClothes(usModel);
 
-    // Get clump loaded for this model id
+    // Loading and restreaming can dispatch callbacks that reassign this model ID.
+    CClientModelBinding binding(*m_pManager, usModel);
+    if (!binding.Get())
+        return false;
     RpClump* pClump = GetLoadedClump(usModel);
 
     // We have a DFF?
-    if (pClump)
+    if (pClump && binding.Get())
     {
         // Is this a vehicle ID?
         if (CClientVehicleManager::IsValidModel(usModel))
         {
-            return ReplaceVehicleModel(pClump, usModel, bAlphaTransparency);
+            return ReplaceVehicleModel(pClump, binding, bAlphaTransparency);
         }
         else if (CClientPlayerManager::IsValidModel(usModel))
         {
-            return ReplacePedModel(pClump, usModel, bAlphaTransparency);
+            return ReplacePedModel(pClump, binding, bAlphaTransparency);
         }
         else if (CClientMarkerManager::IsMarkerModel(usModel))
         {
-            bool wasReplaced = ReplaceObjectModel(pClump, usModel, bAlphaTransparency);
+            bool wasReplaced = ReplaceObjectModel(pClump, binding, bAlphaTransparency);
 
             // 'Restream' 3D markers
             if (wasReplaced)
@@ -235,16 +239,16 @@ bool CClientDFF::DoReplaceModel(unsigned short usModel, bool bAlphaTransparency)
         {
             if (CVehicleUpgrades::IsUpgrade(usModel))
             {
-                bool bResult = ReplaceObjectModel(pClump, usModel, bAlphaTransparency);
-                // 'Restream' upgrades after model replacement
+                if (!ReplaceObjectModel(pClump, binding, bAlphaTransparency))
+                    return false;
                 m_pManager->GetVehicleManager()->RestreamVehicleUpgrades(usModel);
-                return bResult;
+                return true;
             }
             if (CClientPedManager::IsValidWeaponModel(usModel))
             {
-                return ReplaceWeaponModel(pClump, usModel, bAlphaTransparency);
+                return ReplaceWeaponModel(pClump, binding, bAlphaTransparency);
             }
-            return ReplaceObjectModel(pClump, usModel, bAlphaTransparency);
+            return ReplaceObjectModel(pClump, binding, bAlphaTransparency);
         }
     }
 
@@ -308,9 +312,10 @@ bool CClientDFF::InternalRestoreModel(unsigned short usModel)
         return true;
     }
     auto* loaded = MapFind(m_LoadedClumpInfoMap, usModel);
-    auto  current = [&]() -> CModelInfo*
+    CClientModelBinding binding(*m_pManager, usModel);
+    auto                current = [&]() -> CModelInfo*
     {
-        auto* info = g_pGame ? MtaGame::FindAvailableModelInfo(*g_pGame, usModel) : nullptr;
+        auto* info = binding.Get();
         return loaded && loaded->source.IsBorrowedBy(dynamic_cast<MtaGame::CModelClumpBorrower*>(info)) ? info : nullptr;
     };
     if (!current())
@@ -340,7 +345,11 @@ bool CClientDFF::InternalRestoreModel(unsigned short usModel)
             // loaded when we do the restore. The streamer will
             // eventually stream them back in with async loading.
             m_pManager->GetPedManager()->RestreamWeapon(usModel);
+            if (!current())
+                return false;
             m_pManager->GetPickupManager()->RestreamPickups(usModel);
+            if (!current())
+                return false;
         }
         // Stream the objects of that model out so we have no
         // loaded when we do the restore. The streamer will
@@ -408,59 +417,62 @@ bool CClientDFF::ReplaceClothes(ushort usModel)
     return true;
 }
 
-bool CClientDFF::ReplaceObjectModel(RpClump* pClump, ushort usModel, bool bAlphaTransparency)
+bool CClientDFF::ReplaceObjectModel(RpClump* pClump, const CClientModelBinding& binding, bool bAlphaTransparency)
 {
     // Stream out all the object models with matching ID.
     // Streamer will stream them back in async after a frame
     // or so.
-    m_pManager->GetObjectManager()->RestreamObjects(usModel);
-    auto* info = MtaGame::FindAvailableModelInfo(*g_pGame, usModel);
+    m_pManager->GetObjectManager()->RestreamObjects(binding.Model());
+    auto* info = binding.Get();
     if (!info)
         return false;
     info->RestreamIPL();
-    return InstallClump(pClump, usModel, bAlphaTransparency);
+    return InstallClump(pClump, binding, bAlphaTransparency);
 }
 
-bool CClientDFF::ReplaceWeaponModel(RpClump* pClump, ushort usModel, bool bAlphaTransparency)
+bool CClientDFF::ReplaceWeaponModel(RpClump* pClump, const CClientModelBinding& binding, bool bAlphaTransparency)
 {
     // Stream out all the weapon models with matching ID.
     // Streamer will stream them back in async after a frame
     // or so.
-    m_pManager->GetPedManager()->RestreamWeapon(usModel);
-    m_pManager->GetPickupManager()->RestreamPickups(usModel);
+    m_pManager->GetPedManager()->RestreamWeapon(binding.Model());
+    if (!binding.Get())
+        return false;
+    m_pManager->GetPickupManager()->RestreamPickups(binding.Model());
 
-    return InstallClump(pClump, usModel, bAlphaTransparency);
+    return InstallClump(pClump, binding, bAlphaTransparency);
 }
 
-bool CClientDFF::ReplacePedModel(RpClump* pClump, ushort usModel, bool bAlphaTransparency)
+bool CClientDFF::ReplacePedModel(RpClump* pClump, const CClientModelBinding& binding, bool bAlphaTransparency)
 {
     // Stream out all the weapon models with matching ID.
     // Streamer will stream them back in async after a frame
     // or so.
-    m_pManager->GetPedManager()->RestreamPeds(usModel);
+    m_pManager->GetPedManager()->RestreamPeds(binding.Model());
 
-    return InstallClump(pClump, usModel, bAlphaTransparency);
+    return InstallClump(pClump, binding, bAlphaTransparency);
 }
 
-bool CClientDFF::ReplaceVehicleModel(RpClump* pClump, ushort usModel, bool bAlphaTransparency)
+bool CClientDFF::ReplaceVehicleModel(RpClump* pClump, const CClientModelBinding& binding, bool bAlphaTransparency)
 {
     // Make sure previous model+collision is loaded
-    if (!m_pManager->GetModelRequestManager()->RequestBlocking(usModel, "CClientDFF::ReplaceVehicleModel") ||
-        !InstallClump(pClump, usModel, bAlphaTransparency, true))
+    if (!m_pManager->GetModelRequestManager()->RequestBlocking(binding.Model(), "CClientDFF::ReplaceVehicleModel") ||
+        !InstallClump(pClump, binding, bAlphaTransparency, true))
         return false;
 
     // Stream out all the vehicle models with matching ID.
     // Streamer will stream them back in async after a frame
     // or so.
-    m_pManager->GetVehicleManager()->RestreamVehicles(usModel);
+    m_pManager->GetVehicleManager()->RestreamVehicles(binding.Model());
 
     // Success
     return true;
 }
 
-bool CClientDFF::InstallClump(RpClump* clump, ushort model, bool alphaTransparency, bool resetWheelSizes)
+bool CClientDFF::InstallClump(RpClump* clump, const CClientModelBinding& binding, bool alphaTransparency, bool resetWheelSizes)
 {
-    auto* info = MtaGame::FindAvailableModelInfo(*g_pGame, model);
+    const auto model = binding.Model();
+    auto*      info = binding.Get();
     auto* borrower = dynamic_cast<MtaGame::CModelClumpBorrower*>(info);
     auto* loaded = MapFind(m_LoadedClumpInfoMap, model);
     if (!borrower || !loaded || loaded->pClump != clump || !info->SetCustomModel(clump) || !borrower->TrackCustomModelSource(loaded->source, clump))
@@ -469,11 +481,7 @@ bool CClientDFF::InstallClump(RpClump* clump, ushort model, bool alphaTransparen
     // Transfer restoration responsibility only after the game accepts the clump.
     if (!HasReplaced(model))
         m_Replaced.push_back(model);
-    auto ownsSource = [&]
-    {
-        auto* current = MtaGame::FindAvailableModelInfo(*g_pGame, model);
-        return current == info && loaded->source.IsBorrowedBy(borrower);
-    };
+    auto ownsSource = [&] { return binding.Get() == info && loaded->source.IsBorrowedBy(borrower); };
     if (auto* previous = m_pDFFManager->GetElementThatReplaced(model, this))
     {
         previous->m_Replaced.remove(model);

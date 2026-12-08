@@ -9,6 +9,7 @@
  *****************************************************************************/
 
 #include <StdInc.h>
+#include "CClientModelBinding.h"
 
 CClientTXD::CClientTXD(class CClientManager* pManager, ElementID ID) : ClassInit(this), CClientEntity(ID)
 {
@@ -204,13 +205,22 @@ void CClientTXD::Restream(unsigned short usModelID)
     }
     else if (CClientObjectManager::IsValidModel(usModelID))
     {
+        auto*                     manager = m_pManager;
+        const CClientModelBinding model(*manager, usModelID);
+        if (!model.Get())
+            return;
         if (CClientPedManager::IsValidWeaponModel(usModelID))
         {
-            m_pManager->GetPedManager()->RestreamWeapon(usModelID);
-            m_pManager->GetPickupManager()->RestreamPickups(usModelID);
+            manager->GetPedManager()->RestreamWeapon(usModelID);
+            if (!model.Get())
+                return;
+            manager->GetPickupManager()->RestreamPickups(usModelID);
+            if (!model.Get())
+                return;
         }
-        m_pManager->GetObjectManager()->RestreamObjects(usModelID);
-        g_pGame->GetModelInfo(usModelID)->RestreamIPL();
+        manager->GetObjectManager()->RestreamObjects(usModelID);
+        if (auto* info = model.Get())
+            info->RestreamIPL();
     }
     else if (CClientPlayerManager::IsValidModel(usModelID))
     {

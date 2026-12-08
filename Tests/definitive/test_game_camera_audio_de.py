@@ -137,6 +137,10 @@ def main():
         lua_source = lua_callback.read_text()
         start = lua_source.index("int CLuaFunctionDefs::GetValidPedModels(")
         (work / "get-valid-ped-models.inl").write_text(lua_source[start:lua_source.index("\n}", start) + 2])
+        engine_defs = ROOT / "Client/mods/deathmatch/logic/luadefs/CLuaEngineDefs.cpp"
+        engine_source = engine_defs.read_text()
+        start = engine_source.index("std::variant<bool, CLuaMultiReturn<char, char>> CLuaEngineDefs::EngineGetModelVisibleTime(")
+        (work / "get-model-visible-time.inl").write_text(engine_source[start:engine_source.index("\n}", start) + 2])
         catalog_fixture = HOST.with_name("LuaPedModelCatalogFixture.h")
         lua_dir = ROOT / "Bin/mods/deathmatch/x64"
         lua_dll, lua_lib = lua_dir / "lua5.1c.dll", lua_dir / "lua5.1c.lib"
@@ -184,7 +188,8 @@ def main():
                    ROOT / "Client/game_de/CPoolsDE.h", ROOT / "Client/game_de/CPoolsDE.cpp",
                    ROOT / "Client/sdk/game/CCameraTransitionPose.h", ROOT / "Client/sdk/game/CCameraTransitionFOV.h",
                    ROOT / "Client/sdk/game/CCameraTransitionView.h", ROOT / "Client/sdk/game/CGameModelQuery.h",
-                   ROOT / "Client/sdk/game/CModelInfoLookup.h", *managers, ROOT / "Shared/sdk/CMatrix.h",
+                   ROOT / "Client/sdk/game/CModelInfoLookup.h", ROOT / "Client/sdk/game/CGameModelVisibleTime.h",
+                   ROOT / "Shared/mods/deathmatch/logic/lua/CLuaMultiReturn.h", engine_defs, *managers, ROOT / "Shared/sdk/CMatrix.h",
                    lua_callback, catalog_fixture, lua_dll, lua_lib, *(ROOT / "vendor/lua/src" / h for h in ("lua.h", "luaconf.h", "lauxlib.h"))]
         record = {"success": True, "checks": checks, "abstractMethods": outstanding, "normalObjects": str(object_dir), "normalObjectCount": len(objects),
                   "retailAudioRoot": env["MTA_DE_AUDIO_ROOT"] if args.cooked_root else None,

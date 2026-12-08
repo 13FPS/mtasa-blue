@@ -13,6 +13,7 @@
 #include <game/CWeaponStatManager.h>
 
 #include <algorithm>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 
@@ -85,6 +86,59 @@ namespace mta::game_de
             matches = MatchesStockModel(model, kind);
         RequirePreparedServiceBinding("MatchesModel");
         return matches;
+    }
+
+    bool CGameDE::ReadModelVisibleTime(DWORD model, bool requireWrapper, MtaGame::ModelVisibleTime& output)
+    {
+        RequirePreparedServiceBinding("ReadModelVisibleTime");
+        const auto count = GetCountOfAllFileIDs();
+        const auto firstTxd = GetBaseIDforTXD();
+        RequirePreparedServiceBinding("ReadModelVisibleTime");
+        if (model >= count || (!modelInfo.empty() && modelInfo.size() != count))
+            return false;
+
+        const bool published = !modelInfo.empty() && modelInfo[model];
+        auto*      row = published ? GetModelInfo(model) : nullptr;
+        if (!row && (published || requireWrapper || model >= firstTxd))
+            return false;
+
+        auto&                     owner = NativeWrites();
+        std::uintptr_t            before{};
+        MtaGame::ModelVisibleTime next;
+        // A missing DFF and a non-timed DFF both have no hours. Keep the
+        // model identity current across the read before reporting all-day visibility.
+        if (model < firstTxd)
+        {
+            RequireNativeWrite(owner.ReadModelInterface(model, before), "ReadModelVisibleTime");
+            if (!before)
+                return false;
+        }
+        RequirePreparedServiceBinding("ReadModelVisibleTime");
+        if (row)
+            next = MtaGame::GetModelVisibleTime(*row);
+        else
+        {
+            NativeModelTimeObservation observed;
+            RequireNativeWrite(owner.ReadModelTime(model, observed), "ReadModelVisibleTime");
+            if (observed.hasTime)
+            {
+                std::memcpy(&next.on, &observed.on, sizeof(next.on));
+                std::memcpy(&next.off, &observed.off, sizeof(next.off));
+            }
+        }
+        RequirePreparedServiceBinding("ReadModelVisibleTime");
+        if (model < firstTxd)
+        {
+            std::uintptr_t after{};
+            RequireNativeWrite(owner.ReadModelInterface(model, after), "ReadModelVisibleTime");
+            if (before != after)
+                return false;
+        }
+        RequirePreparedServiceBinding("ReadModelVisibleTime");
+        if (!published && !modelInfo.empty() && modelInfo[model])
+            return false;
+        output = next;
+        return true;
     }
 
     bool CGameDE::MatchesStockModel(DWORD model, MtaGame::ModelKind kind)

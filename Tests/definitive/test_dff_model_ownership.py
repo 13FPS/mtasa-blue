@@ -37,13 +37,20 @@ def main():
         for header in ("CClientDFF.h", "CClientDFFManager.h"):
             text = track(LOGIC / header).read_text().replace('#include "CClientEntity.h"', "")
             (work / header).write_text(text)
+        shutil.copyfile(track(LOGIC / "CClientModelBinding.h"), work / "CClientModelBinding.h")
+        for header in ("CClientCommon.h", "CClientGame.h", "CClientManager.h", "game/CGame.h", "game/CModelInfo.h"):
+            path = work / header
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("#pragma once\n")
         dff = track(LOGIC / "CClientDFF.cpp").read_text()
         manager = track(LOGIC / "CClientDFFManager.cpp").read_text()
         lua = track(LOGIC / "luadefs/CLuaEngineDefs.cpp").read_text()
         methods = [dff[dff.index("namespace\n{"):dff.index("CClientDFF::CClientDFF(")]]
         for method in ("CClientDFF::~CClientDFF", "void CClientDFF::ReleaseClump", "void CClientDFF::UnloadDFF", "void CClientDFF::RestoreModels",
                        "bool CClientDFF::HasReplaced", "bool CClientDFF::RestoreModel", "bool CClientDFF::InternalRestoreModel",
-                       "bool CClientDFF::ReplaceModel", "bool CClientDFF::InstallClump"):
+                       "bool CClientDFF::ReplaceModel", "bool CClientDFF::DoReplaceModel", "bool CClientDFF::ReplaceObjectModel",
+                       "bool CClientDFF::ReplaceVehicleModel", "bool CClientDFF::ReplacePedModel", "bool CClientDFF::ReplaceWeaponModel",
+                       "bool CClientDFF::InstallClump"):
             methods.append(definition(dff, method + "("))
         methods.append(manager[manager.index("CClientDFFManager::CClientDFFManager("):])
         classic = track(ROOT / "Client/game_sa/CModelInfoSA.cpp").read_text()

@@ -36,6 +36,17 @@ retains the previous skin's reference and permits a normal retry.
 [Model queries](Client/sdk/game/CGameModelQuery.h) ·
 [Entity model tests](Tests/definitive/ClientEntityModelOwnershipTests.cpp)
 
+Lua's `engineGetModelVisibleTime` can read stock model hours before a streaming
+wrapper is published. A valid untimed model returns 0 and 24. A missing model
+returns false. Custom models still use their registered wrapper. Building
+creation checks that the same model backs its archive and type reads. When a
+Lua stream-out handler frees or replaces a model, DFF replacement and TXD
+restreaming abandon the remaining work for that allocation. A refused vehicle
+upgrade replacement also leaves the vehicle upgrades in place.
+[Building checks](Tests/definitive/ClientBuildingModelTests.cpp) ·
+[DFF checks](Tests/definitive/DffModelOwnershipTests.cpp) ·
+[TXD checks](Tests/definitive/TxdModelRestreamTests.cpp)
+
 The DE session class `CGameClientServicesDE` supplies the camera, audio
 engine, sound manager, settings and the camera's player pools. An x64 host
 linked the production services from the Release build and constructed two
@@ -186,10 +197,12 @@ current attack task and removing a secondary task only if its type still
 matches. The DE player can also clear its 13 inventory slots and delegate
 projectiles to the supplied game service. Its task manager can follow SDK
 subtasks to the simplest task and search a priority for a particular task
-type. The x64 compiler reports 93 outstanding public player methods and
-two internal hooks. The player still needs an
-owned implementation of `GetPedIntelligence()` for startup. Its intelligence
-class has two unimplemented methods and its task manager has eight.
+type. The player now returns the intelligence service bound to its ped and
+task manager. The compiler checks 90 outstanding SDK player methods and one
+backend hook. The intelligence class has two unimplemented methods and its
+task manager has eight. Deathmatch still needs the session to construct and
+register the complete player before startup.
+[Player composition checks](Tests/definitive/Write-LocalPlayerCompositionFixture.ps1)
 
 The D3D12 frontend now stops copying pixels back to the CPU after verifying
 the menu at its current size. It keeps sampling when the initial frames are

@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <stdexcept>
 
 using namespace mta::game_de;
@@ -21,6 +22,7 @@ extern "C" __declspec(dllimport) bool                         CanUseObjectModel(
 extern "C" __declspec(dllimport) bool                         CanUseVehicleModel(CGame* game, DWORD model);
 extern "C" __declspec(dllimport) bool                         ModelMetadataMatches(CGame* game, DWORD model, MtaGame::ModelKind kind);
 extern "C" __declspec(dllimport) bool                         CheckLuaPedCatalog(CGame* game, bool includeCustom, const unsigned* expected, std::size_t count);
+extern "C" __declspec(dllimport) bool                         CheckModelVisibleTime(CGame* game, DWORD id, int expectedOn, int expectedOff);
 
 namespace
 {
@@ -142,6 +144,18 @@ namespace
                 ++modelIdentity;
             return modelStatus;
         }
+        ClockResult ReadModelTime(std::uint32_t, NativeModelTimeObservation& out) noexcept override
+        {
+            ++timeReads;
+            out = visibleTime;
+            if (replaceOnTimeRead)
+                ++modelIdentity;
+            if (retireDuringTimeRead)
+                ++current.generation;
+            if (duringTimeRead)
+                duringTimeRead();
+            return timeStatus;
+        }
         ClockResult ProbePedPoolHandle(std::uint32_t handle, bool& present, NativePedPoolReader::Value&) noexcept override
         {
             if (handle != 1)
@@ -170,6 +184,11 @@ namespace
         bool                          allocated = true, typePresent = true, replaceOnTypeRead = false, retireDuringArchiveRead = false;
         unsigned                      archiveReads = 0, typeReads = 0;
         std::uintptr_t                modelIdentity = 1;
+        NativeModelTimeObservation    visibleTime{};
+        ClockResult                   timeStatus = ClockResult::Ok;
+        unsigned                      timeReads = 0;
+        bool                          replaceOnTimeRead = false, retireDuringTimeRead = false;
+        std::function<void()>         duringTimeRead;
     };
 
     class Profile final : public CCVarsInterface
@@ -248,12 +267,24 @@ namespace
 #include "Game.generated.inl"
     };
 
-    struct Model final : CModelInfoRequestDE
+    struct Model : CModelInfoRequestDE
     {
         Model(std::uint32_t slot, Access& owner, CGame& game) : CModelInfoRequestDE(slot, owner, game) {}
         unsigned parent{};
         unsigned GetParentID() override { return parent; }
 #include "Model.generated.inl"
+    };
+
+    struct TimedModel final : Model
+    {
+        using Model::Model;
+        bool GetTime(char& on, char& off) override
+        {
+            on = 22;
+            off = 5;
+            return timed;
+        }
+        bool timed = true;
     };
 
     struct LegacyGame final : CGame
@@ -284,6 +315,47 @@ namespace
             return true;
         }
         return false;
+    }
+
+    void CheckVisibleTime(Game& session, Access& owner)
+    {
+        session.fileCount = 26316;
+        session.firstTxd = 20000;
+        const auto initialReads = owner.timeReads;
+        Check(CheckModelVisibleTime(&session, 0, -1, 0), "unpublished custom registration acquired a stock visibility interval");
+        Check(CheckModelVisibleTime(&session, 1, -1, 0), "missing model received all-day visibility");
+        Check(CheckModelVisibleTime(&session, 20000, -1, 0) && CheckModelVisibleTime(&session, 26316, -1, 0) && owner.timeReads == initialReads,
+              "ineligible stock model reached time reader");
+        owner.visibleTime = {true, 20, 6};
+        Check(CheckModelVisibleTime(&session, 615, 20, 6), "unwrapped stock model lost its overnight interval");
+        owner.visibleTime = {};
+        Check(CheckModelVisibleTime(&session, 615, 0, 24), "non-timed stock model lost all-day visibility");
+        owner.timeStatus = ClockResult::ReadFailure;
+        Check(CheckModelVisibleTime(&session, 615, -1, 0), "unavailable time data granted all-day visibility");
+        owner.timeStatus = ClockResult::Ok;
+        owner.replaceOnTimeRead = true;
+        Check(CheckModelVisibleTime(&session, 615, -1, 0), "model replacement published stale hours");
+        owner.replaceOnTimeRead = false;
+        auto lateRow = std::make_shared<TimedModel>(616, owner, session);
+        owner.duringTimeRead = [&] { session.BindModelInfoStore({lateRow}, 616); };
+        Check(CheckModelVisibleTime(&session, 616, -1, 0), "model publication during a stock read returned the superseded interval");
+        owner.duringTimeRead = {};
+        Check(CheckModelVisibleTime(&session, 616, 22, 5), "newly published model lost its own visibility interval");
+
+        auto row = std::make_shared<TimedModel>(0, owner, session);
+        session.BindModelInfoStore({row}, 0);
+        LegacyGame legacy;
+        Check(CheckModelVisibleTime(&legacy, 0, -1, 0), "missing legacy model acquired visibility hours");
+        legacy.model = row.get();
+        const auto stockReads = owner.timeReads;
+        Check(CheckModelVisibleTime(&legacy, 0, 22, 5) && CheckModelVisibleTime(&session, 0, 22, 5), "published model override lost its own interval");
+        row->timed = false;
+        Check(CheckModelVisibleTime(&legacy, 0, 0, 24) && CheckModelVisibleTime(&session, 0, 0, 24) && owner.timeReads == stockReads,
+              "a non-timed published model reused stale output or read a stock interval");
+        owner.retireDuringTimeRead = true;
+        Check(CheckModelVisibleTime(&session, 615, -1, 0) && CheckModelVisibleTime(&session, 615, -1, 0) && owner.timeReads == stockReads + 1,
+              "expired session returned or reread visibility hours");
+        owner.retireDuringTimeRead = false;
     }
 
     void CheckWorldModelDirectory(Game& session, Access& owner)
@@ -660,6 +732,8 @@ int main(int argc, char** argv)
         owner.retireDuringModelRead = false;
         Game worldSession(settings, camera, audio, timing, clock, owner, streaming, state, services);
         CheckWorldModelDirectory(worldSession, owner);
+        Game timeSession(settings, camera, audio, timing, clock, owner, streaming, state, services);
+        CheckVisibleTime(timeSession, owner);
         Game stockSession(settings, camera, audio, timing, clock, owner, streaming, state, services);
         stockSession.fileCount = 26316;
         stockSession.firstTxd = 20000;

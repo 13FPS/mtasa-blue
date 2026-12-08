@@ -9,6 +9,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <game/CModelInfoLookup.h>
 
 constexpr float  WORLD_DISTANCE_FROM_CENTER = 3000.0f;
 constexpr size_t PRESERVED_POOL_SIZE = 2000;
@@ -67,33 +68,37 @@ void CClientBuildingManager::RemoveFromList(CClientBuilding* pBuilding)
 
 bool CClientBuildingManager::IsValidModel(uint16_t modelId)
 {
-    if (modelId >= static_cast<uint16_t>(g_pGame->GetBaseIDforTXD()))
-        return false;
-
     // Clothes and hands cause artefacts
-    if (384 <= modelId && modelId <= 397)
+    auto* game = g_pGame;
+    if (!game || (384 <= modelId && modelId <= 397))
         return false;
-
-    CModelInfo* pModelInfo = g_pGame->GetModelInfo(modelId);
-
-    if (!pModelInfo || !pModelInfo->GetInterface())
-        return false;
-
     try
     {
-        if (!pModelInfo->IsAllocatedInArchive())
+        if (modelId >= static_cast<uint16_t>(game->GetBaseIDforTXD()) || game != g_pGame)
             return false;
+        const auto binding = MtaGame::BindAvailableModelInfo(game, modelId);
+        auto*      info = binding.Get(g_pGame);
+        if (!info)
+            return false;
+        try
+        {
+            if (!info->IsAllocatedInArchive())
+                return false;
+        }
+        catch (...)
+        {
+            return false;
+        }
+        if (!binding.Get(g_pGame))
+            return false;
+        const auto type = info->GetModelType();
+        return (type == eModelInfoType::CLUMP || type == eModelInfoType::ATOMIC || type == eModelInfoType::WEAPON || type == eModelInfoType::TIME) &&
+               binding.Get(g_pGame);
     }
-    catch (...)
+    catch (const std::runtime_error&)
     {
-        // Refused archive admission cannot establish that this model is safe
-        // for building creation. Keep type selection outside this boundary.
         return false;
     }
-
-    eModelInfoType eType = pModelInfo->GetModelType();
-
-    return (eType == eModelInfoType::CLUMP || eType == eModelInfoType::ATOMIC || eType == eModelInfoType::WEAPON || eType == eModelInfoType::TIME);
 }
 
 bool CClientBuildingManager::IsValidPosition(const CVector& pos) noexcept

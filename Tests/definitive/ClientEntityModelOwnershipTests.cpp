@@ -31,6 +31,7 @@ struct RpClump
 };
 struct CModelInfo : MtaGame::CModelClumpBorrower
 {
+    void* GetInterface() { return this; }
     bool acceptsClump = true, alpha = false;
     int  wheelResets = 0;
     bool SetCustomModel(RpClump* clump)
@@ -69,6 +70,7 @@ struct CClientModel
     ~CClientModel() { Check(native.refs == 0, "last client owner outlives every native reference"); }
 };
 struct CClientDFF;
+class CClientModelBinding;
 struct DffManager
 {
     CClientDFF* previous = nullptr;
@@ -93,6 +95,7 @@ struct CClientDFF
     }
     void ReleaseClump(ushort model) { m_LoadedClumpInfoMap.erase(model); }
     bool InstallClump(RpClump*, ushort, bool, bool);
+    bool InstallClump(RpClump*, const CClientModelBinding&, bool, bool);
 };
 template <class K, class V>
 V* MapFind(std::map<K, V>& map, K key)
@@ -152,6 +155,7 @@ struct Manager
     std::map<unsigned long, Handle> active;
     CClientProjectileManager        projectiles;
     Manager*                        GetModelManager() { return this; }
+    Manager*                        GetManager() { return this; }
     CClientProjectileManager*       GetProjectileManager() { return &projectiles; }
     Handle                          FindModelByID(unsigned long id)
     {
@@ -160,6 +164,10 @@ struct Manager
     }
     std::weak_ptr<CClientModel> Register(int id) { return active[id] = Handle(new CClientModel{id, *game.GetModelInfo(id)}); }
 } manager;
+using CClientManager = Manager;
+using CClientModelManager = Manager;
+auto* g_pClientGame = &manager;
+#include "CClientModelBinding.h"
 struct Requester
 {
     bool        ready = true;
@@ -452,15 +460,20 @@ int main(int argc, char** argv)
         RpClump clump;
         next.m_LoadedClumpInfoMap[411].pClump = &clump;
         auto* info = game.GetModelInfo(411);
+    #ifdef HAS_DFF_BOUND_MODEL
+        const CClientModelBinding target(manager, 411);
+    #else
+        const ushort target = 411;
+    #endif
         info->acceptsClump = false;
-        Check(!next.InstallClump(&clump, 411, true, true), "refused replacement must fail");
+        Check(!next.InstallClump(&clump, target, true, true), "refused replacement must fail");
         game.expired = true;
-        Check(!next.InstallClump(&clump, 411, true, true), "absent wrapper must refuse replacement");
+        Check(!next.InstallClump(&clump, target, true, true), "absent wrapper must refuse replacement");
         Check(previous.m_Replaced.size() == 1 && next.m_Replaced.empty() && info->wheelResets == 0 && !info->alpha,
               "failed DFF replacement must leave restoration with the previous owner");
         game.expired = false;
         info->acceptsClump = true;
-        Check(next.InstallClump(&clump, 411, true, true) && previous.m_Replaced.empty() && next.m_Replaced == std::list<ushort>{411} &&
+        Check(next.InstallClump(&clump, target, true, true) && previous.m_Replaced.empty() && next.m_Replaced == std::list<ushort>{411} &&
                   info->wheelResets == 1 && info->alpha,
               "only an accepted replacement transfers restoration responsibility");
         return 0;

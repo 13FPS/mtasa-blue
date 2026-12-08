@@ -9,6 +9,7 @@
  *****************************************************************************/
 
 class CClientDFF;
+class CClientModelBinding;
 
 #pragma once
 
@@ -63,13 +64,13 @@ private:
     void ReleaseClump(unsigned short model);
     void RestoreModels();
     bool InternalRestoreModel(unsigned short usModel);
-    bool InstallClump(RpClump* clump, ushort model, bool alphaTransparency, bool resetWheelSizes = false);
+    bool InstallClump(RpClump* clump, const CClientModelBinding& binding, bool alphaTransparency, bool resetWheelSizes = false);
 
     bool ReplaceClothes(ushort usModel);
-    bool ReplaceObjectModel(RpClump* pClump, ushort usModel, bool bAlphaTransparency);
-    bool ReplaceVehicleModel(RpClump* pClump, ushort usModel, bool bAlphaTransparency);
-    bool ReplaceWeaponModel(RpClump* pClump, ushort usModel, bool bAlphaTransparency);
-    bool ReplacePedModel(RpClump* pClump, ushort usModel, bool bAlphaTransparency);
+    bool ReplaceObjectModel(RpClump* pClump, const CClientModelBinding& binding, bool bAlphaTransparency);
+    bool ReplaceVehicleModel(RpClump* pClump, const CClientModelBinding& binding, bool bAlphaTransparency);
+    bool ReplaceWeaponModel(RpClump* pClump, const CClientModelBinding& binding, bool bAlphaTransparency);
+    bool ReplacePedModel(RpClump* pClump, const CClientModelBinding& binding, bool bAlphaTransparency);
 
     RpClump* GetLoadedClump(ushort usModelId);
 

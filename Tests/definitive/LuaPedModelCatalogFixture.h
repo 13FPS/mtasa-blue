@@ -1,6 +1,11 @@
 // The DLL containing Deathmatch's model checks also runs the actual Lua
 // binding. Only the custom registration list and the boolean reader are local.
 #include <array>
+#include <string>
+#include <tuple>
+#include <variant>
+#include <game/CGameModelVisibleTime.h>
+#include "../../Shared/mods/deathmatch/logic/lua/CLuaMultiReturn.h"
 extern "C"
 {
 #include <lua.h>
@@ -46,6 +51,27 @@ struct CLuaFunctionDefs
     static int          GetValidPedModels(lua_State*);
 };
 #include "get-valid-ped-models.inl"
+
+struct CModelNames
+{
+    static DWORD ResolveModelID(const std::string& id) { return std::stoul(id); }
+};
+struct CLuaEngineDefs
+{
+    static inline auto*                                    m_pManager = &fixtureRegistry;
+    static std::variant<bool, CLuaMultiReturn<char, char>> EngineGetModelVisibleTime(std::string id);
+};
+#include "get-model-visible-time.inl"
+
+extern "C" __declspec(dllexport) bool CheckModelVisibleTime(CGame* game, DWORD id, int expectedOn, int expectedOff)
+{
+    g_pGame = game;
+    const auto result = CLuaEngineDefs::EngineGetModelVisibleTime(std::to_string(id));
+    if (expectedOn < 0)
+        return std::holds_alternative<bool>(result) && !std::get<bool>(result);
+    auto* hours = std::get_if<CLuaMultiReturn<char, char>>(&result);
+    return hours && hours->values == std::tuple(expectedOn, expectedOff);
+}
 
 extern "C" __declspec(dllexport) bool CheckLuaPedCatalog(CGame* game, bool includeCustom, const unsigned* expected, std::size_t count)
 {

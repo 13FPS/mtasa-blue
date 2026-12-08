@@ -56,6 +56,8 @@ class CModelInfo
 {
 public:
     virtual ~CModelInfo() = default;
+    void*        backing = this;
+    void*        GetInterface() { return backing; }
     virtual bool SetCustomModel(RpClump*) = 0;
     virtual void RestoreOriginalModel() = 0;
     void         ResetAlphaTransparency() {}
@@ -79,7 +81,7 @@ struct CModelInfoSA final : CModelInfo, MtaGame::CModelClumpBorrower
     bool           accepts = true, silentRestore = false, clone = false, loaded = true;
     unsigned       m_dwModelID = 411;
     bool           IsLoaded() const { return loaded; }
-    eModelInfoType GetModelType() const { return eModelInfoType::VEHICLE; }
+    eModelInfoType GetModelType() const { return m_dwModelID == 1000 ? eModelInfoType::ATOMIC : eModelInfoType::VEHICLE; }
     RpClump*       Source() const { return m_pCustomClump; }
     bool           SetCustomModel(RpClump* value) override;
     void           RestoreOriginalModel() override
@@ -109,7 +111,7 @@ public:
     bool ReplaceVehicleModel(RpClump*, ushort);
     bool ReplacePedModel(RpClump*, ushort) { std::abort(); }
     bool ReplaceWeaponModel(RpClump*, ushort) { std::abort(); }
-    bool ReplaceAllAtomicsInModel(RpClump*, ushort) { std::abort(); }
+    bool ReplaceAllAtomicsInModel(RpClump* source, ushort id) { return ReplaceVehicleModel(source, id); }
 };
 struct Game
 {
@@ -136,19 +138,29 @@ bool         CRenderWare::ReplaceVehicleModel(RpClump*, ushort id)
 }
 struct CClientVehicleManager
 {
-    static bool                 IsValidModel(ushort model) { return g_pGame && MtaGame::FindAvailableModelInfo(*g_pGame, model); }
+    static bool                 IsValidModel(ushort model) { return model != 1000 && g_pGame && MtaGame::FindAvailableModelInfo(*g_pGame, model); }
     std::function<void(ushort)> duringRestream;
     void                        RestreamVehicles(ushort id)
     {
         if (duringRestream)
             duringRestream(id);
     }
-    void RestreamVehicleUpgrades(ushort) { std::abort(); }
+    unsigned upgradeRestreams{};
+    void     RestreamVehicleUpgrades(ushort model)
+    {
+        Check(model == 1000, "unexpected upgrade ID");
+        ++upgradeRestreams;
+    }
 };
 struct CClientObjectManager
 {
-    static bool IsValidModel(ushort) { return false; }
-    void        RestreamObjects(ushort) { std::abort(); }
+    static bool           IsValidModel(ushort model) { return model == 1000; }
+    std::function<void()> duringRestream;
+    void                  RestreamObjects(ushort)
+    {
+        if (duringRestream)
+            duringRestream();
+    }
 };
 struct CClientPlayerManager
 {
@@ -164,11 +176,27 @@ struct CClientPedManager
 };
 struct CVehicleUpgrades
 {
-    static bool IsUpgrade(ushort) { return false; }
+    static bool IsUpgrade(ushort model) { return model == 1000; }
 };
 struct CClientMarkerManager
 {
     static bool IsMarkerModel(ushort) { return false; }
+};
+struct CClientModel
+{
+};
+struct CClientModelManager
+{
+    std::map<int, std::shared_ptr<CClientModel>> models;
+    std::shared_ptr<CClientModel>                FindModelByID(int model)
+    {
+        auto it = models.find(model);
+        return it == models.end() ? nullptr : it->second;
+    }
+};
+struct ModelRequests
+{
+    bool RequestBlocking(ushort, const char*) { return true; }
 };
 class CClientManager
 {
@@ -177,6 +205,11 @@ public:
     CClientVehicleManager  vehicles;
     CClientObjectManager   objects;
     CClientPedManager      peds;
+    CClientModelManager    models;
+    ModelRequests          requests;
+    CClientManager*        GetManager() { return this; }
+    CClientModelManager*   GetModelManager() { return &models; }
+    ModelRequests*         GetModelRequestManager() { return &requests; }
     CClientVehicleManager* GetVehicleManager() { return &vehicles; }
     CClientObjectManager*  GetObjectManager() { return &objects; }
     CClientPedManager*     GetPedManager() { return &peds; }
@@ -184,6 +217,7 @@ public:
     void                   ReinitMarkers() { std::abort(); }
 } client;
 static auto* g_pClientGame = &client;
+#include "CClientModelBinding.h"
 struct CArgMap
 {
     template <class T>
@@ -216,7 +250,11 @@ CClientDFF::CClientDFF(CClientManager* manager, ElementID)
     m_pDFFManager = manager->dffs;
     m_pDFFManager->AddToList(this);
 }
-bool CClientDFF::DoReplaceModel(ushort model, bool alpha)
+bool CClientDFF::ReplaceClothes(ushort)
+{
+    std::abort();
+}
+RpClump* CClientDFF::GetLoadedClump(ushort model)
 {
     auto& loaded = m_LoadedClumpInfoMap[model];
     if (!loaded.pClump)
@@ -225,7 +263,7 @@ bool CClientDFF::DoReplaceModel(ushort model, bool alpha)
         loaded.pClump = new RpClump;
         loaded.renderer = &game.renderer;
     }
-    return InstallClump(loaded.pClump, model, alpha);
+    return loaded.pClump;
 }
 #include "dff-production.inl"
 
@@ -295,5 +333,22 @@ int main()
     manager.RemoveAll();
     Check(!second && manager.IterBegin() == manager.IterEnd() && counts.reads == counts.destroyed, "session cleanup leaked or revisited a deleted DFF");
     manager.RemoveAll();
+    client.vehicles.duringRestream = {};
+    Model upgrade;
+    upgrade.m_dwModelID = 1000;
+    game.rows[1000] = &upgrade;
+    client.models.models[1000] = std::make_shared<CClientModel>();
+    CClientDFF upgradeDff(&client, 5);
+    upgrade.accepts = false;
+    Check(!upgradeDff.ReplaceModel(1000, false) && client.vehicles.upgradeRestreams == 0, "refused upgrade still restreamed vehicles");
+    upgrade.accepts = true;
+    client.objects.duringRestream = [&] { client.models.models[1000] = std::make_shared<CClientModel>(); };
+    Check(!upgradeDff.ReplaceModel(1000, false) && !upgrade.Source(), "object restream installed a DFF on a replacement registration");
+    client.objects.duringRestream = [&] { upgrade.backing = &replacement; };
+    Check(!upgradeDff.ReplaceModel(1000, false) && !upgrade.Source(), "object restream installed a DFF on a replacement model row");
+    client.objects.duringRestream = {};
+    Check(upgradeDff.ReplaceModel(1000, false) && upgrade.Source() && client.vehicles.upgradeRestreams == 1,
+          "retry failed to install and restream the upgrade");
+    Check(upgradeDff.RestoreModel(1000) && !upgrade.Source() && client.vehicles.upgradeRestreams == 2, "upgrade restore failed to restream");
     std::cout << "Passed " << checks << " DFF lifecycle checks\n";
 }

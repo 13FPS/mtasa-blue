@@ -12,6 +12,7 @@
 #include "StdInc.h"
 #include <core/CStreamingMemorySettings.h>
 #include <game/CColPoint.h>
+#include <game/CGameModelVisibleTime.h>
 #include <game/CObjectGroupPhysicalProperties.h>
 #include <game/CStreaming.h>
 #include <game/CPtrNodeSingleLinkPool.h>
@@ -1535,22 +1536,27 @@ bool CLuaEngineDefs::EngineSetModelVisibleTime(std::string strModelId, char cHou
 
 std::variant<bool, CLuaMultiReturn<char, char>> CLuaEngineDefs::EngineGetModelVisibleTime(std::string strModelId)
 {
-    uint32_t    modelId = CModelNames::ResolveModelID(strModelId);
-    CModelInfo* pModelInfo = g_pGame->GetModelInfo(modelId);
-    if (pModelInfo)
+    const auto                modelId = CModelNames::ResolveModelID(strModelId);
+    MtaGame::ModelVisibleTime time;
+    if (auto* provider = dynamic_cast<MtaGame::CGameModelVisibleTime*>(g_pGame))
     {
-        char cHourOn, cHourOff;
-        if (pModelInfo->GetTime(cHourOn, cHourOff))
+        auto*      models = m_pManager->GetModelManager();
+        const auto custom = models->FindModelByID(modelId);
+        try
         {
-            return std::tuple(cHourOn, cHourOff);
+            if (!provider->ReadModelVisibleTime(modelId, static_cast<bool>(custom), time) || models->FindModelByID(modelId) != custom)
+                return false;
         }
-        else  // Model is incompatible, don't let confuse user.
+        catch (const std::runtime_error&)
         {
-            return std::tuple(0, 24);
+            return false;
         }
     }
-
-    return false;
+    else if (auto* row = g_pGame->GetModelInfo(modelId))
+        time = MtaGame::GetModelVisibleTime(*row);
+    else
+        return false;
+    return std::tuple(time.on, time.off);
 }
 
 int CLuaEngineDefs::EngineGetModelTextures(lua_State* luaVM)

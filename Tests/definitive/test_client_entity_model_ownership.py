@@ -39,6 +39,12 @@ def main():
                 lookup = ROOT / "Client/sdk/game" / name
                 shutil.copyfile(lookup, w / name)
                 result["inputSha256"][name] = hashlib.sha256(lookup.read_bytes()).hexdigest()
+            binding = ROOT / LOGIC / "CClientModelBinding.h"
+            result["inputSha256"][binding.name] = hashlib.sha256(binding.read_bytes()).hexdigest()
+            # The fixture defines its client manager, model registry and SDK game
+            # above this include. Keep the production binding implementation.
+            body = "\n".join(line for line in binding.read_text().splitlines() if not line.startswith("#include"))
+            (w / binding.name).write_text(body + "\n")
             pieces = []
             for cls, methods in METHODS.items():
                 path = LOGIC / (cls + ".cpp")
@@ -64,6 +70,8 @@ def main():
                         end = source.index("\n}", found.end()) + 2
                         if method == "InstallClump":
                             pieces.append("#define HAS_DFF_INSTALL_CLUMP 1")
+                            if "const CClientModelBinding&" in source[found.start():source.index("\n", found.end())]:
+                                pieces.append("#define HAS_DFF_BOUND_MODEL 1")
                         pieces.append(source[found.start():end])
             (w / "EntityModelOwnership.generated.inl").write_text("\n\n".join(pieces))
             fixture = Path(__file__).with_name("ClientEntityModelOwnershipTests.cpp")

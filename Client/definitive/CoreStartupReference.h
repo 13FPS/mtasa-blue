@@ -28,6 +28,7 @@
 #include "../core/DefinitiveFrontendRuntime.h"
 #include "../core/DefinitiveLocalInputRuntime.h"
 #include "FrontendRuntimeMailbox.h"
+#include "LocalPlayerMailbox.h"
 #include "FrontendRuntimeCache.h"
 #include "FrontendAdmissionSample.h"
 
@@ -99,6 +100,8 @@ namespace deonline
         bool          CaptureFrontendMoveAnimWorkload(std::uint32_t generation, DefinitiveMoveAnimWorkload::ReportV1& output) const noexcept;
         bool          CaptureLocalInputRuntime() noexcept;
         std::uint32_t ReadLocalInputRuntime(std::uint32_t field) const noexcept;
+        bool          PublishLocalPlayer(const DefinitiveLocalPlayer::SampleV1& sample) noexcept;
+        std::uint64_t LocalPlayerReceipt() const noexcept { return localPlayerReceipt.load(std::memory_order_acquire); }
         bool          CommandFrontendRuntime(std::uint32_t generation, std::uint32_t sequence, std::uint32_t command) noexcept;
         bool          HeartbeatFrontendRuntime(std::uint32_t generation) noexcept;
         int           PollFrontendRuntime() noexcept;
@@ -136,6 +139,7 @@ namespace deonline
         void                      RunFrontendStartup(HMODULE core, const std::wstring& mtaDirectory, const std::wstring& gtaDirectory) noexcept;
         void                      PublishFrontendStartup(const FrontendStartupReport::Snapshot& report) noexcept;
         void                      RunFrontendRuntime(HMODULE core, const std::wstring& mtaDirectory, const std::wstring& gtaDirectory) noexcept;
+        bool                      DeliverLocalPlayer() noexcept;
         void                      PublishRuntime() noexcept;
         void                      FinishRuntime(HMODULE core) noexcept;
         static bool               RuntimeViewCancelled();
@@ -237,13 +241,20 @@ namespace deonline
         FrontendValueCache<DefinitiveLocalInputRuntime::Snapshot> localInputRuntimeCache;
         DefinitiveLocalInputRuntime::Snapshot                     capturedLocalInputRuntime{};
         FrontendRuntimeMailbox                                    runtimeMailbox;
-        PersistentFrontendHostLease                               runtimeHostLease;
-        FrontendRuntimeCache                                      runtimeCache;
-        FrontendRuntimeReport::Snapshot                           runtimeReport{}, capturedRuntime{};
-        FrontendRuntimeMailbox::Request                           runtimeViewRequest{};
-        std::atomic<bool>                                         runtimePublicationFault{false};
-        std::uint64_t                                             runtimeStartedAt = 0, runtimePublicationSequence = 0;
-        bool                                                      runtimeViewAvailable = false;
+        LocalPlayerMailbox                                        localPlayerMailbox;
+        std::atomic<std::uint64_t>                                localPlayerReceipt{0};
+        // Only the worker accesses this binding while its retained Core and module are alive.
+        DefinitiveFrontendRuntime::UpdateLocalPlayer localPlayerUpdate = nullptr;
+        void*                                        localPlayerCore = nullptr;
+        std::uint64_t                                localPlayerCoreGeneration = 0;
+        std::uint32_t                                deliveredLocalPlayerSequence = 0;
+        PersistentFrontendHostLease                  runtimeHostLease;
+        FrontendRuntimeCache                         runtimeCache;
+        FrontendRuntimeReport::Snapshot              runtimeReport{}, capturedRuntime{};
+        FrontendRuntimeMailbox::Request              runtimeViewRequest{};
+        std::atomic<bool>                            runtimePublicationFault{false};
+        std::uint64_t                                runtimeStartedAt = 0, runtimePublicationSequence = 0;
+        bool                                         runtimeViewAvailable = false;
         // Persistent reports never enter the historical 256-field cache.
         std::array<std::atomic<std::uint32_t>, DefinitivePersistentFrontend::FieldCount> publishedPersistentFrontend{};
         std::atomic<std::uint32_t>                                                       persistentFrontendSequence{0};

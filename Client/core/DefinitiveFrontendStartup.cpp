@@ -428,6 +428,30 @@ namespace DefinitiveFrontendStartup
             return status;
         }
 
+        Status LocalPlayerSample(std::uint64_t generation, const DefinitiveLocalPlayer::SampleV1* input, DefinitiveLocalPlayer::SampleV1* output) noexcept
+        {
+            if (!runtimeMode || !generation || generation != runtimeGeneration || (!input && !output))
+                return Status::InvalidArgument;
+            if (runtimeStopping || runtimeStopped || state[Phase] != 2 || !core)
+                return Status::Stopped;
+            const auto result = input ? core->m_DefinitiveAdapter.UpdateLocalPlayerSample(*input) : core->m_DefinitiveAdapter.ReadLocalPlayerSample(*output);
+            switch (result)
+            {
+                case mta::game_de::Status::Ok:
+                    return Status::Ok;
+                case mta::game_de::Status::Busy:
+                    return Status::Busy;
+                case mta::game_de::Status::InvalidArgument:
+                    return Status::InvalidArgument;
+                case mta::game_de::Status::WrongThread:
+                    return Status::WrongThread;
+                case mta::game_de::Status::NotInitialized:
+                    return Status::Stopped;
+                default:
+                    return Status::Failed;
+            }
+        }
+
         Status ReadRuntimeAdmission(mta::game_de::FrontendAdmissionStateV1& output) noexcept
         {
             const auto admitted = CheckLocalAdmission();
@@ -685,10 +709,15 @@ namespace DefinitiveFrontendStartup
 
         struct Operation
         {
-            bool acquired = TryAcquireSRWLockExclusive(&startupLock) != FALSE;
+            explicit Operation(bool viewAlreadyOwnsLock = false) noexcept
+                : borrowed(viewAlreadyOwnsLock), acquired(borrowed || TryAcquireSRWLockExclusive(&startupLock) != FALSE)
+            {
+            }
+            const bool borrowed;
+            const bool acquired;
             ~Operation()
             {
-                if (acquired)
+                if (acquired && !borrowed)
                     ReleaseSRWLockExclusive(&startupLock);
             }
             Status Validate(void* handle) const noexcept
@@ -944,6 +973,16 @@ namespace DefinitiveFrontendStartup
         return activeStartup->ReadRuntimeAdmission(*output);
     }
 
+    Status RuntimeLocalPlayerSample(void* handle, std::uint64_t generation, const DefinitiveLocalPlayer::SampleV1* input,
+                                    DefinitiveLocalPlayer::SampleV1* output) noexcept
+    {
+        // A visible view publishes on this owner thread under the outer operation.
+        // Only this scalar exchange borrows the lock already held by RunView.
+        Operation  operation(frontendBorrowAuthorized);
+        const auto status = operation.Validate(handle);
+        return status == Status::Ok ? activeStartup->LocalPlayerSample(generation, input, output) : status;
+    }
+
     Status ReadRuntimeMoveAnimWorkloadOwner(void* handle, std::uint32_t version, DefinitiveMoveAnimWorkload::ReportV1* output) noexcept
     {
         Operation  operation;
@@ -1125,6 +1164,14 @@ namespace DefinitiveFrontendRuntime
     Status ReadMoveAnimWorkloadOwner(void* handle, std::uint32_t version, DefinitiveMoveAnimWorkload::ReportV1* output) noexcept
     {
         return DefinitiveFrontendStartup::ReadRuntimeMoveAnimWorkloadOwner(handle, version, output);
+    }
+    Status UpdateLocalPlayerOwner(void* handle, std::uint64_t generation, const DefinitiveLocalPlayer::SampleV1* sample) noexcept
+    {
+        return DefinitiveFrontendStartup::RuntimeLocalPlayerSample(handle, generation, sample, nullptr);
+    }
+    Status ReadLocalPlayerOwner(void* handle, std::uint64_t generation, DefinitiveLocalPlayer::SampleV1* output) noexcept
+    {
+        return DefinitiveFrontendStartup::RuntimeLocalPlayerSample(handle, generation, nullptr, output);
     }
     Status PulseOwner(void* handle) noexcept
     {

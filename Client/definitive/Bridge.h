@@ -44,6 +44,13 @@ DE_BRIDGE_API std::uint32_t DE_LocalInputRuntimeStartV1();
 DE_BRIDGE_API std::uint32_t DE_LocalInputRuntimeStartPersistentV1();
 DE_BRIDGE_API int           DE_LocalInputRuntimeCaptureV1();
 DE_BRIDGE_API std::uint32_t DE_LocalInputRuntimeReadV1(std::uint32_t field);
+// The mission runtime can return one 32-bit integer per call. Field 0 is
+// the complete unsigned generation; field 1 signals permanent retirement.
+DE_BRIDGE_API std::uint32_t DE_NativeLocalPlayerGenerationV1(std::uint32_t field);
+DE_BRIDGE_API std::uint32_t DE_LocalPlayerDeliveredV1(std::uint32_t generation);
+DE_BRIDGE_API int           DE_LocalPlayerPublishV1(std::uint32_t generation, std::uint32_t sequence, std::uint32_t localPedHandle, std::uint32_t modelId,
+                                                    std::uint32_t x, std::uint32_t y, std::uint32_t z, std::uint32_t heading, std::uint32_t velocityX,
+                                                    std::uint32_t velocityY, std::uint32_t velocityZ);
 // ASI startup owns the existing worker from its dedicated native controller.
 // Reads copy one coherent Native32; Stop requests retirement without joining.
 DE_BRIDGE_API int DE_NativeFrontendStartV1(const deonline::NativeFrontendHostProtocol::RequestV1* request);

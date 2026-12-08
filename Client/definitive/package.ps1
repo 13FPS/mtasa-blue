@@ -9,7 +9,7 @@ param([ValidateSet('Diagnostic', 'Smoke', 'Online')][string]$Mode = 'Smoke',
     [ValidateSet('D3D11', 'D3D12')][string]$MtaCoreRenderRoute = 'D3D11', [switch]$MtaCoreGuiStartupReference, [switch]$MtaCoreGuiSurfaceReference, [switch]$MtaCoreGuiFrontendReference, [switch]$MtaCoreGuiFrontendInputReference, [switch]$MtaCoreGuiFrontendStartupReference, [switch]$MtaCorePersistentFrontend, [switch]$MtaCoreFrontendRuntime,
     [switch]$MtaCoreFrontendBindingPersistence, [switch]$MtaCoreFrontendNativeHost, [switch]$MtaCoreFrontendLoadedWorldAutoShow,
     [switch]$MtaCoreClockReference, [switch]$MtaCoreClockSetReference, [switch]$MtaCoreApplicationFrameReference, [switch]$MtaCoreStartupObservationReference,
-    [string]$OutputDirectory)
+    [string]$OutputDirectory, [string]$FrontendBuildReceipt)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -242,6 +242,35 @@ $corePath = Join-Path $repositoryRoot 'Bin/mta/x64/core.dll'
 $pthreadPath = Join-Path $repositoryRoot 'Bin/mta/x64/pthread.dll'
 $xmlPath = Join-Path $repositoryRoot 'Bin/server/x64/xmll.dll'
 $bindConfigPath = Join-Path $PSScriptRoot 'coreconfig.xml'
+if ($FrontendBuildReceipt) {
+    if (-not $MtaCoreFrontendRuntime) { throw 'A paired frontend build receipt requires the frontend runtime.' }
+    Assert-NoLinks $FrontendBuildReceipt
+    $receipt = Get-Content -LiteralPath $FrontendBuildReceipt -Raw | ConvertFrom-Json
+    if ($receipt.success -ne $true -or $receipt.default_projects_restored -ne $true -or
+        $receipt.guards.compilerSourcesMatched -ne $true -or $receipt.guards.recompiledObjectsLinked -ne $true) {
+        throw 'Frontend modules require a successful normal compiler and linker receipt.'
+    }
+    $sources = @($receipt.source_hashes.PSObject.Properties)
+    if (-not $sources.Count -or $receipt.source_count -ne $sources.Count) { throw 'Incomplete frontend build source list.' }
+    foreach ($source in $sources) {
+        $path = [IO.Path]::GetFullPath((Join-Path $repositoryRoot $source.Name))
+        if (-not $path.StartsWith($repositoryRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Frontend compiler input is outside the workspace.'
+        }
+        Assert-NoLinks $path
+        if ((Get-FileHash -LiteralPath $path).Hash -ne $source.Value) { throw "Frontend input has changed: $($source.Name)" }
+    }
+    $corePath, $gameDePath, $pthreadPath = foreach ($name in 'core.dll','game_de.dll','pthread.dll') {
+        $items = @($receipt.artifacts | Where-Object { [IO.Path]::GetFileName($_.saved) -eq $name })
+        if ($items.Count -ne 1) { throw "Expected one frontend artifact named $name." }
+        $item = $items[0]
+        Assert-NoLinks $item.saved
+        if ((Get-FileHash -LiteralPath $item.saved).Hash -ne $item.sha256 -or (Get-Item -LiteralPath $item.saved).Length -ne $item.bytes) {
+            throw "Frontend artifact differs from its normal build: $name"
+        }
+        $item.saved
+    }
+}
 if ($MtaCoreGuiFrontendStartupReference) {
     $bridgeExports = Get-Amd64Exports $bridgePath
     foreach ($name in @('DE_CoreGuiFrontendStartupApiVersion', 'DE_CoreGuiFrontendStartupBegin', 'DE_CoreGuiFrontendStartupCapture', 'DE_CoreGuiFrontendStartupRead',
@@ -322,12 +351,15 @@ if ($MtaCoreFrontendRuntime) {
     # staging, while historical menu-only exports remain compatibility APIs.
     foreach ($pair in @(
         @{path=$bridgePath; names=@('DE_FrontendRuntimeApiVersionV1','DE_FrontendRuntimeStartV1','DE_FrontendRuntimeCommandV1','DE_FrontendRuntimeHeartbeatV1','DE_FrontendRuntimePollV1','DE_FrontendRuntimeCaptureV1','DE_FrontendRuntimeReadV1',
+            'DE_LocalPlayerPublishV1','DE_LocalPlayerDeliveredV1',
             'DE_LocalInputRuntimeApiVersionV1','DE_LocalInputRuntimeStartV1','DE_LocalInputRuntimeCaptureV1','DE_LocalInputRuntimeReadV1')},
         @{path=$corePath; names=@('MTA_DEFrontendRuntimeApiVersion','MTA_BeginDEFrontendRuntime','MTA_ReadDEFrontendRuntime','MTA_PulseDEFrontendRuntime','MTA_RunDEFrontendRuntimeView','MTA_ShutdownDEFrontendRuntime','MTA_ReleaseDEFrontendRuntime','SetMTADirectory','SetGTADirectory',
+            'MTA_UpdateDEFrontendRuntimeLocalPlayerV1','MTA_ReadDEFrontendRuntimeLocalPlayerV1',
             'MTA_DELocalInputRuntimeApiVersion','MTA_ConfigureDELocalInputRuntime','MTA_PulseDELocalInputRuntime','MTA_ReadDELocalInputRuntime','MTA_SuspendDELocalInputRuntime','MTA_DisableDELocalInputRuntime')},
         # Retained Core must ask the same backend whether a native menu view is
         # eligible before claiming input; older trial packages remain separate.
         @{path=$gameDePath; names=@('ReadGameFrontendAdmissionV1','BeginGameFrontendInputLeaseV1','RenewGameFrontendInputLeaseV1','ReadGameFrontendInputLeaseV1','EndGameFrontendInputLeaseV1',
+            'UpdateGameLocalPlayerSampleV1','ReadGameLocalPlayerSampleV1',
             'BeginGameLocalInputLeaseV1','RenewGameLocalInputLeaseV1','ReadGameLocalInputLeaseV1','EndGameLocalInputLeaseV1')}
     )) {
         $exports = Get-Amd64Exports $pair.path
@@ -347,7 +379,7 @@ if ($MtaCoreFrontendNativeHost) {
     $exports = Get-Amd64Exports $nativeAsiPath
     if (-not $exports.Contains('InitializeASI')) { throw 'Native MTA entry lacks InitializeASI.' }
     $exports = Get-Amd64Exports $bridgePath
-    foreach ($name in @('DE_NativeFrontendStartV1','DE_NativeFrontendStopV1','DE_NativeFrontendReadV1')) {
+    foreach ($name in @('DE_NativeFrontendStartV1','DE_NativeFrontendStopV1','DE_NativeFrontendReadV1','DE_NativeLocalPlayerGenerationV1')) {
         if (-not $exports.Contains($name)) { throw "Native MTA startup export missing: $name" }
     }
 }

@@ -8,6 +8,7 @@
 #include "FrontendAdmissionSample.h"
 #include "FrontendRuntimeReport.h"
 #include "../core/DefinitiveFrontend.h"
+#include "../core/DefinitiveFrontendStartup.h"
 #include "../sdk/game/CGameFrontendAdmission.h"
 namespace deonline
 {
@@ -20,7 +21,10 @@ namespace deonline
         void Observe(const FrontendRuntimeReport::Snapshot& runtime) noexcept
         {
             namespace R = FrontendRuntimeReport;
-            if (Current(runtime) && (runtime[R::ShowAcknowledgements] || runtime[R::WorkerPhase] == static_cast<std::uint32_t>(R::Phase::Visible)))
+            // Core counts a view run only after loaded-world preflight admits it.
+            // Even a run that times out before drawing consumes this one-shot.
+            if (Current(runtime) && (runtime[R::CoreOffset + DefinitiveFrontendStartup::ViewRuns] || runtime[R::ShowAcknowledgements] ||
+                                     runtime[R::WorkerPhase] == static_cast<std::uint32_t>(R::Phase::Visible)))
                 pending = false;
         }
         bool ShouldShow(const FrontendRuntimeReport::Snapshot& runtime, const FrontendAdmissionSample::Snapshot& sample, bool focused, bool manualPending,
@@ -40,8 +44,8 @@ namespace deonline
         }
         void Submitted(const FrontendAdmissionSample::Snapshot& sample) noexcept
         {
-            // A queued Show can still defer. Only real visibility/ACK consumes
-            // intent; another try requires a newly observed sample serial.
+            // A queued Show can still defer before any view runs. A retry then
+            // requires a newly observed eligible sample.
             attemptedSerial = FrontendAdmissionSample::Pair(sample, FrontendAdmissionSample::SerialLow);
         }
 

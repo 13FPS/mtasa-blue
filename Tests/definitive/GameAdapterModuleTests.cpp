@@ -19,6 +19,7 @@
 #include <game/CGameLocalInputLease.h>
 #include <game/CGameTimeService.h>
 #include <game/CGameFrontendAdmission.h>
+#include <game/CGameLocalPlayerSample.h>
 
 #include <array>
 #include <algorithm>
@@ -176,6 +177,151 @@ namespace
         SameObservation(output, noControls);
         Check(first.value->GetCapabilities() == implementedCapabilities && first.value->GetGameInterface() == nullptr,
               "publishing controls does not enable engine input or gameplay capabilities");
+    }
+
+    void TestScriptPlayerObservation()
+    {
+        OwnerIdentity owner;
+        OwnedAdapter  adapter;
+        using Sample = DefinitiveLocalPlayer::SampleV1;
+        Check(adapter.value && adapter.value->Initialize(owner.Get()) == Status::Ok, "initialized script player observation owner");
+        Sample player;
+        player.generation = 5;
+        player.sequence = 1;
+        player.sampleAtMs = GetTickCount64();
+        player.localPedHandle = 73;
+        player.x = 2.25f;
+        player.y = -4.5f;
+        player.z = 17;
+        player.heading = 115;
+        player.velocityX = -1;
+        player.velocityY = 3;
+        player.velocityZ = 4;
+        Sample output;
+        output.sequence = 9000;
+        LocalObservation pose{};
+        const auto       read = [&] { return ReadGameLocalPlayerSampleV1(adapter.value, &output); };
+        const auto       update = [&](const Sample& value) { return UpdateGameLocalPlayerSampleV1(adapter.value, &value); };
+        Check(read() == Status::NotInitialized && output.sequence == 9000 && update(player) == Status::Ok && read() == Status::Ok &&
+                  std::memcmp(&player, &output, sizeof(player)) == 0,
+              "observed player and model zero round-trip through the same retained game module");
+        Check(adapter.value->GetLocalObservation(pose) == Status::Ok && pose.localPedHandle == player.localPedHandle && pose.sampleAtMs == player.sampleAtMs &&
+                  pose.transform.position.x == player.x && pose.transform.position.y == player.y && pose.transform.position.z == player.z &&
+                  pose.transform.heading == player.heading && pose.rawVelocity.x == player.velocityX && pose.rawVelocity.y == player.velocityY &&
+                  pose.rawVelocity.z == player.velocityZ && !pose.controllerKnownMask,
+              "ABI6 receives actual player values with no invented controller coverage");
+        auto other = player;
+        other.sequence++;
+        other.generation++;
+        Check(update(player) == Status::InvalidArgument && update(other) == Status::InvalidArgument, "reject replay and cross-session script observations");
+        other = player;
+        other.sequence++;
+        other.x = std::numeric_limits<float>::infinity();
+        Check(update(other) == Status::InvalidArgument && read() == Status::Ok && output.x == player.x,
+              "malformed pose preserves the last complete observation");
+        other = player;
+        ++other.sequence;
+        other.modelId = UINT32_MAX;
+        Check(update(other) == Status::InvalidArgument, "a missing mission model cannot become an unsigned model ID");
+        other.modelId = 285;
+        other.localPedHandle = UINT32_MAX;
+        Check(update(other) == Status::InvalidArgument, "a missing mission actor cannot become an unsigned handle");
+        other.localPedHandle = player.localPedHandle;
+        Status      foreignRead = Status::Ok, foreignUpdate = Status::Ok;
+        std::thread foreign(
+            [&]
+            {
+                foreignRead = read();
+                foreignUpdate = update(other);
+            });
+        foreign.join();
+        Check(foreignRead == Status::WrongThread && foreignUpdate == Status::WrongThread && update(other) == Status::Ok && read() == Status::Ok &&
+                  output.modelId == other.modelId && output.sequence == other.sequence,
+              "only the game owner can publish a replacement skin for the same actor");
+        other.localPedHandle = 74;
+        other.modelId = 0;
+        ++other.sequence;
+        Check(update(other) == Status::Ok && read() == Status::Ok && output.localPedHandle == 74 && output.modelId == 0,
+              "replacement actor and model are read from the same observation");
+        player = other;
+        Sample absent;
+        absent.generation = player.generation;
+        absent.sequence = ++player.sequence;
+        absent.sampleAtMs = GetTickCount64();
+        Check(update(absent) == Status::Ok && read() == Status::NotInitialized && adapter.value->GetLocalObservation(pose) == Status::NotInitialized,
+              "no-player report retires both views in the same frame");
+        player.sequence++;
+        player.modelId = 285;
+        player.sampleAtMs = GetTickCount64();
+        Check(update(player) == Status::Ok && read() == Status::Ok && output.modelId == 285, "player reappears with new model");
+        Sleep(static_cast<DWORD>(DefinitiveLocalPlayer::MaxAgeMs + 16));
+        Check(
+            adapter.value->GetLocalObservation(pose) == Status::NotInitialized && read() == Status::NotInitialized && update(player) == Status::InvalidArgument,
+            "both readers expire a stopped producer and reject its stale frame");
+        player.generation++;
+        player.sequence = 1;
+        player.sampleAtMs = GetTickCount64();
+        Check(adapter.value->Reset() == Status::Ok && update(player) == Status::Ok && read() == Status::Ok && output.generation == player.generation,
+              "reset retires source identity so a new session can restart its sequence");
+        pose.localPedHandle = 92;
+        Check(adapter.value->PublishLocalObservation(pose) == Status::Ok && read() == Status::NotInitialized &&
+                  adapter.value->GetLocalObservation(pose) == Status::Ok && pose.localPedHandle == 92,
+              "generic ABI6 publication replaces script ownership without inheriting a stale model");
+        Check(adapter.value->Shutdown() == Status::Ok && read() == Status::NotInitialized, "shutdown retires player observation");
+        Check(adapter.value->Initialize(owner.Get()) == Status::Ok && read() == Status::NotInitialized && adapter.value->Shutdown() == Status::Ok,
+              "reinitialized backend starts without the retired actor or model");
+    }
+
+    void TestPlayerRegistryContention()
+    {
+        OwnerIdentity owner;
+        OwnedAdapter  adapter;
+        Check(adapter.value && adapter.value->Initialize(owner.Get()) == Status::Ok, "initialized player provider for concurrent adapter creation");
+        DefinitiveLocalPlayer::SampleV1 sample;
+        sample.generation = sample.sequence = sample.localPedHandle = 1;
+        sample.sampleAtMs = GetTickCount64();
+        Check(UpdateGameLocalPlayerSampleV1(adapter.value, &sample) == Status::Ok, "published initial player before competing registry changes");
+        std::atomic<bool> start{false};
+        std::atomic<bool> done{false};
+        std::thread       other(
+            [&]
+            {
+                while (!start.load())
+                    std::this_thread::yield();
+                for (unsigned index = 0; index < 512; ++index)
+                {
+                    OwnedAdapter independent;
+                }
+                done.store(true);
+            });
+        bool     valid = true;
+        unsigned busy = 0;
+        start.store(true);
+        do
+        {
+            auto next = sample;
+            ++next.sequence;
+            next.sampleAtMs = GetTickCount64();
+            const auto update = UpdateGameLocalPlayerSampleV1(adapter.value, &next);
+            if (update == Status::Ok)
+                sample = next;
+            else if (update == Status::Busy)
+                ++busy;
+            else
+                valid = false;
+            DefinitiveLocalPlayer::SampleV1 output;
+            const auto                      read = ReadGameLocalPlayerSampleV1(adapter.value, &output);
+            if (read == Status::Busy)
+            {
+                ++busy;
+                valid = valid && output.sequence == 0;
+            }
+            else
+                valid = valid && read == Status::Ok && output.sequence == sample.sequence;
+        } while (!done.load());
+        other.join();
+        Check(valid && adapter.value->Shutdown() == Status::Ok, "independent adapter lifetimes can delay a frame without failing the player provider");
+        std::cout << "Retryable local-player registry collisions: " << busy << '\n';
     }
 
     void TestInvalidObservations()
@@ -2127,6 +2273,8 @@ int main(int argc, char** argv)
         TestFactoryAndLifecycle();
         TestCoverageAndIsolation();
         TestInvalidObservations();
+        TestScriptPlayerObservation();
+        TestPlayerRegistryContention();
         TestThreadOwnership();
         TestMtaInput();
         TestNativeInputRejection();

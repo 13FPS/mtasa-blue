@@ -34,6 +34,8 @@ namespace
                 return "NotInitialized";
             case Status::Unsupported:
                 return "Unsupported";
+            case Status::Busy:
+                return "Busy";
         }
         return "UnknownStatus";
     }
@@ -166,6 +168,8 @@ bool CGameAdapterModule::Start(CCoreInterface* owner, const std::wstring& absolu
     }
     resolveClock(m_gameTimeRead, "ReadGameTimeStateV1");
     resolveClock(m_frontendAdmissionRead, "ReadGameFrontendAdmissionV1");
+    resolveClock(m_localPlayerUpdate, "UpdateGameLocalPlayerSampleV1");
+    resolveClock(m_localPlayerRead, "ReadGameLocalPlayerSampleV1");
     resolveClock(m_moveAnimBegin, "BeginGameMoveAnimWorkloadV1");
     resolveClock(m_moveAnimRenew, "RenewGameMoveAnimWorkloadV1");
     resolveClock(m_moveAnimRead, "ReadGameMoveAnimWorkloadV1");
@@ -483,6 +487,26 @@ bool CGameAdapterModule::Reset()
 bool CGameAdapterModule::PublishLocalObservation(const mta::game_de::LocalObservation& observation)
 {
     return RequireOwnerThread("PublishLocalObservation") && RecordStatus(m_adapter->PublishLocalObservation(observation), "PublishLocalObservation");
+}
+
+mta::game_de::Status CGameAdapterModule::UpdateLocalPlayerSample(const DefinitiveLocalPlayer::SampleV1& sample) noexcept
+{
+    using mta::game_de::Status;
+    if (!m_adapter)
+        return Status::NotInitialized;
+    if (m_ownerThread != GetCurrentThreadId())
+        return Status::WrongThread;
+    return m_localPlayerUpdate && m_localPlayerRead ? m_localPlayerUpdate(m_adapter, &sample) : Status::Unsupported;
+}
+
+mta::game_de::Status CGameAdapterModule::ReadLocalPlayerSample(DefinitiveLocalPlayer::SampleV1& output) noexcept
+{
+    using mta::game_de::Status;
+    if (!m_adapter)
+        return Status::NotInitialized;
+    if (m_ownerThread != GetCurrentThreadId())
+        return Status::WrongThread;
+    return m_localPlayerUpdate && m_localPlayerRead ? m_localPlayerRead(m_adapter, &output) : Status::Unsupported;
 }
 
 bool CGameAdapterModule::GetLocalObservation(mta::game_de::LocalObservation& observation)
@@ -2143,6 +2167,8 @@ void CGameAdapterModule::Stop() noexcept
     m_constructorPreparationRead = nullptr;
     m_gameTimeRead = nullptr;
     m_frontendAdmissionRead = nullptr;
+    m_localPlayerUpdate = nullptr;
+    m_localPlayerRead = nullptr;
     m_renderEndpointReaderV2 = nullptr;
     m_renderSetupReaderV1 = nullptr;
     m_renderRootsReaderV1 = nullptr;

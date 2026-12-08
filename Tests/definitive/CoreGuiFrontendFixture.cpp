@@ -17,7 +17,7 @@
 
 namespace
 {
-    bool                                            mta = false, gta = false;
+    bool                                            mtaDirectorySet = false, gta = false;
     bool                                            coreOwnedInput = false;
     DefinitiveInputReference::CancelCallback        cancel = nullptr;
     DefinitiveInputReference::PublishCallback       publish = nullptr;
@@ -294,7 +294,7 @@ extern "C" __declspec(dllexport) std::uint32_t MTA_ReadDEStartupState(std::uint3
 }
 extern "C" __declspec(dllexport) void SetMTADirectory(const wchar_t* value, std::size_t size)
 {
-    mta = value && size;
+    mtaDirectorySet = value && size;
 }
 extern "C" __declspec(dllexport) void SetGTADirectory(const wchar_t* value, std::size_t size)
 {
@@ -335,7 +335,7 @@ extern "C" __declspec(dllexport) int InitializeCore()
 {
     if (Mode() >= 200)
         LogStartup('I');
-    if (!mta)
+    if (!mtaDirectorySet)
         return 3;
     if (!gta)
         return 4;
@@ -356,7 +356,7 @@ extern "C" __declspec(dllexport) std::uint32_t MTA_DEFrontendStartupApiVersion()
 extern "C" __declspec(dllexport) void* MTA_BeginDEFrontendStartup(std::uint32_t version) noexcept(false)
 {
     LogStartup('B');
-    if (!mta || !gta || version != 1 || Mode() == 202)
+    if (!mtaDirectorySet || !gta || version != 1 || Mode() == 202)
         return nullptr;
     if (Mode() == 220)
         throw std::runtime_error("controlled Begin throw with unknown ownership");

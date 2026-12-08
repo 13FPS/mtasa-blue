@@ -34,6 +34,10 @@ int main()
         check(lease.Fresh(first, 100) && lease.Fresh(first, 199), "fresh strictly inside one-second budget");
         check(!lease.Heartbeat(8, first, 200) && !lease.Heartbeat(7, first + 1, 200), "foreign owner and wrong generation cannot renew");
         check(lease.Fresh(first, 200), "invalid caller does not revoke valid owner");
+        check(lease.AllowsPublication(7, first, 210) && lease.Fresh(first, 200), "a producer sampled later cannot revoke the worker's lease");
+        check(lease.AllowsPublication(7, first, 190) && lease.Fresh(first, 200), "a delayed producer cannot move the worker's clock backward");
+        check(!lease.AllowsPublication(8, first, 210) && !lease.AllowsPublication(7, first + 1, 210) && !lease.AllowsPublication(7, first, 1100),
+              "publications cannot claim or extend an expired lease");
         check(lease.Heartbeat(7, first, 201) && lease.Fresh(first, 200), "host-ahead sample does not manufacture worker rollback");
         check(lease.Fresh(first, 1099), "observer remains fresh late inside initial budget");
         check(lease.Heartbeat(7, first, 1000) && lease.Fresh(first, 1999), "host alone extends deadline");

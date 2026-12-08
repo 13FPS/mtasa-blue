@@ -1058,6 +1058,48 @@ namespace
 
 #include "CoreFrontendBindingPersistenceHost.h"
 
+    void CheckRuntimePlayer(Owned& owned, std::uint64_t generation)
+    {
+        using Status = Frontend::Status;
+        using Sample = DefinitiveLocalPlayer::SampleV1;
+        const auto update = Export<Runtime::UpdateLocalPlayer>(owned.core, "MTA_UpdateDEFrontendRuntimeLocalPlayerV1");
+        const auto read = Export<Runtime::ReadLocalPlayer>(owned.core, "MTA_ReadDEFrontendRuntimeLocalPlayerV1");
+        Sample     player;
+        player.generation = 37;
+        player.sequence = 12;
+        player.localPedHandle = 301;
+        player.modelId = 7;
+        player.x = -23.5f;
+        player.y = 80;
+        player.z = 6.25f;
+        player.heading = 102;
+        player.velocityX = -1;
+        player.velocityY = 3;
+        player.velocityZ = 2;
+        player.sampleAtMs = GetTickCount64();
+        Sample result;
+        result.sequence = 1234;
+        Check(read(owned.startup, generation, &result) == Status::Stopped && result.sequence == 1234 &&
+                  update(owned.startup, generation + 1, &player) == Status::InvalidArgument && update(nullptr, generation, &player) == Status::InvalidArgument,
+              "retained runtime rejects absent player and stale Core generation without publishing");
+        auto        foreign = Status::Ok;
+        std::thread other([&] { foreign = update(owned.startup, generation, &player); });
+        other.join();
+        Check(foreign == Status::WrongThread && update(owned.startup, generation, &player) == Status::Ok &&
+                  read(owned.startup, generation, &result) == Status::Ok && std::memcmp(&result, &player, sizeof(player)) == 0,
+              "worker on the retained Core publishes and reads the whole player from its actual game_de.dll");
+        player.sequence--;
+        Check(update(owned.startup, generation, &player) == Status::InvalidArgument && read(owned.startup, generation, &result) == Status::Ok &&
+                  result.sequence == 12,
+              "older script frame cannot overwrite the current player");
+        Sample cleared;
+        cleared.generation = player.generation;
+        cleared.sequence = 13;
+        cleared.sampleAtMs = GetTickCount64();
+        Check(update(owned.startup, generation, &cleared) == Status::Ok && read(owned.startup, generation, &result) == Status::Stopped,
+              "no player clears the retained Core value immediately");
+    }
+
     void RuntimeSessionCase(Owned& owned, const std::filesystem::path& root, const std::wstring& mode, Startup::Snapshot& startup, Frontend::Snapshot& frontend,
                             const char* expectedForward, bool persistenceRestart = false)
     {
@@ -1083,6 +1125,8 @@ namespace
         owned.startup = owned.beginRuntime(1);
         Check(owned.startup != nullptr, "runtime publishes the same completed Core owner even on partial preparation failure");
         const auto initial = RuntimeState(owned);
+        if (mode == L"runtime")
+            CheckRuntimePlayer(owned, RuntimePair(initial, Runtime::SessionGenerationLow));
         GameTimeArguments(owned);
         GameTimeUnavailable(owned, initial[Startup::Phase] == 2 ? mta::game_de::Status::Unsupported : mta::game_de::Status::NotInitialized);
         const auto localState = [&]
@@ -1431,6 +1475,14 @@ namespace
         Check(owned.pulseRuntime(owned.startup) == Frontend::Status::Stopped && owned.runRuntimeView(owned.startup, &request) == Frontend::Status::Stopped &&
                   !cancelCalls && !publishCalls && !heartbeatCalls,
               "stopped runtime cannot reopen a native view or renew a host lease");
+        DefinitiveLocalPlayer::SampleV1 playerSentinel;
+        playerSentinel.sequence = 20;
+        const auto playerGeneration = RuntimePair(initial, Runtime::SessionGenerationLow);
+        const auto readPlayer = Export<Runtime::ReadLocalPlayer>(owned.core, "MTA_ReadDEFrontendRuntimeLocalPlayerV1");
+        const auto updatePlayer = Export<Runtime::UpdateLocalPlayer>(owned.core, "MTA_UpdateDEFrontendRuntimeLocalPlayerV1");
+        Check(readPlayer(owned.startup, playerGeneration, &playerSentinel) == Frontend::Status::Stopped && playerSentinel.sequence == 20 &&
+                  updatePlayer(owned.startup, playerGeneration, &playerSentinel) == Frontend::Status::Stopped,
+              "shutdown retires player reads and writes before the runtime handle is released");
         if (persistence)
             BindingPersistenceOwnerRefused(owned, root, Frontend::Status::Stopped,
                                            "stopped actual runtime cannot opt in or reload a binding file after service retirement");
@@ -1446,6 +1498,9 @@ namespace
         Check(owned.releaseRuntime(owned.startup) == Frontend::Status::Ok, "release stopped actual runtime Core once all borrowed owners retired");
         owned.startup = nullptr;
         GameTimeStale(owned, stale);
+        Check(readPlayer(stale, playerGeneration, &playerSentinel) == Frontend::Status::InvalidArgument && playerSentinel.sequence == 20 &&
+                  updatePlayer(stale, playerGeneration, &playerSentinel) == Frontend::Status::InvalidArgument,
+              "released runtime handle cannot access a new player's observation");
         Check(owned.readRuntime(stale, sentinel.data(), 64) == Frontend::Status::InvalidArgument && sentinel == unchanged &&
                   owned.releaseRuntime(stale) == Frontend::Status::InvalidArgument,
               "stale runtime identity preserves output and cannot release another Core");

@@ -440,7 +440,7 @@ int wmain(int argc, wchar_t** argv)
             Check(worker.ReadGuiFrontendControl(ControlField::Revoked) && !worker.ReadGuiFrontendControl(ControlField::Fresh),
                   "detachment revokes input permission");
             if (mode != 6)
-                Check(worker.RestoreGuiFrontendControl(generation), "script proves restoration while GPU publication still busy");
+                Until([&] { return worker.RestoreGuiFrontendControl(generation); }, "script proves restoration while GPU publication still busy");
             SRWLOCK* controlLock = nullptr;
             if (mode == 8)
             {

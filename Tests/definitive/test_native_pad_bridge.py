@@ -92,6 +92,9 @@ def main():
         "DE_LocalInputRuntimeStartV1": (ctypes.c_uint32, []),
         "DE_LocalInputRuntimeCaptureV1": (ctypes.c_int, []),
         "DE_LocalInputRuntimeReadV1": (ctypes.c_uint32, [ctypes.c_uint32]),
+        "DE_LocalPlayerPublishV1": (ctypes.c_int, [ctypes.c_uint32] * 11),
+        "DE_NativeLocalPlayerGenerationV1": (ctypes.c_uint32, [ctypes.c_uint32]),
+        "DE_LocalPlayerDeliveredV1": (ctypes.c_uint32, [ctypes.c_uint32]),
     }
     for name, (result, arguments) in signatures.items():
         function = getattr(bridge, name)
@@ -120,6 +123,12 @@ def main():
     check(bridge.DE_LocalInputRuntimeApiVersionV1() == 1, "Local input uses an additive API1")
     check(bridge.DE_LocalInputRuntimeStartV1() == 0, "Wrong host cannot start configured local input")
     check(bridge.DE_LocalInputRuntimeCaptureV1() == 0, "Wrong host has no local-input owner snapshot")
+    check(bridge.DE_LocalPlayerPublishV1(1, 1, 42, 0, *([0] * 7)) == 0,
+          "Wrong host cannot submit a local player to the Core worker")
+    check(all(bridge.DE_NativeLocalPlayerGenerationV1(field) == 0 for field in (0, 1, 0xffffffff)),
+          "An unopened host has neither a generation nor a retirement signal")
+    check(all(bridge.DE_LocalPlayerDeliveredV1(generation) == 0 for generation in (0, 1, 0xffffffff)),
+          "An unopened host must not acknowledge samples")
     for component in (*range(32), 32, 0xFFFFFFFF):
         check(bridge.DE_LocalInputRuntimeReadV1(component) == 0,
               "Wrong host cannot manufacture a local-input publication")

@@ -504,6 +504,27 @@ extern "C" __declspec(dllexport) std::uint32_t MTA_DEFrontendRuntimeApiVersion()
 {
     return Setting(L"MTA_CORE_FIXTURE_RUNTIME_MODE") == 8 ? 2u : 1u;
 }
+extern "C" __declspec(dllexport) DefinitiveFrontendRuntime::Status MTA_UpdateDEFrontendRuntimeLocalPlayerV1(void* handle, std::uint64_t coreGeneration,
+                                                                                                            const DefinitiveLocalPlayer::SampleV1* sample)
+{
+    using Status = DefinitiveFrontendRuntime::Status;
+    if (handle != &runtimeOwner || coreGeneration != runtimeOwner[DefinitiveFrontendRuntime::SessionGenerationLow] || !counters ||
+        static_cast<DWORD>(counters[0]) != GetCurrentThreadId() || !sample || !DefinitiveLocalPlayer::IsValidSample(*sample))
+        return Status::InvalidArgument;
+    if (sample->localPedHandle && (sample->localPedHandle != 42 || sample->modelId != 0 || sample->x != -12.5f || sample->y != 3 || sample->z != 7 ||
+                                   sample->heading != 270 || sample->velocityX != -1 || sample->velocityY != 0.25f || sample->velocityZ != 8))
+        return Status::InvalidArgument;
+    if (Setting(L"MTA_CORE_FIXTURE_PLAYER_BUSY"))
+    {
+        const auto observed = Event(L"MTA_CORE_FIXTURE_MOVEMENT_RELEASE", EVENT_MODIFY_STATE);
+        if (!observed)
+            return Status::Failed;
+        SetEvent(observed);
+        CloseHandle(observed);
+        return Status::Busy;
+    }
+    return Status::Ok;
+}
 extern "C" __declspec(dllexport) void* MTA_BeginDEFrontendRuntime(std::uint32_t version)
 {
     namespace C = DefinitiveFrontendRuntime;
@@ -824,6 +845,33 @@ extern "C"
         // cases prove that Stopped alone never authorizes a retry or teardown.
         runtimeOwner[S::ExactImageBound] = 1;
         runtimeOwner[S::CapabilitiesLow] |= 64;
+        if (admission == 7 || admission == 8)
+        {
+            namespace G = DefinitiveGuiStartupReference;
+            namespace W = DefinitiveGuiSurfaceReference;
+            namespace I = DefinitiveGuiFrontendInputReference;
+            P::Snapshot sample{};
+            sample[G::Version] = sample[P::PersistentVersion] = 1;
+            sample[G::Phase] = 2;
+            sample[G::Reason] = static_cast<std::uint32_t>(G::StopReason::NativeError);
+            sample[G::NativeFailureReason] = 8;  // Renderer observation time budget.
+            sample[G::DeviceAcquired] = admission == 8;
+            sample[G::ObserverStarted] = sample[G::ObserverEnded] = sample[G::GuiPrepared] = 1;
+            sample[G::CleanupComplete] = sample[G::GuiCleanupComplete] = sample[I::NativeEnded] = 1;
+            sample[W::WindowCleanupComplete] = sample[W::CompositionCleanupComplete] = sample[W::ClassUnregistered] = 1;
+            sample[P::SessionGenerationLow] = static_cast<std::uint32_t>(request->generation);
+            sample[P::HostLeaseFresh] = sample[I::InteractionVersion] = 1;
+            sample[P::HostHeartbeatBudgetMs] = 1000;
+            sample[P::NativeHeartbeatBudgetMs] = 500;
+            sample[P::StopReason] = static_cast<std::uint32_t>(P::Stop::Fault);
+            ++runtimeOwner[S::ViewRuns];
+            runtimeOwner[S::LastViewCleanupComplete] = 1;
+            runtimeOwner[S::LastFailure] = static_cast<std::uint32_t>(S::Failure::View);
+            runtimeOwner[C::LastFailure] = static_cast<std::uint32_t>(C::Failure::View);
+            Call(50);
+            request->publish(sample.data(), P::FieldCount);
+            return DefinitiveFrontend::Status::Failed;
+        }
         if (admission == 3)
             ++runtimeOwner[C::ViewGenerationLow];
         if (admission == 6)

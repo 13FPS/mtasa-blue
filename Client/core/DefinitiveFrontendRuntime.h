@@ -9,6 +9,7 @@
 #include "DefinitivePersistentFrontend.h"
 #include "DefinitiveMoveAnimWorkload.h"
 #include <game/CGameFrontendAdmission.h>
+#include <core/DefinitiveLocalPlayerSample.h>
 
 namespace DefinitiveFrontendRuntime
 {
@@ -86,6 +87,8 @@ namespace DefinitiveFrontendRuntime
     // or input borrower; a failed observation never publishes stale eligibility.
     using ReadAdmission = Status (*)(void*, mta::game_de::FrontendAdmissionStateV1*);
     using ReadMoveAnimWorkload = Status (*)(void*, std::uint32_t, DefinitiveMoveAnimWorkload::ReportV1*);
+    using UpdateLocalPlayer = Status (*)(void*, std::uint64_t coreGeneration, const DefinitiveLocalPlayer::SampleV1*);
+    using ReadLocalPlayer = Status (*)(void*, std::uint64_t coreGeneration, DefinitiveLocalPlayer::SampleV1*);
     using Pulse = Status (*)(void*);
     // Stopped with no publication and an unchanged, completely hidden owner
     // also denotes a qualified context deferral before a view is attached.
@@ -103,6 +106,8 @@ namespace DefinitiveFrontendRuntime
     Status ReadOwner(void* handle, std::uint32_t* output, std::uint32_t count) noexcept;
     Status ReadAdmissionOwner(void* handle, mta::game_de::FrontendAdmissionStateV1* output) noexcept;
     Status ReadMoveAnimWorkloadOwner(void* handle, std::uint32_t version, DefinitiveMoveAnimWorkload::ReportV1* output) noexcept;
+    Status UpdateLocalPlayerOwner(void* handle, std::uint64_t coreGeneration, const DefinitiveLocalPlayer::SampleV1* sample) noexcept;
+    Status ReadLocalPlayerOwner(void* handle, std::uint64_t coreGeneration, DefinitiveLocalPlayer::SampleV1* output) noexcept;
     Status PulseOwner(void* handle) noexcept;
     Status RunViewOwner(void* handle, const DefinitivePersistentFrontend::RequestV1* request) noexcept;
     Status ShutdownOwner(void* handle) noexcept;

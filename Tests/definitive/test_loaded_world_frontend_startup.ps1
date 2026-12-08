@@ -94,7 +94,7 @@ try{
     $pinned=@(@{source=$CoreDll;name='core.dll';sha=$ExpectedCoreSha256},@{source=$GameDeDll;name='game_de.dll';sha=$ExpectedGameDeSha256},
         @{source=$PthreadDll;name='pthread.dll';sha=$ExpectedPthreadSha256},@{source=$XmllDll;name='xmll.dll';sha=$ExpectedXmllSha256})
     foreach($item in $pinned){$item.source=(Resolve-Path -LiteralPath $item.source).Path;if((Sha $item.source) -ne $item.sha.ToLowerInvariant()){throw "Normal artifact pin differs: $($item.name)"};$record.artifacts+=@([ordered]@{source=$item.source;name=$item.name;sha256=(Sha $item.source)})}
-    $modes=@('loaded-world-intent','loaded-world-host-legacy','loaded-world-host-gates','loaded-world-host-manual','loaded-world-host-stop','loaded-world-host-missing')
+    $modes=@('loaded-world-intent','loaded-world-host-legacy','loaded-world-host-gates','loaded-world-host-manual','loaded-world-host-stop','loaded-world-host-missing','loaded-world-host-timeout')
     foreach($mode in $modes){
         $directory=Join-Path $outputRoot $mode;[IO.Directory]::CreateDirectory($directory)|Out-Null
         Copy-Item -LiteralPath $hostExecutable -Destination (Join-Path $directory 'SanAndreas.exe')
@@ -119,11 +119,11 @@ try{
     $record.localeCatalog=@{source=$catalogSource;path=$catalogDestination;sha256=(Sha $catalogSource)}
     RunHost 'actual-loaded-world-admission' $actual @($actual,'actual-loaded-world-admission')
     $record.loadedWorldStartupIntentTested=@($record.runs|Where-Object{$_.name -eq 'loaded-world-intent'}).Count -eq 1
-    $record.loadedWorldAutoHostRouteTested=@($record.runs|Where-Object{$_.name -in @('loaded-world-host-gates','loaded-world-host-manual','loaded-world-host-stop','loaded-world-host-missing')}).Count -eq 4
+    $record.loadedWorldAutoHostRouteTested=@($record.runs|Where-Object{$_.name -in @('loaded-world-host-gates','loaded-world-host-manual','loaded-world-host-stop','loaded-world-host-missing','loaded-world-host-timeout')}).Count -eq 5
     $record.loadedWorldManualCompatibilityTested=@($record.runs|Where-Object{$_.name -eq 'loaded-world-host-legacy'}).Count -eq 1
     $record.loadedWorldActualCoreAdmissionTested=@($record.runs|Where-Object{$_.name -eq 'actual-loaded-world-admission' -and $_.summary.actual_mode}).Count -eq 1
     $record.loadedWorldLegacyReportsPreserved=$record.loadedWorldActualCoreAdmissionTested -and $record.loadedWorldAutoHostRouteTested
-    $record.success=$record.runs.Count -eq 7 -and $record.loadedWorldStartupIntentTested -and $record.loadedWorldAutoHostRouteTested -and $record.loadedWorldManualCompatibilityTested -and $record.loadedWorldActualCoreAdmissionTested -and $record.loadedWorldLegacyReportsPreserved
+    $record.success=$record.runs.Count -eq 8 -and $record.loadedWorldStartupIntentTested -and $record.loadedWorldAutoHostRouteTested -and $record.loadedWorldManualCompatibilityTested -and $record.loadedWorldActualCoreAdmissionTested -and $record.loadedWorldLegacyReportsPreserved
 }catch{$record.failure=$_.Exception.ToString();$record.success=$false}
 finally{
     foreach($name in $previous.Keys){[Environment]::SetEnvironmentVariable($name,$previous[$name],'Process')}

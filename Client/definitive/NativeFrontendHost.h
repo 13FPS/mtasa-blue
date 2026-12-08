@@ -4,6 +4,7 @@
  *****************************************************************************/
 #pragma once
 
+#include "LocalPlayerMailbox.h"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -91,9 +92,11 @@ namespace deonline
     {
     public:
         NativeFrontendHost(CoreStartupReference& runtime, std::atomic<DWORD>& controllerThread) noexcept;
-        bool Start(const void* moduleAddress, const NativeFrontendHostProtocol::RequestV1& request) noexcept;
-        bool Stop() noexcept;
-        bool Read(std::uint32_t* output, std::uint32_t count) const noexcept;
+        bool         Start(const void* moduleAddress, const NativeFrontendHostProtocol::RequestV1& request) noexcept;
+        bool         Stop() noexcept;
+        bool         Read(std::uint32_t* output, std::uint32_t count) const noexcept;
+        std::int64_t LocalPlayerGeneration() const noexcept { return stopRequested.load() ? -1 : playerGeneration.load(); }
+        bool         PublishLocalPlayer(const DefinitiveLocalPlayer::SampleV1& sample) noexcept;
 
     private:
         static unsigned __stdcall                                                      ThreadMain(void* context) noexcept;
@@ -104,6 +107,9 @@ namespace deonline
         CoreStartupReference&                                                          runtime;
         std::atomic<DWORD>&                                                            controllerThread;
         std::atomic<bool>                                                              started{false}, stopRequested{false};
+        LocalPlayerMailbox                                                             scriptPlayer;
+        std::atomic<DWORD>                                                             scriptPlayerThread{0};
+        std::atomic<std::int64_t>                                                      playerGeneration{0};
         const void*                                                                    moduleAddress = nullptr;
         NativeFrontendHostProtocol::Snapshot                                           report{}, logged{};
         std::array<std::atomic<std::uint32_t>, NativeFrontendHostProtocol::FieldCount> published{};

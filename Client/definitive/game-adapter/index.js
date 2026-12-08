@@ -168,13 +168,6 @@ function runAdapter() {
     if (typeof GAIT_ROOT_LOCK !== 'boolean' || (GAIT_ROOT_LOCK && MODE !== 'online'))
         throw new Error('Animation root lock requires opt-in Online mode');
     if (HOST !== 'sa_unreal') throw new Error('This adapter requires the San Andreas Definitive Edition host');
-    if (MTA_CORE_FRONTEND_NATIVE_HOST) {
-        // InitializeASI owns the controller and existing Core worker. Even a
-        // delayed CLEO resumption must never start a competing script owner.
-        emit({ event: 'adapter_native_frontend_host_selected', mode: MODE,
-            binding_persistence: MTA_CORE_FRONTEND_BINDING_PERSISTENCE, network_active: false, full_mta_ready: false });
-        return;
-    }
     const runtimeVersion = String(CLEO.version).split(/[.-]/).map(Number);
     if (runtimeVersion.length < 3 || !runtimeVersion.slice(0, 3).every(value => Number.isInteger(value) && value >= 0) || runtimeVersion[0] < 1 ||
         (runtimeVersion[0] === 1 && (runtimeVersion[1] < 5 || (runtimeVersion[1] === 5 && runtimeVersion[2] < 1))))
@@ -189,6 +182,26 @@ function runAdapter() {
     // Reject older definitions before activation reads, DLL access, or CJ reads.
     if ((INPUT_REFERENCE || MTA_NATIVE_PAD_REFERENCE || MTA_NATIVE_MOVEMENT_TRIAL || MTA_CORE_STARTUP_REFERENCE || MTA_CORE_INPUT_REFERENCE || MTA_CORE_MOVEMENT_REFERENCE || MTA_CORE_RENDER_REFERENCE || MTA_CORE_GUI_STARTUP_REFERENCE || MTA_CORE_GUI_SURFACE_REFERENCE || MTA_CORE_GUI_FRONTEND_REFERENCE || MTA_CORE_GUI_FRONTEND_INPUT_REFERENCE || MTA_CORE_GUI_FRONTEND_STARTUP_REFERENCE || MTA_CORE_PERSISTENT_FRONTEND || MTA_CORE_FRONTEND_RUNTIME || MTA_CORE_CLOCK_REFERENCE || MTA_CORE_CLOCK_SET_REFERENCE || MTA_CORE_APPLICATION_FRAME_REFERENCE || MTA_CORE_STARTUP_OBSERVATION_REFERENCE) && definitionVersion < 0.500)
         throw new Error('Native input reference requires SA Unreal API definitions 0.500 or newer');
+
+    if (MTA_CORE_FRONTEND_NATIVE_HOST) {
+        emit({ event: 'adapter_native_frontend_host_selected', mode: MODE,
+            binding_persistence: MTA_CORE_FRONTEND_BINDING_PERSISTENCE, network_active: false, full_mta_ready: false });
+        wait(0);
+        const { bind } = openBridge();
+        const current = bind('DE_NativeLocalPlayerGenerationV1', 'X64U32');
+        let generation = 0, publish = null;
+        while (true) {
+            const next = current(0);
+            if (!Number.isInteger(next) || next < 0 || next > 0xffffffff) throw new Error('Invalid native player session');
+            if (!next && current(1)) return;
+            if (next && next !== generation) {
+                generation = next;
+                publish = localPlayerPublisher(bind);
+            }
+            if (next) publish(generation);
+            wait(50);
+        }
+    }
 
     const stopKey = 'Ctrl+Shift+End';
     // This separately validated read-only mode must also observe the native
@@ -294,21 +307,10 @@ function runAdapter() {
             wait(MTA_CORE_STARTUP_OBSERVATION_REFERENCE ? 0 : 50);
         }
     }
-    if (!Memory.Fn || typeof DataView !== 'function')
-        throw new Error('CLEO x64 memory helpers are unavailable');
-
     // These startup-only markers locate the last boundary reached in a
     // recovered log. They do not add per-frame logging or claim that a GPU
     // timeout is caused by whichever phase happens to be last.
-    enterPhase('bridge_load');
-    const library = DynamicLibrary.Load('./de_client_bridge.dll');
-    if (!library) throw new Error('The standalone x64 bridge could not be loaded');
-    enterPhase('bridge_loaded');
-    const bind = (name, method = 'X64I32') => {
-        const address = library.getProcedure(name);
-        if (!Number.isSafeInteger(address) || address <= 0) throw new Error('Missing bridge procedure: ' + name);
-        return Memory.Fn[method](address, false);
-    };
+    const { library, bind } = openBridge();
     const apiVersion = bind('DE_ApiVersion', 'X64U32');
     const checkBuild = bind('DE_CheckGameBuild');
     const bindRuntime = bind('DE_BindRuntime');
@@ -2198,6 +2200,101 @@ function validateMtaLocalInputRuntimeSample(values) {
     return values;
 }
 
+function openBridge() {
+    if (!Memory.Fn || typeof DataView !== 'function') throw new Error('CLEO x64 memory helpers are unavailable');
+    enterPhase('bridge_load');
+    const library = DynamicLibrary.Load('./de_client_bridge.dll');
+    if (!library) throw new Error('The standalone x64 bridge could not be loaded');
+    enterPhase('bridge_loaded');
+    const bind = (name, method = 'X64I32') => {
+        const address = library.getProcedure(name);
+        if (!Number.isSafeInteger(address) || address <= 0) throw new Error('Missing bridge procedure: ' + name);
+        return Memory.Fn[method](address, false);
+    };
+    return { library, bind };
+}
+
+function readLocalPlayerWords(floatWord) {
+    try {
+        if (!native('IS_PLAYER_PLAYING', 0)) return null;
+        const handle = native('GET_PLAYER_CHAR', 0);
+        if (!Number.isInteger(handle) || handle <= 0 || handle > 0x7fffffff || !native('DOES_CHAR_EXIST', handle)) return null;
+        const model = native('GET_CHAR_MODEL', handle);
+        if (!Number.isInteger(model) || model < 0 || model > 0x7fffffff) return null;
+        const position = native('GET_CHAR_COORDINATES', handle);
+        const heading = native('GET_CHAR_HEADING', handle);
+        const velocity = native('GET_CHAR_VELOCITY', handle);
+        const values = [position.x, position.y, position.z, heading, velocity.x, velocity.y, velocity.z];
+        if (!values.every(value => Number.isFinite(value) && Number.isFinite(Math.fround(value)))) return null;
+        // A player or skin replacement invalidates the entire observation.
+        if (!native('IS_PLAYER_PLAYING', 0) || native('GET_PLAYER_CHAR', 0) !== handle ||
+            !native('DOES_CHAR_EXIST', handle) || native('GET_CHAR_MODEL', handle) !== model) return null;
+        return [handle, model, ...values.map(value => {
+            floatWord.setFloat32(0, value, true);
+            return floatWord.getInt32(0, true);
+        })];
+    } catch (_) {
+        // A mission query can become unavailable between two reads.
+        return null;
+    }
+}
+
+function localPlayerPublisher(bind, optional = false) {
+    let publish, delivered;
+    try {
+        publish = bind('DE_LocalPlayerPublishV1');
+        delivered = bind('DE_LocalPlayerDeliveredV1', 'X64U32');
+    } catch (error) {
+        if (optional) return null;
+        throw error;
+    }
+    const floatWord = new DataView(new ArrayBuffer(4));
+    const pending = new Map();
+    let sequence = 0, lastPublication = null, lastDelivery = null;
+    let lastReceipt = 0, firstDelivery = null, sustained = false;
+    return generation => {
+        const receipt = delivered(generation | 0);
+        if (!Number.isInteger(receipt) || receipt < 0 || receipt > 0xffffffff) throw new Error('Invalid local player delivery receipt');
+        const received = receipt > lastReceipt ? pending.get(receipt) : null;
+        lastReceipt = Math.max(lastReceipt, receipt);
+        if (received) {
+            const at = Date.now();
+            const available = received.handle !== 0;
+            if (received.key !== lastDelivery) {
+                emit({ event: 'frontend_local_player_delivered', generation, sequence: receipt, delivered_at_ms: at,
+                    available, local_ped_handle: received.handle, model_id: received.model });
+                lastDelivery = received.key;
+            }
+            if (!available) firstDelivery = null;
+            else if (!sustained && Number.isSafeInteger(at) && at >= 0) {
+                if (!firstDelivery) firstDelivery = { sequence: receipt, at };
+                else if (received.publishedAt - firstDelivery.at >= 60000 && at >= received.publishedAt) {
+                    emit({ event: 'frontend_local_player_sustained_delivery', generation, first_sequence: firstDelivery.sequence,
+                        first_delivered_at_ms: firstDelivery.at, sequence: receipt, published_at_ms: received.publishedAt,
+                        delivered_at_ms: at, available, local_ped_handle: received.handle, model_id: received.model });
+                    sustained = true;
+                }
+            }
+        }
+        sequence = Math.max(sequence, receipt); // Allow a reloaded script to resume the same generation.
+        if (sequence === 0xffffffff) throw new Error('Local player sample sequence exhausted');
+        const words = readLocalPlayerWords(floatWord);
+        const publishedAt = Date.now();
+        const accepted = publish(generation | 0, ++sequence | 0, ...(words || [0, 0, 0, 0, 0, 0, 0, 0, 0]));
+        if (accepted !== 0 && accepted !== 1) throw new Error('Invalid local player publication status');
+        const status = accepted === 0 ? 'rejected' : words ? 'observed' : 'unavailable';
+        if (status !== lastPublication) {
+            emit({ event: 'frontend_local_player_publication', generation, sequence, status });
+            lastPublication = status;
+        }
+        if (accepted) {
+            const handle = words ? words[0] : 0, model = words ? words[1] : 0;
+            pending.set(sequence, { key: handle + '/' + model, handle, model, publishedAt });
+            if (pending.size > 32) pending.delete(pending.keys().next().value);
+        }
+    };
+}
+
 function runFrontendRuntime(bind, chordHeld, stopKey, localInput = false, bindingPersistence = false) {
     if (bindingPersistence && !localInput) throw new Error('Saved bindings require the configured local-input runtime');
     const version = bind('DE_FrontendRuntimeApiVersionV1', 'X64U32');
@@ -2210,6 +2307,7 @@ function runFrontendRuntime(bind, chordHeld, stopKey, localInput = false, bindin
     const read = bind('DE_FrontendRuntimeReadV1', 'X64U32');
     const localCapture = localInput ? bind('DE_LocalInputRuntimeCaptureV1') : null;
     const localRead = localInput ? bind('DE_LocalInputRuntimeReadV1', 'X64U32') : null;
+    const publishPlayer = localPlayerPublisher(bind, !localInput);
     if (version() !== 1) throw new Error('MTA frontend runtime API1 is required');
     if (localInput && bind('DE_LocalInputRuntimeApiVersionV1', 'X64U32')() !== 1)
         throw new Error('MTA local-input runtime API1 is required');
@@ -2389,6 +2487,7 @@ function runFrontendRuntime(bind, chordHeld, stopKey, localInput = false, bindin
             }
             if (terminal) break;
             if (chordHeld([17, 16, 35])) stop(stopKey);
+            if (publishPlayer && !stopRequested && !hostLost) publishPlayer(generation);
             const keys = [17, 16, 120].map(key => native('IS_KEY_PRESSED', key));
             // F9 is the trigger. Its release must rearm the chord even when
             // Ctrl/Shift stay held, without retriggering a held F9 when only

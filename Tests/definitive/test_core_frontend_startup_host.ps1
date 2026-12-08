@@ -33,7 +33,7 @@ function Assert-NoLinks([string]$Path) {
         $candidate=[IO.Path]::GetDirectoryName($candidate)
     }
 }
-$sourceNames=@('Tests/definitive/CoreFrontendStartupHostTests.cpp','Tests/definitive/CoreFrontendBindingPersistenceHost.h','Tests/definitive/ObservedFrontendGui.h','Tests/definitive/test_core_frontend_startup_host.ps1','Client/core/DefinitiveFrontend.h','Client/core/DefinitiveFrontendStartup.h','Client/core/DefinitiveFrontendRuntime.h',
+$sourceNames=@('Client/sdk/core/DefinitiveLocalPlayerSample.h','Client/sdk/game/CGameLocalPlayerSample.h','Tests/definitive/CoreFrontendStartupHostTests.cpp','Tests/definitive/CoreFrontendBindingPersistenceHost.h','Tests/definitive/ObservedFrontendGui.h','Tests/definitive/test_core_frontend_startup_host.ps1','Client/core/DefinitiveFrontend.h','Client/core/DefinitiveFrontendStartup.h','Client/core/DefinitiveFrontendRuntime.h',
     'Client/core/DefinitiveLocalInputRuntime.h','Client/sdk/game/CGameLocalInputLease.h','Client/game_de/LocalInputLeasePolicy.h',
     'Client/core/DefinitiveStartupGameTime.h','Client/sdk/game/CGameTimeService.h','Client/game_de/NativeGameTimeReader.h','Client/game_de/NativeGameTimeReader.cpp','Client/game_de/NativeClockMemory.h',
     'Client/core/DefinitivePersistentFrontend.h','Client/core/DefinitiveFrontendConsole.h','Client/core/DefinitiveFrontendBindings.h','Client/core/DefinitiveFrontendBindingPersistence.h','Client/core/DefinitiveFrontendClockReference.h','Client/core/DefinitiveClockReference.h','Client/core/DefinitiveClockReference.cpp',

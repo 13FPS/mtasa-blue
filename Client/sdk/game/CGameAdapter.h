@@ -46,7 +46,8 @@ namespace mta::game_de
         InvalidArgument,
         WrongThread,
         NotInitialized,
-        Unsupported
+        Unsupported,
+        Busy
     };
 
     struct AdapterVector3

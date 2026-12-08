@@ -472,13 +472,20 @@ try {
     Check 'staged-script-is-current-reviewed-source' ((Sha $stagedScript) -ceq (Sha (Join-Path $repositoryRoot 'Client/definitive/game-adapter/index.js')))
     foreach($provider in @(
         @{relative='CLEO/de-online/core.dll';names=@('MTA_DEFrontendRuntimeApiVersion','MTA_BeginDEFrontendRuntime','MTA_ReadDEFrontendRuntime','MTA_PulseDEFrontendRuntime','MTA_RunDEFrontendRuntimeView','MTA_ShutdownDEFrontendRuntime','MTA_ReleaseDEFrontendRuntime',
+            'MTA_UpdateDEFrontendRuntimeLocalPlayerV1','MTA_ReadDEFrontendRuntimeLocalPlayerV1',
             'MTA_DELocalInputRuntimeApiVersion','MTA_ConfigureDELocalInputRuntime','MTA_PulseDELocalInputRuntime','MTA_ReadDELocalInputRuntime','MTA_SuspendDELocalInputRuntime','MTA_DisableDELocalInputRuntime')},
         @{relative='CLEO/de-online/de_client_bridge.dll';names=@('DE_FrontendRuntimeApiVersionV1','DE_FrontendRuntimeStartV1','DE_FrontendRuntimeCommandV1','DE_FrontendRuntimeHeartbeatV1','DE_FrontendRuntimePollV1','DE_FrontendRuntimeCaptureV1','DE_FrontendRuntimeReadV1',
+            'DE_LocalPlayerPublishV1','DE_LocalPlayerDeliveredV1',
             'DE_LocalInputRuntimeApiVersionV1','DE_LocalInputRuntimeStartV1','DE_LocalInputRuntimeCaptureV1','DE_LocalInputRuntimeReadV1')},
         @{relative='CLEO/de-online/game_de.dll';names=@('BeginGameFrontendInputLeaseV1','RenewGameFrontendInputLeaseV1','ReadGameFrontendInputLeaseV1','EndGameFrontendInputLeaseV1',
+            'UpdateGameLocalPlayerSampleV1','ReadGameLocalPlayerSampleV1',
             'BeginGameLocalInputLeaseV1','RenewGameLocalInputLeaseV1','ReadGameLocalInputLeaseV1','EndGameLocalInputLeaseV1')})) {
         $exports=Get-Amd64Exports (Join-Path $runtime.root ('Win64/'+$provider.relative))
         foreach($name in $provider.names){Check ('static-AMD64-runtime-export:'+ $name) $exports.Contains($name)}
+    }
+    if ($NativeRuntimePackageDirectory) {
+        $nativeBridgeExports=Get-Amd64Exports (Join-Path $NativeRuntimePackageDirectory 'Win64/CLEO/de-online/de_client_bridge.dll')
+        Check 'native-local-player-script-generation-export' $nativeBridgeExports.Contains('DE_NativeLocalPlayerGenerationV1')
     }
     $install=Join-Path $repositoryRoot 'Client/definitive/install.ps1'
     $update=Join-Path $repositoryRoot 'Client/definitive/update.ps1'

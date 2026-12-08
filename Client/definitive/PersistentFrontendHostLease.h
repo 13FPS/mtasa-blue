@@ -51,6 +51,13 @@ namespace deonline
             return deadline.compare_exchange_strong(previous, now + BudgetMs);
         }
 
+        // A producer can check its own lease without advancing the worker's
+        // rollback clock or extending the deadline like a heartbeat would.
+        bool AllowsPublication(std::uint32_t thread, std::uint32_t token, std::uint64_t now) const noexcept
+        {
+            return thread && thread == owner && token && token == activeGeneration.load() && now >= lastOwnerAt && now < deadline.load();
+        }
+
         bool Fresh(std::uint32_t token, std::uint64_t now) noexcept
         {
             if (!token || token != activeGeneration.load())

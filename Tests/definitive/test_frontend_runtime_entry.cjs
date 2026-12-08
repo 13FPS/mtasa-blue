@@ -145,6 +145,11 @@ function protocolFixture(options = {}) {
             if (options.localReadThrowAt === polls) throw new Error('owned local read failure');
             return localCaptured[field];
         },
+        DE_LocalPlayerPublishV1: (...words) => {
+            trace.push({ kind: 'playerSample', polls, words });
+            return options.playerStatus?.(polls) ?? 1;
+        },
+        DE_LocalPlayerDeliveredV1: () => options.playerReceipt?.(polls) ?? 0,
         DE_FrontendRuntimeCommandV1: (session, sequence, command) => {
             trace.push({ kind: 'command', polls, session, sequence, command });
             commands.push({ session, sequence, command });
@@ -250,6 +255,12 @@ function execute(options = {}) {
             return requested.every(key => (fixture.polls >= (options.stopAt ?? 10) ? [17, 16, 35] : keys()).includes(key));
         },
         native: (name, key) => {
+            if (name !== 'IS_KEY_PRESSED') {
+                fixture.trace.push({ kind: 'playerQuery', polls: fixture.polls, name, key });
+                if (options.playerQuery) return options.playerQuery(name, key, fixture.polls);
+                assert.equal(name, 'IS_PLAYER_PLAYING');
+                return false;
+            }
             assert.equal(name, 'IS_KEY_PRESSED');
             fixture.trace.push({ kind: 'native', polls: fixture.polls }); fault('native');
             return keys().includes(key);
@@ -275,14 +286,52 @@ function execute(options = {}) {
 }
 
 module.exports = function frontendRuntimeEntryTests({ test, runEntry }) {
-    test('native startup selection leaves the controller entirely with the ASI entry', () => {
+    test('native startup script waits for the ASI generation and supplies only copied mission observations', () => {
+        const states = [0, 0xffffffff, 0xffffffff, 0], samples = [];
         const result = runEntry({ mtaCoreFrontendRuntime: true, mtaCoreFrontendNativeHost: true,
-            mtaCoreFrontendBindingPersistence: true, keyFrames: [[17, 16, 120], []] });
-        assert.equal(result.runtimeAccess.length, 0);
-        assert.equal(result.calls.length, 0);
-        assert.equal(result.waits.length, 0);
-        assert.equal(result.logs.at(-1).event, 'adapter_native_frontend_host_selected');
-        assert.equal(result.logs.at(-1).binding_persistence, true);
+            mtaCoreFrontendBindingPersistence: true, keyFrames: [[], [], [], [], []],
+            natives: { GET_CHAR_MODEL: () => 0, GET_CHAR_VELOCITY: () => ({ x: 1.5, y: 0, z: -2 }) },
+            functions: { DE_NativeLocalPlayerGenerationV1: field => field ? Number(!states.length) : states.shift(), DE_LocalPlayerDeliveredV1: () => samples.length,
+                DE_LocalPlayerPublishV1: (...words) => { samples.push(words); return 1; } } });
+        assert.ok(result.logs.some(e => e.event === 'adapter_native_frontend_host_selected' && e.binding_persistence));
+        assert.ok(!result.logs.some(e => e.event === 'adapter_failed'));
+        assert.deepEqual(samples.map(s => s.slice(0, 4)), [[-1, 1, 10, 0], [-1, 2, 10, 0]]);
+        assert.deepEqual(result.logs.filter(e => e.event === 'frontend_local_player_delivered').map(e => e.sequence), [1]);
+        assert.ok(!result.calls.some(([name]) => /BindRuntime|Heartbeat|Command|StartV1|StopV1|IS_KEY_PRESSED/.test(name)));
+    });
+    const playerDeliveryRun = frames => {
+        let frame = -1;
+        const result = runEntry({ mtaCoreFrontendRuntime: true, mtaCoreFrontendNativeHost: true,
+            keyFrames: Array.from({ length: frames.length + 2 }, () => []),
+            times: [0, ...frames.map(f => f.at), frames[frames.length - 1].at],
+            readyFrames: [false, ...frames.map(f => f.available !== false), false],
+            natives: { GET_CHAR_MODEL: () => 0, GET_CHAR_VELOCITY: () => ({ x: 0, y: 0, z: 0 }) },
+            functions: { DE_NativeLocalPlayerGenerationV1: field => field ? 1 : frames[++frame]?.generation ?? 0,
+                DE_LocalPlayerDeliveredV1: () => frames[frame].receipt, DE_LocalPlayerPublishV1: () => 1 } });
+        assert.ok(!result.logs.some(e => e.event === 'adapter_failed'));
+        return result.logs;
+    };
+    test('native player sustained delivery needs a newly published sample and emits once per generation', () => {
+        const frames = [{ at: 100, receipt: 0 }, { at: 200, receipt: 1 }, { at: 60200, receipt: 1 },
+            { at: 60210, receipt: 2 }, { at: 60220, receipt: 3 }, { at: 120400, receipt: 4 },
+            { at: 180400, receipt: 5 }];
+        const logs = playerDeliveryRun([7, 8].flatMap(generation =>
+            frames.map(f => ({ ...f, at: f.at + (generation - 7) * 200000, generation }))));
+        const regular = logs.filter(e => e.event === 'frontend_local_player_delivered');
+        const sustained = logs.filter(e => e.event === 'frontend_local_player_sustained_delivery');
+        assert.deepEqual(regular.map(e => [e.generation, e.sequence, e.delivered_at_ms]), [[7, 1, 200], [8, 1, 200200]]);
+        assert.deepEqual(sustained.map(e => [e.generation, e.first_sequence, e.first_delivered_at_ms, e.sequence,
+            e.published_at_ms, e.delivered_at_ms, e.available, e.local_ped_handle, e.model_id]),
+            [[7, 1, 200, 3, 60200, 60220, true, 10, 0], [8, 1, 200200, 3, 260200, 260220, true, 10, 0]]);
+    });
+    test('native player withdrawal restarts the sustained delivery interval at the next available receipt', () => {
+        const frames = [{ at: 0, receipt: 0 }, { at: 10, receipt: 1, available: false }, { at: 60010, receipt: 2 },
+            { at: 60020, receipt: 3 }, { at: 60021, receipt: 4 }, { at: 120020, receipt: 5 }, { at: 120021, receipt: 6 }];
+        const logs = playerDeliveryRun(frames.map(f => ({ ...f, generation: 7 })));
+        assert.deepEqual(logs.filter(e => e.event === 'frontend_local_player_delivered').map(e => [e.sequence, e.available]),
+            [[1, true], [2, false], [3, true]]);
+        assert.deepEqual(logs.filter(e => e.event === 'frontend_local_player_sustained_delivery').map(e =>
+            [e.first_sequence, e.first_delivered_at_ms, e.sequence, e.published_at_ms]), [[3, 60020, 6, 120020]]);
     });
     for (const options of [{ mtaCoreFrontendNativeHost: true }, { mtaCoreFrontendNativeHost: 'true' },
         { mode: 'online', mtaCoreFrontendRuntime: true, mtaCoreFrontendNativeHost: true }])
@@ -674,8 +723,9 @@ module.exports = function frontendRuntimeEntryTests({ test, runEntry }) {
     });
     test('frontend legacy direct entry never looks up or publishes the optional local-input group', () => {
         const result = execute({ missingFunctions: ['DE_LocalInputRuntimeApiVersionV1', 'DE_LocalInputRuntimeStartV1',
-            'DE_LocalInputRuntimeCaptureV1', 'DE_LocalInputRuntimeReadV1'] });
+            'DE_LocalInputRuntimeCaptureV1', 'DE_LocalInputRuntimeReadV1', 'DE_LocalPlayerPublishV1'] });
         clean(result);
+        assert.ok(!result.fixture.trace.some(value => value.kind.startsWith('player')));
         assert.ok(!result.fixture.trace.some(value => value.kind.startsWith('local')));
         assert.ok(!result.events.some(value => value.event === 'frontend_local_input_runtime_sample'));
         assert.equal(result.finished.local_input, false);
@@ -683,6 +733,37 @@ module.exports = function frontendRuntimeEntryTests({ test, runEntry }) {
         assert.equal(result.finished.local_input_samples, 0);
         assert.equal(result.finished.local_input_active_observed, false);
         assert.equal(result.finished.local_input_cleanup_passed, true);
+    });
+    test('frontend copies a whole local player, invalidates a changed or malformed player, and resumes after reload', () => {
+        let handleReads = 0, modelReads = 0;
+        const result = execute({ localInput: true, stopAt: 8, playerStatus: poll => poll === 6 ? 0 : 1,
+            playerReceipt: poll => Math.min(poll - 1, 5),
+            playerQuery: (name, arg, poll) => {
+                if (name === 'IS_PLAYER_PLAYING') return poll !== 2;
+                if (name === 'GET_PLAYER_CHAR') return poll === 3 && ++handleReads === 2 ? 43 : 42;
+                assert.equal(arg, 42);
+                if (name === 'DOES_CHAR_EXIST') return true;
+                if (name === 'GET_CHAR_MODEL') return poll === 4 && ++modelReads === 2 ? 1 : 0;
+                if (name === 'GET_CHAR_COORDINATES') return { x: -12.5, y: 3, z: 7 };
+                if (name === 'GET_CHAR_HEADING') return 270;
+                if (name === 'GET_CHAR_VELOCITY') return { x: -1, y: 0.25, z: poll === 5 ? Infinity : 8 };
+                assert.fail(name);
+            } });
+        clean(result);
+        const calls = result.fixture.trace.filter(value => value.kind === 'playerSample');
+        assert.deepEqual(calls.map(call => call.polls), [1, 2, 3, 4, 5, 6, 7]);
+        const floats = array => Array.from(new Float32Array(new Int32Array(array).buffer));
+        for (const { words, polls } of calls) {
+            assert.deepEqual(words.slice(0, 2), [result.fixture.generation, polls]);
+            if ([1, 6, 7].includes(polls)) {
+                assert.deepEqual(words.slice(2, 4), [42, 0]);
+                assert.deepEqual(floats(words.slice(4)), [-12.5, 3, 7, 270, -1, 0.25, 8]);
+            } else assert.deepEqual(words.slice(2), Array(9).fill(0));
+        }
+        assert.deepEqual(result.events.filter(e => e.event === 'frontend_local_player_publication').map(e => e.status),
+            ['observed', 'unavailable', 'rejected', 'observed']);
+        assert.deepEqual(result.events.filter(e => e.event === 'frontend_local_player_delivered').map(e => [e.sequence,e.available]), [[1,true], [2,false]]);
+        assert.ok(!result.fixture.trace.some(value => value.kind === 'playerQuery' && value.polls >= 8));
     });
     test('frontend opted-in client keeps local Core32 separate and retires active hidden input before Stop', () => {
         const result = execute({ localInput: true, stopAt: 10,

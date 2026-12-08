@@ -334,6 +334,18 @@ CORE_API DefinitiveFrontendRuntime::Status MTA_ReadDEFrontendRuntimeMoveAnimWork
     return DefinitiveFrontendRuntime::ReadMoveAnimWorkloadOwner(handle, version, output);
 }
 
+CORE_API DefinitiveFrontendRuntime::Status MTA_UpdateDEFrontendRuntimeLocalPlayerV1(void* handle, std::uint64_t generation,
+                                                                                    const DefinitiveLocalPlayer::SampleV1* sample)
+{
+    return DefinitiveFrontendRuntime::UpdateLocalPlayerOwner(handle, generation, sample);
+}
+
+CORE_API DefinitiveFrontendRuntime::Status MTA_ReadDEFrontendRuntimeLocalPlayerV1(void* handle, std::uint64_t generation,
+                                                                                  DefinitiveLocalPlayer::SampleV1* output)
+{
+    return DefinitiveFrontendRuntime::ReadLocalPlayerOwner(handle, generation, output);
+}
+
 CORE_API DefinitiveFrontendRuntime::Status MTA_PulseDEFrontendRuntime(void* handle)
 {
     return DefinitiveFrontendRuntime::PulseOwner(handle);

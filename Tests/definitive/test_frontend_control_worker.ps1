@@ -11,9 +11,9 @@ $output=Join-Path $root ('Build/mta-frontend-control-worker/'+(Get-Date -Format 
 [IO.Directory]::CreateDirectory($output)|Out-Null
 function Sha([string]$Path){(Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()}
 $names=@('Client/definitive/FrontendControlMailbox.h','Client/definitive/CoreStartupReference.h','Client/definitive/CoreStartupReference.cpp',
-    'Client/definitive/FrontendStartupReport.h','Client/definitive/PersistentFrontendHostLease.h','Client/core/DefinitivePersistentFrontend.h','Client/core/DefinitiveFrontendStartup.h',
+    'Client/definitive/FrontendStartupReport.h','Client/definitive/PersistentFrontendHostLease.h','Client/definitive/LocalPlayerMailbox.h','Client/sdk/core/DefinitiveLocalPlayerSample.h','Client/core/DefinitivePersistentFrontend.h','Client/core/DefinitiveFrontendStartup.h',
     'Client/core/DefinitiveFrontend.h','Client/core/DefinitiveGuiFrontendReference.h','Client/core/DefinitiveGuiFrontendInputReference.h','Client/core/DefinitiveGuiSurfaceReference.h',
-    'Client/core/DefinitiveGuiStartupReference.h','Client/core/DefinitiveInputReference.h','Client/core/DefinitiveMovementReference.h','Client/core/DefinitiveRenderReference.h',
+    'Client/core/DefinitiveGuiStartupReference.h','Client/core/DefinitiveInputReference.h','Client/core/DefinitiveMovementReference.h','Client/core/DefinitiveRenderReference.h','Client/game_de/NativeRenderObservation.h',
     'Tests/definitive/FrontendControlMailboxTests.cpp','Tests/definitive/PersistentFrontendHostLeaseTests.cpp','Tests/definitive/CoreGuiFrontendFixture.cpp','Tests/definitive/CoreGuiFrontendWorkerTests.cpp','Tests/definitive/test_frontend_control_worker.ps1')
 $hashes=[ordered]@{}
 foreach($name in $names){
@@ -30,7 +30,8 @@ $environment=& $env:ComSpec /d /s /c ('call "{0}" -no_logo -arch=x64 -host_arch=
 if($LASTEXITCODE -ne 0){throw 'Compiler environment initialization failed.'}
 foreach($entry in $environment){if($entry -match '^([^=]+)=(.*)$'){[Environment]::SetEnvironmentVariable($Matches[1],$Matches[2],'Process')}}
 $compiler=Join-Path $env:VCToolsInstallDir 'bin/Hostx64/x64/cl.exe'
-$common=@('/nologo','/std:c++17','/EHsc','/W4','/WX','/MT','/O2','/DNOMINMAX','/DWIN32_LEAN_AND_MEAN','/DUNICODE','/D_UNICODE')
+$common=@('/nologo','/std:c++17','/EHsc','/W4','/WX','/MT','/O2','/DNOMINMAX','/DWIN32_LEAN_AND_MEAN','/DUNICODE','/D_UNICODE',
+    ('/I'+(Join-Path $root 'Client/sdk')),('/I'+(Join-Path $root 'Shared/sdk')))
 $compiles=[Collections.Generic.List[object]]::new()
 $runs=[Collections.Generic.List[object]]::new()
 function Compile([string]$Name,[string[]]$Sources,[string]$Target,[string[]]$Extra=@()){

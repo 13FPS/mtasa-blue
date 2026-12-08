@@ -7,6 +7,7 @@
 #include "FrontendMoveAnimWorkloadGate.h"
 #include <cstring>
 #include "../core/DefinitiveFrontend.h"
+#include "../game_de/NativeRenderObservation.h"
 #include "../sdk/game/CGameAdapter.h"
 #include <algorithm>
 #include <filesystem>
@@ -176,6 +177,9 @@ namespace deonline
             const auto token = runtimeMailbox.Begin(current);
             if (!token || runtimeHostLease.Begin(current, GetTickCount64()) != token)
                 return false;
+            localPlayerMailbox.Begin(token);
+            localPlayerReceipt.store(0, std::memory_order_release);
+            deliveredLocalPlayerSequence = 0;
         }
         frontendRuntimeRequested = configuredFrontendRuntime;
         localInputRuntimeRequested = configuredLocalInputRuntime;
@@ -295,7 +299,10 @@ namespace deonline
             if (persistentFrontendRequested)
                 persistentHostLease.Revoke();
             if (frontendRuntimeRequested)
+            {
                 runtimeHostLease.Revoke();
+                localPlayerMailbox.End(runtimeMailbox.Generation());
+            }
             state.store(0, std::memory_order_release);
             return false;
         }
@@ -887,6 +894,37 @@ namespace deonline
                    : 0;
     }
 
+    bool CoreStartupReference::PublishLocalPlayer(const DefinitiveLocalPlayer::SampleV1& sample) noexcept
+    {
+        const auto now = GetTickCount64();
+        return ownerThread.load() == GetCurrentThreadId() && frontendRuntimeRequested && IsPending() && !cancellation.load() && !runtimeMailbox.Stopping() &&
+               runtimeHostLease.AllowsPublication(GetCurrentThreadId(), sample.generation, now) && localPlayerMailbox.Publish(sample, now);
+    }
+
+    bool CoreStartupReference::DeliverLocalPlayer() noexcept
+    {
+        DefinitiveLocalPlayer::SampleV1 sample;
+        if (!localPlayerMailbox.Capture(runtimeMailbox.Generation(), GetTickCount64(), sample) || sample.sequence == deliveredLocalPlayerSequence)
+            return true;
+        if (!localPlayerUpdate || !localPlayerCore)
+            return false;
+        const auto status = localPlayerUpdate(localPlayerCore, localPlayerCoreGeneration, &sample);
+        if (status == DefinitiveFrontendRuntime::Status::Busy)
+            return true;  // Retry the latest mailbox value on the next owner poll.
+        if (status != DefinitiveFrontendRuntime::Status::Ok)
+        {
+            // The one-second sample may expire between either side's reads.
+            const auto now = GetTickCount64();
+            if (status != DefinitiveFrontendRuntime::Status::InvalidArgument || now < sample.sampleAtMs ||
+                now - sample.sampleAtMs <= DefinitiveLocalPlayer::MaxAgeMs)
+                return false;
+        }
+        if (status == DefinitiveFrontendRuntime::Status::Ok)
+            localPlayerReceipt.store((std::uint64_t{sample.generation} << 32) | sample.sequence, std::memory_order_release);
+        deliveredLocalPlayerSequence = sample.sequence;
+        return true;
+    }
+
     bool CoreStartupReference::CommandFrontendRuntime(std::uint32_t generation, std::uint32_t sequence, std::uint32_t command) noexcept
     {
         if (!frontendRuntimeRequested || ownerThread.load() != GetCurrentThreadId() || !IsPending())
@@ -984,6 +1022,11 @@ namespace deonline
         if (!snapshot || count != DefinitivePersistentFrontend::FieldCount || GetCurrentThreadId() != owner->runtimeReport[R::WorkerThread] ||
             snapshot[0] != 1 || snapshot[256] != 1 || snapshot[257] != owner->runtimeReport[R::ViewGenerationLow] || snapshot[258] || snapshot[244] ||
             snapshot[245] || std::any_of(snapshot + 270, snapshot + count, [](auto value) { return value != 0; }))
+        {
+            owner->runtimePublicationFault.store(true);
+            return;
+        }
+        if (!owner->runtimeMailbox.Stopping() && !owner->cancellation.load() && !owner->DeliverLocalPlayer())
         {
             owner->runtimePublicationFault.store(true);
             return;
@@ -1303,6 +1346,7 @@ namespace deonline
         using Version = std::uint32_t (*)();
         using SetDirectory = void (*)(const wchar_t*, std::size_t);
         const auto version = reinterpret_cast<Version>(GetProcAddress(core, "MTA_DEFrontendRuntimeApiVersion"));
+        const auto updatePlayer = reinterpret_cast<C::UpdateLocalPlayer>(GetProcAddress(core, "MTA_UpdateDEFrontendRuntimeLocalPlayerV1"));
         const auto begin = reinterpret_cast<C::Begin>(GetProcAddress(core, "MTA_BeginDEFrontendRuntime"));
         const auto read = reinterpret_cast<C::Read>(GetProcAddress(core, "MTA_ReadDEFrontendRuntime"));
         const auto pulse = reinterpret_cast<C::Pulse>(GetProcAddress(core, "MTA_PulseDEFrontendRuntime"));
@@ -1610,6 +1654,9 @@ namespace deonline
                 fail(R::Failure::CoreRead);
                 retain();
             }
+            localPlayerUpdate = updatePlayer;
+            localPlayerCore = handle;
+            localPlayerCoreGeneration = coreGeneration;
             if (!hidden(lastCore) || !sampleLocal())
                 fail(R::Failure::CoreState);
             if (!runtimeReport[R::LastFailure] && bindingPersistenceRequested)
@@ -1630,9 +1677,12 @@ namespace deonline
                 if (!bindingPersistenceEnabled || !sampleCore(R::CoreStage::Initial) || !hidden(lastCore))
                     fail(R::Failure::CoreState);
             }
-            runtimeReport[R::LastViewCleanupComplete] = 1;
-            runtimeReport[R::WorkerPhase] = static_cast<std::uint32_t>(R::Phase::Hidden);
-            PublishRuntime();
+            if (!runtimeReport[R::LastFailure])
+            {
+                runtimeReport[R::LastViewCleanupComplete] = 1;
+                runtimeReport[R::WorkerPhase] = static_cast<std::uint32_t>(R::Phase::Hidden);
+                PublishRuntime();
+            }
             while (!runtimeReport[R::LastFailure])
             {
                 const auto pending = runtimeMailbox.Pending();
@@ -1644,7 +1694,7 @@ namespace deonline
                     fail(R::Failure::HostExpired, R::StopReason::HostExpired);
                     break;
                 }
-                if (!sampleMoveAnim())
+                if (!DeliverLocalPlayer() || !sampleMoveAnim())
                 {
                     fail(R::Failure::CoreRead);
                     break;
@@ -1718,6 +1768,23 @@ namespace deonline
                         threw = true;
                     }
                     runtimeReport[R::LastViewStatus] = static_cast<std::uint32_t>(viewStatus);
+                    const auto resumeAfterUnshownView = [&]()
+                    {
+                        runtimeReport[R::LastViewCleanupComplete] = 1;
+                        runtimeReport[R::CleanupPending] = 0;
+                        runtimeReport[R::ViewGenerationLow] = lastCore[C::ViewGenerationLow];
+                        runtimeReport[R::ViewGenerationHigh] = lastCore[C::ViewGenerationHigh];
+                        runtimeReport[R::WorkerPhase] = static_cast<std::uint32_t>(R::Phase::Hidden);
+                        acknowledge(pending, R::Acknowledgement::Failed);
+                        // Only a previous admitted view may have configured local input.
+                        if (localInputRuntimeRequested && localConfigured && runtimeMailbox.Pending().command != R::Command::Stop && !configureLocal())
+                        {
+                            fail(R::Failure::CoreState);
+                            return false;
+                        }
+                        PublishRuntime();
+                        return true;
+                    };
                     if (!runtimeViewAvailable && !runtimePublicationFault.load() && !threw && (viewStatus == Status::Stopped || viewStatus == Status::Failed))
                     {
                         // A preflight refusal owns no GUI/native view. Only
@@ -1749,24 +1816,8 @@ namespace deonline
                         {
                             if (!sampleCore(R::CoreStage::AfterHide) || !preflightUnchanged(false))
                                 retain();
-                            runtimeReport[R::LastViewCleanupComplete] = 1;
-                            runtimeReport[R::CleanupPending] = 0;
-                            runtimeReport[R::ViewGenerationLow] = lastCore[C::ViewGenerationLow];
-                            runtimeReport[R::ViewGenerationHigh] = lastCore[C::ViewGenerationHigh];
-                            runtimeReport[R::WorkerPhase] = static_cast<std::uint32_t>(R::Phase::Hidden);
-                            acknowledge(pending, R::Acknowledgement::Failed);
-                            // A first refused Show must not arm local movement
-                            // before any menu has been admitted. Resume only a
-                            // service already borrowed by an earlier real view.
-                            if (localInputRuntimeRequested && localConfigured && runtimeMailbox.Pending().command != R::Command::Stop && !configureLocal())
-                            {
-                                fail(R::Failure::CoreState);
+                            if (!resumeAfterUnshownView())
                                 break;
-                            }
-                            // Do not turn a contextual refusal into polling or
-                            // an automatic retry. Only a fresh explicit command
-                            // may enter the qualified view after context changes.
-                            PublishRuntime();
                             continue;
                         }
                         // Unknown native evidence fails startup, but its same
@@ -1800,15 +1851,48 @@ namespace deonline
                     }
                     if (!viewRetired())
                         retain();
-                    ++runtimeReport[R::ViewsRetired];
-                    runtimeReport[R::LastRetiredViewGeneration] = runtimeReport[R::ViewGenerationLow];
                     runtimeReport[R::LastViewCleanupComplete] = 1;
                     runtimeReport[R::CleanupPending] = 0;
-                    if (!sampleCore(R::CoreStage::AfterHide) || !hidden(lastCore) || lastCore[C::ViewGenerationLow] != runtimeReport[R::ViewGenerationLow])
+                    if (!sampleCore(R::CoreStage::AfterHide) || !hidden(lastCore))
                     {
                         fail(R::Failure::CoreState);
                         break;
                     }
+                    // A request generation names an attempt. Core advances its actual
+                    // generation only after it borrows the GUI. A retired observation
+                    // can time out before that point while the player provider is healthy.
+                    namespace G = DefinitiveGuiStartupReference;
+                    namespace W = DefinitiveGuiSurfaceReference;
+                    namespace I = DefinitiveGuiFrontendInputReference;
+                    const auto* sample = runtimeReport.data() + R::ViewOffset;
+                    if (!threw && !runtimePublicationFault.load() && viewStatus == Status::Failed &&
+                        sample[P::StopReason] == static_cast<std::uint32_t>(P::Stop::Fault) &&
+                        sample[G::Reason] == static_cast<std::uint32_t>(G::StopReason::NativeError) &&
+                        sample[G::NativeFailureReason] == static_cast<std::uint32_t>(mta::game_de::NativeRenderObservationFailure::TimeBudget) &&
+                        sample[G::ObserverStarted] == 1 && sample[G::GuiPrepared] == 1 && !sample[G::CleanupDeadlineExceeded] && !sample[G::DeviceAcquired] &&
+                        !sample[G::GuiStarted] && !sample[G::WorkloadComplete] && !sample[G::WorkloadSucceeded] && !sample[G::LeaseGenerationLow] &&
+                        !sample[G::LeaseGenerationHigh] && !sample[G::DispatchEntriesLow] && !sample[G::DispatchEntriesHigh] &&
+                        !sample[G::AcceptedSnapshotsLow] && !sample[G::AcceptedSnapshotsHigh] && !sample[G::QueueCreated] && !sample[G::RenderSubmitted] &&
+                        !sample[W::ChildCreated] && !sample[W::PresentCalls] && !sample[I::NativeStarted] && !sample[I::NativeVerified] &&
+                        !sample[P::NativeLeaseGenerationLow] && !sample[P::NativeLeaseGenerationHigh] && !sample[P::NativeLeaseRenewalsLow] &&
+                        !sample[P::NativeLeaseRenewalsHigh] && lastCore[S::LastFailure] == static_cast<std::uint32_t>(S::Failure::View) &&
+                        lastCore[C::LastFailure] == static_cast<std::uint32_t>(C::Failure::View) &&
+                        lastCore[S::ViewRuns] == (viewCoreBefore[S::ViewRuns] == UINT32_MAX ? UINT32_MAX : viewCoreBefore[S::ViewRuns] + 1) &&
+                        lastCore[C::ViewGenerationLow] == viewCoreBefore[C::ViewGenerationLow] &&
+                        lastCore[C::ViewGenerationHigh] == viewCoreBefore[C::ViewGenerationHigh] &&
+                        lastCore[C::ViewsAttached] == viewCoreBefore[C::ViewsAttached] && lastCore[C::ViewsRetired] == viewCoreBefore[C::ViewsRetired])
+                    {
+                        if (!resumeAfterUnshownView())
+                            break;
+                        continue;
+                    }
+                    if (lastCore[C::ViewGenerationLow] != runtimeReport[R::ViewGenerationLow])
+                    {
+                        fail(R::Failure::CoreState);
+                        break;
+                    }
+                    ++runtimeReport[R::ViewsRetired];
+                    runtimeReport[R::LastRetiredViewGeneration] = runtimeReport[R::ViewGenerationLow];
                     const auto stop = runtimeReport[R::ViewOffset + P::StopReason];
                     if (stop == static_cast<std::uint32_t>(P::Stop::GuiClosed))
                         ++runtimeReport[R::GuiHideCount];
@@ -1838,7 +1922,7 @@ namespace deonline
                         break;
                     }
                 }
-                else if (loadedWorldAutoShowRequested && !runtimeReport[R::ShowAcknowledgements])
+                else if (loadedWorldAutoShowRequested && !lastCore[S::ViewRuns] && !runtimeReport[R::ShowAcknowledgements])
                 {
                     namespace A = FrontendAdmissionSample;
                     const auto now = GetTickCount64();
@@ -1931,6 +2015,11 @@ namespace deonline
                 PublishRuntime();
                 Sleep(50);
             }
+            localPlayerMailbox.End(runtimeMailbox.Generation());
+            localPlayerReceipt.store(0, std::memory_order_release);
+            localPlayerCore = nullptr;
+            localPlayerCoreGeneration = 0;
+            localPlayerUpdate = nullptr;
             runtimeReport[R::WorkerPhase] = static_cast<std::uint32_t>(R::Phase::Stopping);
             runtimeReport[R::CleanupPending] = 1;
             if (!runtimeReport[R::SessionStopReason])
@@ -2019,6 +2108,8 @@ namespace deonline
     void CoreStartupReference::FinishRuntime(HMODULE core) noexcept
     {
         namespace R = FrontendRuntimeReport;
+        localPlayerMailbox.End(runtimeMailbox.Generation());
+        localPlayerReceipt.store(0, std::memory_order_release);
         if (core && runtimeReport[R::CoreOwnerRetained])
             return;
         if (core && !FreeLibrary(core))

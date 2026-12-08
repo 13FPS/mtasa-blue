@@ -96,6 +96,17 @@ namespace deonline
         return false;
     }
 
+    bool NativeFrontendHost::PublishLocalPlayer(const DefinitiveLocalPlayer::SampleV1& sample) noexcept
+    {
+        if (LocalPlayerGeneration() != sample.generation || !DefinitiveLocalPlayer::IsValidSample(sample))
+            return false;
+        const auto caller = GetCurrentThreadId();
+        DWORD      expected = 0;
+        if (!scriptPlayerThread.compare_exchange_strong(expected, caller) && expected != caller)
+            return false;
+        return scriptPlayer.Publish(sample, GetTickCount64()) && LocalPlayerGeneration() == sample.generation;
+    }
+
     void NativeFrontendHost::Publish() noexcept
     {
         publication.fetch_add(1);
@@ -107,6 +118,7 @@ namespace deonline
 
     void NativeFrontendHost::Fail(N::Failure failure) noexcept
     {
+        playerGeneration.store(-1);
         if (!report[N::LastFailure])
             report[N::LastFailure] = static_cast<std::uint32_t>(failure);
         report[N::HostPhase] = static_cast<std::uint32_t>(N::Phase::Failed);
@@ -194,6 +206,8 @@ namespace deonline
         bool                              moveAnimBlocked = false;
         std::uint32_t                     loggedMovePhase = UINT32_MAX, loggedMoveNativePhase = UINT32_MAX, loggedMoveResult = UINT32_MAX;
         bool                              togglePending = false, stopSent = false;
+        std::uint32_t                     lastForwardedPlayer = 0;
+        scriptPlayer.Begin(generation);
         while (generation)
         {
             runtime.HeartbeatFrontendRuntime(generation);
@@ -224,8 +238,15 @@ namespace deonline
                 if (!report[N::StopRequested] && !report[N::LastFailure] && !report[N::WorkerFailure] &&
                     report[N::WorkerPhase] >= static_cast<std::uint32_t>(R::Phase::Hidden) &&
                     report[N::WorkerPhase] <= static_cast<std::uint32_t>(R::Phase::Hiding))
+                {
                     report[N::HostPhase] = static_cast<std::uint32_t>(N::Phase::Running);
+                    playerGeneration.store(generation);
+                }
             }
+            DefinitiveLocalPlayer::SampleV1 player;
+            if (!stopRequested.load() && poll == 0 && scriptPlayer.Capture(generation, GetTickCount64(), player) && player.sequence != lastForwardedPlayer &&
+                runtime.PublishLocalPlayer(player))
+                lastForwardedPlayer = player.sequence;
             DefinitiveMoveAnimWorkload::ReportV1 moveAnimSample;
             if (runtime.CaptureFrontendMoveAnimWorkload(generation, moveAnimSample))
             {
@@ -351,6 +372,8 @@ namespace deonline
             Publish();
             Sleep(20);
         }
+        playerGeneration.store(-1);
+        scriptPlayer.End(generation);
         Publish();
         if (log != INVALID_HANDLE_VALUE)
         {

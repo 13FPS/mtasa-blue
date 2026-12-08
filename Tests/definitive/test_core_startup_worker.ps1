@@ -25,7 +25,8 @@ $outputRoot = Join-Path $repositoryRoot ('Build/mta-core-startup-worker/' + (Get
 New-Item -ItemType Directory -Path $outputRoot | Out-Null
 function Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
 $sourceNames = @('Client/definitive/CoreStartupReference.h','Client/definitive/CoreStartupReference.cpp','Client/definitive/FrontendControlMailbox.h',
-    'Client/definitive/NativeFrontendHost.h','Client/definitive/NativeFrontendHost.cpp','Client/definitive/NativeFrontendActivation.h',
+    'Client/definitive/NativeFrontendHost.h','Client/definitive/NativeFrontendHost.cpp','Client/definitive/NativeFrontendActivation.h','Client/game_de/NativeRenderObservation.h',
+    'Client/definitive/LocalPlayerMailbox.h','Client/sdk/core/DefinitiveLocalPlayerSample.h','Shared/data/MTA San Andreas/MTA/locale/en_US/client.pot',
     'Client/definitive/FrontendRuntimeReport.h','Client/definitive/FrontendRuntimeMailbox.h','Client/definitive/FrontendRuntimeCache.h','Client/core/DefinitiveFrontendRuntime.h','Client/core/DefinitiveLocalInputRuntime.h','Client/definitive/coreconfig.xml',
     'Client/definitive/FrontendStartupReport.h','Client/definitive/PersistentFrontendHostLease.h','Client/core/DefinitivePersistentFrontend.h','Client/core/DefinitiveFrontendStartup.h','Client/core/DefinitiveGuiFrontendInputReference.h',
     'Client/core/DefinitiveFrontend.h','Client/core/DefinitiveFrontendClockReference.h','Client/core/DefinitiveGuiFrontendReference.h',
@@ -144,6 +145,8 @@ try {
     }
     New-Item -ItemType Directory -Path (Join-Path $actualRoot 'mta/config') -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $repositoryRoot 'Client/definitive/coreconfig.xml') -Destination (Join-Path $actualRoot 'mta/config/coreconfig.xml')
+    $localeRoot = New-Item -ItemType Directory -Path (Join-Path $actualRoot 'mta/locale/en_US') -Force
+    Copy-Item -LiteralPath (Join-Path $repositoryRoot 'Shared/data/MTA San Andreas/MTA/locale/en_US/client.pot') -Destination $localeRoot
     $runs += Run-Host 'actual-core-wrong-image' $actualRoot @($actualRoot,'actual')
     $runs += Run-Host 'actual-completed-core-wrong-image' $actualRoot @($actualRoot,'actual-frontend-startup')
     $runs += Run-Host 'actual-completed-clock-core-wrong-image' $actualRoot @($actualRoot,'actual-frontend-startup-v2')
@@ -257,7 +260,8 @@ try {
     }
     if (-not ($BindingPersistenceOnly -or $NativeHostOnly)) {
     $admissionModes = @('frontend-admission-retry','frontend-admission-stop','frontend-admission-mutated',
-        'frontend-admission-published','frontend-admission-failed','frontend-admission-capabilities')
+        'frontend-admission-published','frontend-admission-failed','frontend-admission-capabilities',
+        'frontend-admission-device-timeout','frontend-admission-timeout-acquired')
     if ($FrontendAdmissionOnly) {
         # Keep concrete native admission and later view faults terminal while
         # adding only the known, unchanged preflight refusal as a retry case.
@@ -277,7 +281,7 @@ $unchanged = $true
 foreach ($name in $sourceNames) { if ((Hash (Join-Path $repositoryRoot $name)) -ne $sourceHashes[$name]) { $unchanged=$false } }
 foreach ($artifact in $artifacts) { if ((Hash $artifact.source) -ne $artifact.sha256) { $unchanged=$false } }
 $record = [ordered]@{
-    recorded_at=[DateTimeOffset]::Now.ToString('o');directory=$outputRoot;success=($null -eq $failure -and $unchanged -and $runs.Count -eq $(if ($BindingPersistenceOnly -or $FrontendAdmissionOnly) { 8 } elseif ($NativeHostOnly) { 7 } else { 239 }));
+    recorded_at=[DateTimeOffset]::Now.ToString('o');directory=$outputRoot;success=($null -eq $failure -and $unchanged -and $runs.Count -eq $(if ($BindingPersistenceOnly) { 8 } elseif ($FrontendAdmissionOnly) { 10 } elseif ($NativeHostOnly) { 7 } else { 241 }));
     failure=$failure;source_hashes=$sourceHashes;sources_unchanged=$unchanged;compiles=$compiles;runs=$runs;normal_artifacts=$artifacts;
     historical_cases_expected=65;surface_cases_expected=24;completed_core_actual_cases_expected=1;persistent_core_actual_cases_expected=1;
     clock_controlled_cases_expected=14;clock_actual_preflight_cases_expected=1;historical_total_preserved=91;
@@ -289,7 +293,7 @@ $record = [ordered]@{
     startup_observation_controlled_cases_expected=19;startup_observation_actual_preflight_cases_expected=1;prior_startup_observation_total_preserved=198;
     binding_persistence_controlled_cases_expected=8;binding_persistence_only=[bool]$BindingPersistenceOnly;prior_binding_persistence_total_preserved=218;
     native_host_controlled_cases_expected=7;native_host_only=[bool]$NativeHostOnly;prior_native_host_total_preserved=226;
-    frontend_admission_controlled_cases_expected=6;frontend_admission_terminal_regressions_expected=2;frontend_admission_only=[bool]$FrontendAdmissionOnly;prior_frontend_admission_total_preserved=233;
+    frontend_admission_controlled_cases_expected=8;frontend_admission_terminal_regressions_expected=2;frontend_admission_only=[bool]$FrontendAdmissionOnly;prior_frontend_admission_total_preserved=233;
     fixture_executable_is_game=$false;game_launched=$false;game_memory_read=$false;game_process_attached=$false;game_files_changed=$false;
     synthetic_core_is_mta=$false;full_mta_boot_verified=$false;engine_input_write_verified=$false;
     scope='Actual production async worker and native controller in owned hosts. Frontend admission covers unchanged/no-publication defer, explicit later Show or Stop, rejected state mutation/publication and terminal native admission/view faults. Native cases cover script-independent hidden Core startup, shared worker ownership, durable bindings, missing/refused exports, stop during loading, coherent value-only publication and final cleanup; the exact native key policy is checked separately. Binding persistence covers owner opt-in before views/input, optional-export compatibility, saved/Apply counter growth and rejected inconsistency/rollback. Full selection preserves all233 prior cases and normal Core wrong-image guards. Controlled values do not prove native game callbacks or full startup; no GTA workload is admitted.'

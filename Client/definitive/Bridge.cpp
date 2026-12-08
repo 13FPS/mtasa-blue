@@ -7,6 +7,7 @@
 #include "MtaControllerSnapshot.h"
 #include "TransportClient.h"
 #include "CoreStartupReference.h"
+#include "../sdk/core/DefinitiveLocalPlayerSample.h"
 #include "FrontendStartupReport.h"
 #include "../game_de/NativePadReader.h"
 #include "../core/CGameAdapterModule.h"
@@ -728,6 +729,42 @@ int DE_LocalInputRuntimeCaptureV1()
 std::uint32_t DE_LocalInputRuntimeReadV1(std::uint32_t field)
 {
     return ControllerAccessAllowed() ? coreStartup.ReadLocalInputRuntime(field) : 0;
+}
+std::uint32_t DE_NativeLocalPlayerGenerationV1(std::uint32_t field)
+{
+    const auto kind = controllerKind.load();
+    if (kind == ControllerKind::None)
+        return 0;
+    const auto generation = kind == ControllerKind::Native && GetModuleHandleW(L"cleo_redux64.asi") ? nativeFrontend.LocalPlayerGeneration() : -1;
+    if (field == 0 && generation > 0)
+        return static_cast<std::uint32_t>(generation);
+    return field == 1 && generation < 0;
+}
+std::uint32_t DE_LocalPlayerDeliveredV1(std::uint32_t generation)
+{
+    const auto receipt = coreStartup.LocalPlayerReceipt();
+    return generation && receipt >> 32 == generation ? static_cast<std::uint32_t>(receipt) : 0;
+}
+int DE_LocalPlayerPublishV1(std::uint32_t generation, std::uint32_t sequence, std::uint32_t localPedHandle, std::uint32_t modelId, std::uint32_t x,
+                            std::uint32_t y, std::uint32_t z, std::uint32_t heading, std::uint32_t velocityX, std::uint32_t velocityY, std::uint32_t velocityZ)
+{
+    const bool native = controllerKind.load() == ControllerKind::Native && GetModuleHandleW(L"cleo_redux64.asi");
+    if (!native && !ControllerAccessAllowed())
+        return 0;
+    DefinitiveLocalPlayer::SampleV1 sample;
+    sample.generation = generation;
+    sample.sequence = sequence;
+    sample.sampleAtMs = GetTickCount64();
+    sample.localPedHandle = localPedHandle;
+    sample.modelId = modelId;
+    sample.x = FloatFromBits(x);
+    sample.y = FloatFromBits(y);
+    sample.z = FloatFromBits(z);
+    sample.heading = FloatFromBits(heading);
+    sample.velocityX = FloatFromBits(velocityX);
+    sample.velocityY = FloatFromBits(velocityY);
+    sample.velocityZ = FloatFromBits(velocityZ);
+    return (native ? nativeFrontend.PublishLocalPlayer(sample) : coreStartup.PublishLocalPlayer(sample)) ? 1 : 0;
 }
 std::uint32_t DE_CorePersistentFrontendBegin()
 {

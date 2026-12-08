@@ -81,11 +81,13 @@ void TestLoadedWorldHost(deonline::CoreStartupReference& worker, const std::file
     namespace R = deonline::FrontendRuntimeReport;
     namespace A = deonline::FrontendAdmissionSample;
     const bool legacy = mode == L"loaded-world-host-legacy", manual = mode == L"loaded-world-host-manual", stopWaiting = mode == L"loaded-world-host-stop",
-               missing = mode == L"loaded-world-host-missing";
-    Check(legacy || manual || stopWaiting || missing || mode == L"loaded-world-host-gates", "known loaded-world host route fixture");
+               missing = mode == L"loaded-world-host-missing", timeout = mode == L"loaded-world-host-timeout";
+    Check(legacy || manual || stopWaiting || missing || timeout || mode == L"loaded-world-host-gates", "known loaded-world host route fixture");
     Fixture fixture(950);
     Set(L"MTA_CORE_FIXTURE_RUNTIME_MODE", L"7");
     Set(L"MTA_CORE_FIXTURE_AUTO_ENABLED", L"1");
+    if (timeout)
+        Set(L"MTA_CORE_FIXTURE_VIEW_ADMISSION_MODE", L"7");
     Set(L"MTA_CORE_FIXTURE_AUTO_ADMISSION", manual || stopWaiting ? L"1" : legacy ? L"2" : L"0");
     CopyCore(fixturePath, root);
     SetEvent(fixture.release);
@@ -164,6 +166,28 @@ void TestLoadedWorldHost(deonline::CoreStartupReference& worker, const std::file
                 }
                 else
                     Set(L"MTA_CORE_FIXTURE_AUTO_ADMISSION", L"2");
+                if (timeout)
+                {
+                    WaitLoaded(
+                        [&]
+                        {
+                            return capture() && runtime[R::AcknowledgedSequence] == 1 &&
+                                   runtime[R::WorkerPhase] == static_cast<std::uint32_t>(R::Phase::Hidden);
+                        },
+                        "unshown renderer attempt did not return to hidden Core");
+                    Check(runtime[R::AcknowledgementCode] == static_cast<std::uint32_t>(R::Acknowledgement::Failed) && !runtime[R::ViewsRetired] &&
+                              !runtime[R::LastFailure] && hostState[N::HostPhase] == static_cast<std::uint32_t>(N::Phase::Running),
+                          "unshown first attempt preserves the retained player provider");
+                    const auto admissionReads = fixture.counters[63];
+                    Sleep(650);
+                    Check(capture() && hostState[N::CommandSequence] == 1 && !runtime[R::ShowAcknowledgements] && runtime[R::ViewAttempts] == 1 &&
+                              fixture.counters[47] == 1 && fixture.counters[63] == admissionReads,
+                          "unchanged eligible world must not automatically reopen after an actual failed renderer attempt");
+                    deonline::NativeFrontendHostTestContext::keys.store(7);
+                    WaitLoaded([&] { return capture() && hostState[N::KeyMask] == 7; }, "manual Show chord unavailable after timeout");
+                    Sleep(3100);
+                    deonline::NativeFrontendHostTestContext::keys.store(0);
+                }
                 WaitLoaded(
                     [&]
                     {
@@ -171,12 +195,13 @@ void TestLoadedWorldHost(deonline::CoreStartupReference& worker, const std::file
                                runtime[R::WorkerPhase] == static_cast<std::uint32_t>(R::Phase::Hidden);
                     },
                     "eligible first Show was not admitted and retired by the real worker path");
-                Check(fixture.counters[47] == 1 && runtime[R::ShowAcknowledgements] == 1 && runtime[R::GuiHideCount] == 1 &&
+                const int attempts = timeout ? 2 : 1;
+                Check(fixture.counters[47] == attempts && runtime[R::ShowAcknowledgements] == 1 && runtime[R::GuiHideCount] == 1 &&
                           runtime[R::WorkerPhase] == static_cast<std::uint32_t>(R::Phase::Hidden),
                       "one actual Show ACK consumes startup before the menu's ordinary Quit/Hide retirement");
                 const auto reads = fixture.counters[63];
                 Sleep(350);
-                Check(capture() && fixture.counters[47] == 1 && fixture.counters[63] == reads && runtime[R::ShowAcknowledgements] == 1 &&
+                Check(capture() && fixture.counters[47] == attempts && fixture.counters[63] == reads && runtime[R::ShowAcknowledgements] == 1 &&
                           fixture.counters[44] == 1 && !runtime[R::LastFailure],
                       "hidden menu stays closed after Quit and never reconstructs Core or polls another startup view");
             }

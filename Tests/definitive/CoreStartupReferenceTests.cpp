@@ -523,9 +523,10 @@ namespace
         namespace C = DefinitiveFrontendRuntime;
         namespace S = DefinitiveFrontendStartup;
         namespace L = DefinitiveLocalInputRuntime;
-        const std::array<const wchar_t*, 6> modes{L"frontend-admission-retry",     L"frontend-admission-stop",   L"frontend-admission-mutated",
-                                                  L"frontend-admission-published", L"frontend-admission-failed", L"frontend-admission-capabilities"};
-        const auto                          found = std::find(modes.begin(), modes.end(), mode);
+        const std::array<const wchar_t*, 8> modes{
+            L"frontend-admission-retry",  L"frontend-admission-stop",         L"frontend-admission-mutated",        L"frontend-admission-published",
+            L"frontend-admission-failed", L"frontend-admission-capabilities", L"frontend-admission-device-timeout", L"frontend-admission-timeout-acquired"};
+        const auto found = std::find(modes.begin(), modes.end(), mode);
         Check(found != modes.end(), "known frontend admission fixture mode");
         const auto scenario = static_cast<unsigned>(found - modes.begin()) + 1;
         Fixture    fixture(950 + scenario);
@@ -583,7 +584,42 @@ namespace
                       "only exact-image input binding may evolve during defer; arbitrary native capabilities retain the uncertain owner");
             return;
         }
-        if (scenario != 5)
+        if (scenario == 7)
+        {
+            namespace P = DefinitivePersistentFrontend;
+            wait([&] { return read(R::WorkerPhase) == static_cast<std::uint32_t>(R::Phase::Hidden) && read(R::AcknowledgedSequence) == 1; });
+            Check(read(R::AcknowledgementCode) == static_cast<std::uint32_t>(R::Acknowledgement::Failed) &&
+                      read(R::LastViewStatus) == static_cast<std::uint32_t>(DefinitiveFrontend::Status::Failed) && read(R::ViewAttempts) == 1 &&
+                      !read(R::ViewGenerationLow) && !read(R::ViewsRetired) && !read(R::ShowAcknowledgements) && !read(R::LastFailure) &&
+                      read(R::LastViewCleanupComplete) && read(R::ViewOffset + P::StopReason) == static_cast<std::uint32_t>(P::Stop::Fault),
+                  "unattached device timeout records a failed Show with complete cleanup while the original hidden Core remains available");
+            DefinitiveLocalPlayer::SampleV1 player;
+            player.generation = generation;
+            player.sequence = 1;
+            player.sampleAtMs = GetTickCount64();
+            player.localPedHandle = 42;
+            player.x = -12.5f;
+            player.y = 3;
+            player.z = 7;
+            player.heading = 270;
+            player.velocityX = -1;
+            player.velocityY = 0.25f;
+            player.velocityZ = 8;
+            Check(worker.PublishLocalPlayer(player), "same hidden runtime admits the script player's next update after device timeout");
+            wait([&] { return worker.LocalPlayerReceipt() == ((static_cast<std::uint64_t>(generation) << 32) | 1); });
+            Check(fixture.counters[47] == 1 && !fixture.counters[48] && core(S::ViewRuns) == 1 && !core(C::ViewsAttached) && !core(C::ViewsRetired) &&
+                      core(C::LastFailure) == static_cast<std::uint32_t>(C::Failure::View),
+                  "Core applied the sample without rebuilding or retrying the failed view");
+            command(2, R::Command::Show);
+            wait([&] { return read(R::WorkerPhase) == static_cast<std::uint32_t>(R::Phase::Visible) && read(R::AcknowledgedSequence) == 2; });
+            command(3, R::Command::Hide);
+            wait([&] { return read(R::WorkerPhase) == static_cast<std::uint32_t>(R::Phase::Hidden) && read(R::AcknowledgedSequence) == 3; });
+            Check(read(R::ViewAttempts) == 2 && read(R::ViewsRetired) == 1 && core(C::ViewGenerationLow) == 1 && core(C::ViewsAttached) == 1 &&
+                      core(C::ViewsRetired) == 1 && core(S::ViewRuns) == 2 && core(C::ConfigurationLoads) == 1,
+                  "only the later explicitly requested and displayed view consumes the first Core attachment generation");
+            command(4, R::Command::Stop);
+        }
+        else if (scenario != 5 && scenario != 8)
         {
             wait([&] { return read(R::WorkerPhase) == static_cast<std::uint32_t>(R::Phase::Hidden) && read(R::AcknowledgedSequence) == 1; });
             Check(read(R::AcknowledgedCommand) == static_cast<std::uint32_t>(R::Command::Show) &&
@@ -654,10 +690,15 @@ namespace
                       core(S::LastFailure) == static_cast<std::uint32_t>(S::Failure::ViewAdmission) && !read(R::ShowAcknowledgements) &&
                       !read(R::ViewsRetired) && !read(R::ViewSamples) && fixture.counters[47] == 1,
                   "an actual native admission read or profile failure is terminal rather than a known-context defer");
+        else if (scenario == 8)
+            Check(read(R::WorkerPhase) == static_cast<std::uint32_t>(R::Phase::Failed) && read(R::LastFailure) && read(R::ViewSamples) &&
+                      !read(R::ShowAcknowledgements) && fixture.counters[47] == 1,
+                  "a timeout reporting a previous device acquisition remains terminal");
         else
             Check(read(R::WorkerPhase) == static_cast<std::uint32_t>(R::Phase::Stopped) && !read(R::LastFailure) &&
                       read(R::AcknowledgementCode) == static_cast<std::uint32_t>(R::Acknowledgement::Completed) &&
-                      read(R::AcknowledgedSequence) == (scenario == 1 ? 4u : 2u) && fixture.counters[47] == (scenario == 1 ? 2 : 1),
+                      read(R::AcknowledgedSequence) == (scenario == 1 || scenario == 7 ? 4u : 2u) &&
+                      fixture.counters[47] == (scenario == 1 || scenario == 7 ? 2 : 1),
                   "explicit Stop remains clean after either a deferred-only session or a subsequent successful view");
     }
 
@@ -988,6 +1029,39 @@ namespace
             else
             {
                 wait([&] { return sample[N::HostPhase] == static_cast<std::uint32_t>(N::Phase::Running); });
+                if (scenario == 0)
+                {
+                    DefinitiveLocalPlayer::SampleV1 player;
+                    player.generation = sample[N::RuntimeGeneration];
+                    player.sequence = 1;
+                    player.sampleAtMs = GetTickCount64();
+                    player.localPedHandle = 42;
+                    player.x = -12.5f;
+                    player.y = 3;
+                    player.z = 7;
+                    player.heading = 270;
+                    player.velocityX = -1;
+                    player.velocityY = 0.25f;
+                    player.velocityZ = 8;
+                    const auto generationWord = static_cast<std::uint64_t>(player.generation) << 32;
+                    Set(L"MTA_CORE_FIXTURE_PLAYER_BUSY", L"1");
+                    Check(host.LocalPlayerGeneration() == player.generation && host.PublishLocalPlayer(player) && !host.PublishLocalPlayer(player) &&
+                              !worker.PublishLocalPlayer(player),
+                          "the companion has one script producer and no direct Core access");
+                    wait([&] { return WaitForSingleObject(fixture.movementRelease, 0) == WAIT_OBJECT_0; });
+                    Check(!worker.LocalPlayerReceipt(), "a busy Core cannot acknowledge the sample");
+                    Set(L"MTA_CORE_FIXTURE_PLAYER_BUSY", L"0");
+                    wait([&] { return worker.LocalPlayerReceipt() == (generationWord | 1); });
+                    player = {};
+                    player.generation = sample[N::RuntimeGeneration];
+                    player.sequence = 2;
+                    player.sampleAtMs = GetTickCount64();
+                    bool        foreign = false;
+                    std::thread other([&] { foreign = host.PublishLocalPlayer(player); });
+                    other.join();
+                    Check(!foreign && host.PublishLocalPlayer(player), "only the established script thread can invalidate its observation");
+                    wait([&] { return worker.LocalPlayerReceipt() == (generationWord | 2); });
+                }
                 Check(sample[N::WorkerPhase] == static_cast<std::uint32_t>(R::Phase::Hidden) && sample[N::CoreRetained] == 1 &&
                           sample[N::ConfigurationReadOnly] == (scenario == 0 ? 1u : 0u) && sample[N::BindingManagerCreations] == (scenario == 0 ? 1u : 2u) &&
                           sample[N::BindingLoads] == sample[N::BindingManagerCreations] && sample[N::ConfigurationLoads] == 1 && fixture.counters[44] == 1 &&
@@ -995,7 +1069,9 @@ namespace
                       "native boot reaches real retained hidden Core without a script tick, native view or configured input");
             }
             Check(Fast([&] { return host.Stop(); }), "foreign Stop requests native retirement without joining the controller or Core worker");
+            Check(host.LocalPlayerGeneration() == -1, "the native host closes script admission on Stop");
             wait(terminal);
+            Check(!worker.LocalPlayerReceipt(), "retirement clears the accepted Core sample receipt");
             Check(sample[N::HostPhase] == static_cast<std::uint32_t>(N::Phase::Stopped) && sample[N::StopRequested] == 1 && !sample[N::WorkerFailure] &&
                       sample[N::CleanupComplete] == 1 && sample[N::CoreStoppedVerified] == 1 && sample[N::CoreReleasedVerified] == 1 &&
                       sample[N::CoreUnloadedVerified] == 1 && !sample[N::CleanupPending] && !sample[N::CoreRetained],
@@ -2184,7 +2260,7 @@ int wmain(int argc, wchar_t** argv)
         const auto root = std::filesystem::absolute(argv[1]);
         Check(SetEnvironmentVariableW(L"MTA_DE_KEYBOARD_MAPPINGS", (root / L"KeyboardMappings.cfg").c_str()) != FALSE,
               "worker fixture selects its own keyboard mapping path");
-        wchar_t    executable[32768]{};
+        wchar_t executable[32768]{};
         GetModuleFileNameW(nullptr, executable, 32768);
         Check(std::filesystem::path(executable).parent_path() == root, "worker anchor must be the owned host adjacent to Core");
         // Mirror the pinned bridge lifetime even on an assertion failure while
@@ -2634,6 +2710,28 @@ int wmain(int argc, wchar_t** argv)
                       worker.ReadFrontendRuntime(R::CoreOffset + 43) == 1 && worker.ReadFrontendRuntime(R::CoreOffset + 44) == 1 &&
                       worker.ReadFrontendRuntime(R::CoreOffset + 45) == 1,
                   "actual Core owns one XML/config/CVars/binding session while hidden");
+            // Exercise the real worker, Core and backend DLLs while the renderer
+            // and the network are absent. Receipts follow acceptance by Core.
+            DefinitiveLocalPlayer::SampleV1 player;
+            player.generation = generation;
+            player.localPedHandle = 37;
+            player.x = 2.5f;
+            for (std::uint32_t sequence = 1; sequence <= 2; ++sequence)
+            {
+                if (sequence == 2)
+                    player = {};
+                player.generation = generation;
+                player.sequence = sequence;
+                player.sampleAtMs = GetTickCount64();
+                Check(worker.PublishLocalPlayer(player) && !worker.PublishLocalPlayer(player), "real worker accepts each player update once");
+                const auto receipt = (static_cast<std::uint64_t>(generation) << 32) | sequence;
+                while (worker.LocalPlayerReceipt() != receipt)
+                {
+                    Check(worker.HeartbeatFrontendRuntime(generation) && worker.PollFrontendRuntime() == 0 && GetTickCount64() < deadline,
+                          "real backend did not confirm the sample or withdrawal");
+                    Sleep(5);
+                }
+            }
             if (localInput)
                 Check(worker.CaptureLocalInputRuntime() && worker.ReadLocalInputRuntime(L::Version) == 1 &&
                           worker.ReadLocalInputRuntime(L::Phase) == static_cast<std::uint32_t>(L::State::Disabled) &&

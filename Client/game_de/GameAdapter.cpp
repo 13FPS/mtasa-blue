@@ -19,6 +19,7 @@
 #include <game/CGameConstructorPreparation.h>
 #include <game/CGameTimeService.h>
 #include <game/CGameFrontendAdmission.h>
+#include <game/CGameLocalPlayerSample.h>
 #include "FrontendInputLeasePolicy.h"
 #include "LocalInputLeasePolicy.h"
 #include "ControllerSnapshot.h"
@@ -900,6 +901,27 @@ namespace mta::game_de
 
             CGame* GetGameInterface() const noexcept override { return nullptr; }
 
+            static Status LocalPlayerSample(IGameAdapter* adapter, const DefinitiveLocalPlayer::SampleV1* input,
+                                            DefinitiveLocalPlayer::SampleV1* output) noexcept
+            {
+                // Another factory owner may be joining or leaving. Keep this
+                // frame retryable without blocking the current game callback.
+                if (!TryAcquireSRWLockShared(&frontendAdapterLock))
+                    return Status::Busy;
+                Status result = Status::InvalidArgument;
+                for (auto* current = frontendAdapters; current; current = current->nextFrontendAdapter)
+                {
+                    if (static_cast<IGameAdapter*>(current) != adapter)
+                        continue;
+                    result = current->Access();
+                    if (result == Status::Ok)
+                        result = input ? current->UpdatePlayerSample(*input) : current->ReadPlayerSample(*output);
+                    break;
+                }
+                ReleaseSRWLockShared(&frontendAdapterLock);
+                return result;
+            }
+
             Status PublishLocalObservation(const LocalObservation& observation) noexcept override
             {
                 const auto status = Access();
@@ -926,6 +948,7 @@ namespace mta::game_de
                     nextController.Reset();
                 }
                 controller = nextController;
+                scriptOwnsObservation = false;
                 latest = observation;
                 latest.controller = controller.Current();
                 latest.controllerKnownMask = controller.CurrentMask();
@@ -938,6 +961,12 @@ namespace mta::game_de
                 const auto status = Access();
                 if (status != Status::Ok)
                     return status;
+                if (scriptOwnsObservation)
+                {
+                    const auto now = GetTickCount64();
+                    if (now < latest.sampleAtMs || now - latest.sampleAtMs > DefinitiveLocalPlayer::MaxAgeMs)
+                        ClearObservation();
+                }
                 if (!hasObservation)
                     return Status::NotInitialized;
                 observation = latest;
@@ -1386,11 +1415,71 @@ namespace mta::game_de
                 return initialized ? Status::Ok : Status::NotInitialized;
             }
 
-            void Clear() noexcept
+            Status UpdatePlayerSample(const DefinitiveLocalPlayer::SampleV1& sample) noexcept
+            {
+                const auto now = GetTickCount64();
+                if (!DefinitiveLocalPlayer::IsValidSample(sample) || sample.sampleAtMs > now || now - sample.sampleAtMs > DefinitiveLocalPlayer::MaxAgeMs ||
+                    (scriptGeneration && (sample.generation != scriptGeneration || sample.sequence <= scriptSequence || sample.sampleAtMs < scriptTimestamp)))
+                    return Status::InvalidArgument;
+                if (sample.localPedHandle)
+                {
+                    LocalObservation observation{};
+                    observation.sampleAtMs = sample.sampleAtMs;
+                    observation.localPedHandle = sample.localPedHandle;
+                    observation.transform.position = {sample.x, sample.y, sample.z};
+                    observation.transform.heading = sample.heading;
+                    observation.rawVelocity = {sample.velocityX, sample.velocityY, sample.velocityZ};
+                    const auto status = PublishLocalObservation(observation);
+                    if (status != Status::Ok)
+                        return status;
+                    scriptOwnsObservation = true;
+                }
+                else
+                    ClearObservation();
+                scriptGeneration = sample.generation;
+                scriptSequence = sample.sequence;
+                scriptTimestamp = sample.sampleAtMs;
+                scriptModel = sample.modelId;
+                return Status::Ok;
+            }
+
+            Status ReadPlayerSample(DefinitiveLocalPlayer::SampleV1& output) noexcept
+            {
+                if (output.size != sizeof(output) || output.version != 1 || output.reserved)
+                    return Status::InvalidArgument;
+                LocalObservation observation{};
+                if (!scriptOwnsObservation || GetLocalObservation(observation) != Status::Ok)
+                    return Status::NotInitialized;
+                DefinitiveLocalPlayer::SampleV1 next{};
+                next.generation = scriptGeneration;
+                next.sequence = scriptSequence;
+                next.sampleAtMs = observation.sampleAtMs;
+                next.localPedHandle = observation.localPedHandle;
+                next.modelId = scriptModel;
+                next.x = observation.transform.position.x;
+                next.y = observation.transform.position.y;
+                next.z = observation.transform.position.z;
+                next.heading = observation.transform.heading;
+                next.velocityX = observation.rawVelocity.x;
+                next.velocityY = observation.rawVelocity.y;
+                next.velocityZ = observation.rawVelocity.z;
+                output = next;
+                return Status::Ok;
+            }
+
+            void ClearObservation() noexcept
             {
                 controller.Reset();
-                latest = LocalObservation();
+                latest = {};
                 hasObservation = false;
+                scriptOwnsObservation = false;
+            }
+
+            void Clear() noexcept
+            {
+                ClearObservation();
+                scriptGeneration = scriptSequence = scriptModel = 0;
+                scriptTimestamp = 0;
                 directionHistory = MtaInput::DirectionHistory();
                 inputStorage.WriteInput(MtaInputState{});
                 inputFrame = ControlActionFrame();
@@ -1426,6 +1515,9 @@ namespace mta::game_de
             std::atomic<DWORD>           ownerThread{0};
             bool                         initialized = false;
             bool                         hasObservation = false;
+            bool                         scriptOwnsObservation = false;
+            std::uint32_t                scriptGeneration = 0, scriptSequence = 0, scriptModel = 0;
+            std::uint64_t                scriptTimestamp = 0;
             LocalObservation             latest;
             deonline::ControllerSnapshot controller;
             MtaInput::DirectionHistory   directionHistory;
@@ -2019,6 +2111,16 @@ namespace mta::game_de
         if (version != PresentationPolicyVersionV1 || !adapter || !core)
             return Status::InvalidArgument;
         return GameAdapter::PresentationService(adapter, core, GameAdapter::PresentationAction::End, generation, nullptr, nullptr, nullptr, nullptr);
+    }
+
+    extern "C" Status UpdateGameLocalPlayerSampleV1(IGameAdapter* adapter, const DefinitiveLocalPlayer::SampleV1* sample) noexcept
+    {
+        return adapter && sample ? GameAdapter::LocalPlayerSample(adapter, sample, nullptr) : Status::InvalidArgument;
+    }
+
+    extern "C" Status ReadGameLocalPlayerSampleV1(IGameAdapter* adapter, DefinitiveLocalPlayer::SampleV1* output) noexcept
+    {
+        return adapter && output ? GameAdapter::LocalPlayerSample(adapter, nullptr, output) : Status::InvalidArgument;
     }
 
     extern "C" IGameAdapter* CreateGameAdapter(std::uint32_t abiVersion) noexcept

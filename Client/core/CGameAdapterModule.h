@@ -23,6 +23,7 @@
 #include <game/CGameConstructorPreparation.h>
 #include <game/CGameTimeService.h>
 #include <game/CGameFrontendAdmission.h>
+#include <game/CGameLocalPlayerSample.h>
 #include <cstdint>
 #include <string>
 
@@ -41,6 +42,8 @@ public:
     bool                Reset();
     bool                PublishLocalObservation(const mta::game_de::LocalObservation& observation);
     bool                GetLocalObservation(mta::game_de::LocalObservation& observation);
+    mta::game_de::Status UpdateLocalPlayerSample(const DefinitiveLocalPlayer::SampleV1& sample) noexcept;
+    mta::game_de::Status ReadLocalPlayerSample(DefinitiveLocalPlayer::SampleV1& output) noexcept;
     bool                SubmitControlActions(const mta::game_de::ControlActionFrame& frame);
     bool                GetMtaInputState(mta::game_de::MtaInputState& state);
     bool                BindNativeInput();
@@ -152,6 +155,8 @@ private:
     decltype(&mta::game_de::BeginGameConstructorPreparationV1)      m_constructorPreparationBegin = nullptr;
     decltype(&mta::game_de::ReadGameConstructorPreparationV1)       m_constructorPreparationRead = nullptr;
     decltype(&mta::game_de::ReadGameTimeStateV1)                    m_gameTimeRead = nullptr;
+    decltype(&mta::game_de::UpdateGameLocalPlayerSampleV1)          m_localPlayerUpdate = nullptr;
+    decltype(&mta::game_de::ReadGameLocalPlayerSampleV1)            m_localPlayerRead = nullptr;
     decltype(&mta::game_de::ReadGameFrontendAdmissionV1)            m_frontendAdmissionRead = nullptr;
     mta::game_de::PresentationPolicyExportsV1                       m_presentationFunctions;
     mta::game_de::PresentationPolicyBorrowLifetime                  m_presentationBorrow;

@@ -1,6 +1,6 @@
 # GTA San Andreas Definitive Edition: findings and port tracker
 
-## Current port status (2026-12-02)
+## Current port status (2026-12-08)
 
 **Full multiplayer on DE is still unavailable.** The real MTA Core, Deathmatch
 client and DE backend all built in Release/x64. MTA's menu, Settings, console,
@@ -10,6 +10,32 @@ Remote gameplay also requires a DE multiplayer factory, multiplayer and
 renderer startup, and a compatible x64 client network module. Both documented
 Windows client network downloads checked for this port contain x86 DLLs.
 
+The installed DE mission script can now publish the local player's handle,
+model, transform and velocity through the retained MTA Core to the DE game
+adapter. In the Steam Big Smoke save, Core acknowledged CJ (handle 1,
+model 0) at sequences 1 and 904. The script published sample 904
+60.048 seconds after the first acknowledgement. Loading the same save again
+restarted the mission script. Core acknowledged its replacement at sequence
+1319 and then accepted sample 2224, published 60.012 seconds later. The
+game process, Core and adapter stayed loaded in generation 1 throughout.
+The single automatic menu attempt received zero renderer callbacks and drew
+no frames. Earlier builds retired Core after an empty view or automatic
+retry, or rejected the new publisher after a save reload. The installed
+bridge accepts a replacement once the previous publisher thread has exited.
+The adapter expires a sample after one second and clears it on a player
+withdrawal or session reset. Deathmatch still needs the SDK player and model
+wrappers to create the local entity.
+[Player sample contract](Client/sdk/core/DefinitiveLocalPlayerSample.h) ·
+[Core and adapter lifecycle tests](Tests/definitive/CoreFrontendStartupHostTests.cpp)
+
+The DE game can classify stock player, vehicle and object models before their
+individual streaming wrappers have been published. Lua's player-model catalog
+and the DFF loader use this metadata. Entity creation and skin changes require a
+usable wrapper from the current session. A failed local skin installation
+retains the previous skin's reference and permits a normal retry.
+[Model queries](Client/sdk/game/CGameModelQuery.h) ·
+[Entity model tests](Tests/definitive/ClientEntityModelOwnershipTests.cpp)
+
 The DE session class `CGameClientServicesDE` supplies the camera, audio
 engine, sound manager, settings and the camera's player pools. An x64 host
 linked the production services from the Release build and constructed two
@@ -18,8 +44,12 @@ services and refused a cached player after its owner expired. `GetModelInfo`
 now looks up the current session’s typed model directory, and `InitLocalPlayer`
 associates the client with the registered local player at reference 1. The
 retail session still needs to supply that directory and player. The x64
-compiler reports 71 unimplemented public `CGame` methods and seven backend
-lifecycle methods on this class. The retail camera transition source and
+compiler reports 71 unimplemented public `CGame` methods and six backend
+lifecycle methods on this class. Its presentation subclass implements
+`DisableVSync`, leaving 70 public methods and the same six lifecycle methods.
+The startup model class supplies 59 SDK methods and needs 33 more, including
+live flag and texture-dictionary updates, collision access and model allocation.
+The retail camera transition source and
 world-sound playback and cancellation are also outstanding. The installed
 mission scripting API can read the current camera position, point-at and FOV.
 It lacks the transition state and up vector needed to publish a complete sample

@@ -33,7 +33,22 @@ compiler performs the ped-to-entity conversion. Its virtual slot and pointer
 layout are unchanged in the x86 and x64 builds. External source overrides
 need the updated parameter type.
 `GetModelInfo` checks the slot, owning game and validity of each borrowed model.
-Retail player and model creation still require concrete providers.
+The session can publish individual ranges of stable model wrappers. Stock
+model classification uses the existing model bank and checks the current
+owner. The Lua player-model catalog can enumerate a stock skin at this stage.
+Creating a player, object or vehicle requires a published SDK wrapper.
+
+The retail mission script reads the local character, skin, position, heading
+and velocity, checks the character and skin again, and publishes one sample
+for the active frontend generation. Core forwards it to its own game adapter.
+The adapter copies those values into its existing local observation and the
+versioned player sample API. A producer withdrawal clears both reads. Without
+a fresh sample, the adapter expires the observation after one second. The
+receipt identifies the generation and sequence Core accepted. When GTA reloads
+a save, the next mission script resumes that sequence in the same generation
+after the previous publisher thread exits. Deathmatch player
+creation still requires a typed player registered with the pool and a complete
+model wrapper for its skin.
 
 The model's alpha-transparency getter uses its draw-last flag. Changing or
 restoring transparency needs a write that changes only alpha on the same live

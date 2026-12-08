@@ -393,15 +393,39 @@ movement milestone has the separate October 19 GTA evidence above.
 An additional `-MtaCoreFrontendNativeHost` selection starts that same Core owner
 through the pinned ASI loader's `InitializeASI` entry, independently of CLEO
 script resumption. It requires `-MtaCoreFrontendRuntime` and adds only the owned
-`MtaDefinitive.asi` / `MtaDefinitive.ini` pair (64 files total with the four MTA dialog icons). Core starts hidden;
-there is no automatic menu, movement or network connection. With GTA focused,
-hold Ctrl+Shift+F9 for three seconds and release every key to show/hide a view;
-Ctrl+Shift+End stops the runtime. Existing native view eligibility still applies,
+`MtaDefinitive.asi` / `MtaDefinitive.ini` pair (64 files total with the four MTA dialog icons).
+Core starts hidden. The optional `-MtaCoreFrontendLoadedWorldAutoShow`
+requests the first menu when the loaded world becomes eligible. A deferred
+request can run when eligibility changes. Once Core runs a view, the host
+consumes the automatic request even if the renderer times out before
+acquiring a device. With GTA focused, hold Ctrl+Shift+F9 for three seconds
+and release every key to show or hide a view. Ctrl+Shift+End stops the
+runtime. Existing native view eligibility still applies,
 so hidden Core startup does not establish a playerless main-menu renderer or
 complete `CGame` startup. Native lifecycle transitions go to
-`CLEO/de-online/mta/logs/nativefrontend.log`. The script yields controller
-ownership in this selection. Ordinary mode changes disarm the owned INI, and
-updates can remove the complete pair while preserving user binding data.
+`CLEO/de-online/mta/logs/nativefrontend.log`. The native host owns the
+controller. Once the mission script resumes, it reads the current player,
+model, transform and velocity and publishes them to the host's active
+generation. A delivery event identifies the sequence accepted by Core and
+the DE game adapter. The game adapter expires observations after one second.
+The publisher records sustained delivery once it receives acknowledgement
+of a sample published at least 60 seconds after its first acknowledgement.
+
+To repeat this check, resume a save and keep GTA in gameplay for over one
+minute. In the current launch's `cleo_redux.log`, match the generation and
+first sequence in `frontend_local_player_sustained_delivery` to an available
+`frontend_local_player_delivered` event. Check that the later sequence
+increased and its publication followed the first delivery by at least 60,000
+ms. A `frontend_local_player_publication` entry alone records only what the
+script submitted. The native frontend log separately records the number of
+menu attempts and whether Core stayed loaded. To check a save reload, load the
+same slot again and locate the next `reload runtime` entry. The recreated
+script should receive an available delivery with a higher sequence in the
+same generation. After another minute of gameplay, its sustained delivery
+should identify that first post-reload receipt and a newer accepted sample.
+
+Ordinary mode changes disarm the owned INI, and updates can remove the
+complete pair while preserving user binding data.
 The October 20 combined GTA check passed on `f556dd92f`. Hidden Core was ready
 32 ms after native controller startup; the first Show command arrived 111.688 s
 after startup. Core initialized before the CLEO script resumed. Two genuine

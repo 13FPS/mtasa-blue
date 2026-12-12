@@ -14,11 +14,15 @@ namespace mta::game_de
 {
     class CGameSettingsDE;
     class CAnimManagerDE;
+    class CGameServiceSessionDE;
+    class CStreamingSessionDE;
     struct CGameClientManagersDE;
 
     class CGameClientServicesDE : public CGameCameraAudioDE
     {
     public:
+        ~CGameClientServicesDE();
+        CStreaming*                     GetStreaming() override;
         CGameSettings* GetSettings() override;
         CAnimManager*  GetAnimManager() override;
         CWorld*        GetWorld() override;
@@ -121,6 +125,7 @@ namespace mta::game_de
             : CGameCameraAudioDE(camera, audio, std::forward<GameArgs>(args)...), settings(settings), pools(camera.GetCameraPools())
         {
             RequirePoolOwner();
+            BindServices(settings, camera, audio);
         }
 
         // A prepared client session with Core reporting can provide both
@@ -151,6 +156,9 @@ namespace mta::game_de
         class LifecycleOperation;
         mutable bool     lifecycleBusy = false;
         void             RequirePoolOwner() const;
+        void                                 BindServices(CGameSettingsDE&, CCameraCamsDE&, CAudioEngineDE&);
+        CGameServiceSessionDE*               serviceSession = nullptr;
+        std::shared_ptr<CStreamingSessionDE> sessionStreaming;
         CAnimManagerDE*  ValidateAnimationManager(CAnimManagerDE* manager, const char* operation);
         CGameSettingsDE& settings;
         CPoolsDE&        pools;

@@ -48,7 +48,9 @@ namespace mta::game_de
         bool IsUnsafeResolution(int width, int height) override
         {
             VideoMode desktop{};
-            if (!GetVideoModeInfo(&desktop, 0))
+            // The caller can already own a guarded settings operation.
+            // Read this display directly to avoid reentering its SDK wrapper.
+            if (!CGameDisplaySettingsDE::GetVideoModeInfo(&desktop, 0))
                 return width > 800 || height > 600;
             return width > desktop.width || height > desktop.height;
         }

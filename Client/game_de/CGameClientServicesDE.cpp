@@ -5,6 +5,9 @@
  ****************************************************************************/
 #include "CGameClientServicesDE.h"
 #include "CGameSettingsDE.h"
+#include "CAudioEngineDE.h"
+#include "CStreamingSessionDE.h"
+#include "NativeClientServiceProviders.h"
 #include "CPoolsDE.h"
 #include "CAnimManagerDE.h"
 #include "NativeCollisionStoreAccess.h"
@@ -20,6 +23,45 @@ namespace mta::game_de
             explicit ServiceLookup(bool& flag) : active(flag) { active = true; }
             ~ServiceLookup() { active = false; }
         };
+    }
+
+    void CGameClientServicesDE::BindServices(CGameSettingsDE& preferences, CCameraCamsDE& cameraService, CAudioEngineDE& audioService)
+    {
+        auto* configuration = dynamic_cast<CGameServiceBindingDE*>(&preferences);
+        auto* view = dynamic_cast<CGameServiceBindingDE*>(&cameraService);
+        auto* sound = dynamic_cast<CGameServiceBindingDE*>(&audioService);
+        // Keep the older startup-only hosts usable. A loaded receiver can
+        // never be mixed with a partial service or a different graph.
+        if (!configuration && !view && !sound)
+            return;
+        if (!configuration || !view || !sound || &view->Session() != &configuration->Session() || &sound->Session() != &configuration->Session())
+            RequireNativeWrite(ClockResult::OwnerConflict, "mixed client services");
+
+        auto& session = configuration->Session();
+        if (&session.Native() != &NativeWrites())
+            RequireNativeWrite(ClockResult::OwnerConflict, "foreign client services");
+        if (MissingClientServices(session.Native()))
+            RequireNativeWrite(ClockResult::NotInitialized, "incomplete client service owner");
+        sessionStreaming = std::make_shared<CStreamingSessionDE>(session);
+        BindServiceLifetime(session.Services(), [&session]() noexcept { return session.Status(); });
+        session.Attach({configuration, view, sound, sessionStreaming.get()});
+        serviceSession = &session;
+    }
+
+    CGameClientServicesDE::~CGameClientServicesDE()
+    {
+        // Construction can fail after binding and before Core consumes its
+        // presentation lease. Cached receivers still cannot join a later game.
+        if (serviceSession)
+            serviceSession->Retire();
+    }
+
+    CStreaming* CGameClientServicesDE::GetStreaming()
+    {
+        if (!sessionStreaming)
+            return CGameStartupStreamingDE::GetStreaming();
+        RequirePreparedServiceBinding("GetStreaming");
+        return sessionStreaming.get();
     }
 
     CColStore* CGameClientServicesDE::GetCollisionStore()

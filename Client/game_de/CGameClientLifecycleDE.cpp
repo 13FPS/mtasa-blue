@@ -4,6 +4,7 @@
  * PURPOSE: Admit complete world, reset and shutdown work for one game generation
  ****************************************************************************/
 #include "CGameClientServicesDE.h"
+#include "CGameServiceBindingDE.h"
 #include "CAnimManagerDE.h"
 #include "CPoolsDE.h"
 #include "NativeGameLifecycleAccess.h"
@@ -171,15 +172,35 @@ namespace mta::game_de
 
     void CGameClientServicesDE::Terminate()
     {
+        if (serviceSession && GetCurrentThreadId() != serviceSession->engineThread)
+            RequireNativeWrite(ClockResult::WrongThread, "Terminate");
         if (IsSessionRetired())
             return;
+        // A service callback must not retire its own dependencies. A later
+        // retry can close the graph once all receivers have unwound.
+        if (serviceSession && serviceSession->InUse())
+            RequireNativeWrite(ClockResult::Busy, "active client services");
         LifecycleOperation operation(*this, "Terminate");
         if (animationManager && animationManager->HasPendingCustomAnimationCleanup())
             RequireNativeWrite(ClockResult::Busy, "pending animation cleanup");
         operation.Check(ClockResult::Ok);
         // Successful shutdown consumes the generation, so validating it again
         // would incorrectly report failure and invite a second release.
-        RequireNativeWrite(operation.access->RunGameMaintenance(operation.generation, GameMaintenance::EndSession), "Terminate");
+        if (serviceSession)
+            serviceSession->closing = true;
+        const auto result = operation.access->RunGameMaintenance(operation.generation, GameMaintenance::EndSession);
+        if (serviceSession)
+        {
+            serviceSession->closing = false;
+            if (result == ClockResult::Ok)
+            {
+                serviceSession->graph.ClosePublication();
+                // The product still occupies the graph until destruction.
+                // Its cached receivers are immediately unusable.
+                serviceSession->retired = true;
+            }
+        }
+        RequireNativeWrite(result, "Terminate");
         RetireSession();
         if (presentation && presentation->Retire() != Status::Ok)
             RequireNativeWrite(ClockResult::RestoreFailure, "presentation retirement");

@@ -74,6 +74,9 @@ def main():
         parser.error("the normal Game DE link did not include the current object set")
     required_objects = {"CGameClientServicesDE.obj", "CGameCameraAudioDE.obj", "CCameraCamsDE.obj", "CCameraTransitionDE.obj",
                         "CGameClientManagersDE.obj", "CGameClientLifecycleDE.obj", "CGameEnvironmentDE.obj",
+                        "CGameServiceBindingDE.obj", "CGamePreparedBorrowDE.obj", "CSettingsSessionDE.obj", "CCameraSessionDE.obj",
+                        "CAudioSessionDE.obj", "CStreamingSessionDE.obj", "CStreamingDE.obj",
+                        "CGameSessionProductsDE.obj", "CGamePreparedSessionDE.obj",
                         "CPoolsDE.obj", "CGameDE.obj", "CGameStockPlayerModelsDE.obj", "GameSdkStrings.obj", "CGameObjectGroupResetDE.obj",
                         "CWorldSessionDE.obj", "CWorldGroundDE.obj", "CWorldLineDE.obj", "CWorldAreaDE.obj", "CWorldJetpackHeightDE.obj",
                         "CWorldPropertiesDE.obj", "CWorldRailDE.obj", "CWorldTraceDE.obj", "CAnimSessionDE.obj",
@@ -84,7 +87,19 @@ def main():
     # A parallel rebuild or fixture edit must invalidate the run. In
     # particular, do not report the hashes of a newer world implementation
     # against an executable assembled from earlier object files.
-    watched = [HOST, Path(__file__), HOST.with_name("LuaWorldFixture.h"), HOST.with_name("GamePresentationChecks.inl"),
+    img_source = ROOT / "Client/mods/deathmatch/logic/CClientIMG.cpp"
+    img_header = img_source.with_suffix(".h")
+    session_sources = [img_header, img_source, HOST.with_name("StreamingClientFixture.h"), HOST.with_name("ClientSessionOwner.inl"),
+                       *(HOST.with_name(f"{service}Session{kind}.inl") for service in ("Settings", "Audio", "Camera", "Streaming")
+                         for kind in ("Owner", "Checks")),
+                       *(ROOT / "Client/game_de" / f"{stem}.{ext}" for stem in ("CGameDE", "CGameServiceBindingDE", "CGamePreparedBorrowDE",
+                           "CGameClientServicesDE", "CGameClientLifecycleDE", "CSettingsSessionDE", "CCameraSessionDE", "CAudioSessionDE",
+                           "CStreamingSessionDE", "CStreamingDE") for ext in ("cpp", "h") if stem != "CGameClientLifecycleDE" or ext == "cpp"),
+                       ROOT / "Client/game_de/CGameSessionProductsDE.h",
+                       ROOT / "Client/game_de/CGameSessionProductsDE.cpp", ROOT / "Client/game_de/NativeClientServiceProviders.h",
+                       ROOT / "Client/game_de/CGamePreparedSessionDE.cpp", ROOT / "Client/sdk/game/CGameSessionPreparation.h",
+                       *sorted((ROOT / "Client/game_de").glob("Native*SessionAccess.h"))]
+    watched = [*session_sources, HOST, Path(__file__), HOST.with_name("LuaWorldFixture.h"), HOST.with_name("GamePresentationChecks.inl"),
                ROOT / "Client/sdk/game/CWorld.h", ROOT / "Client/sdk/game/CColPoint.h",
                ROOT / "Client/mods/deathmatch/logic/luadefs/CLuaEngineDefs.cpp",
                ROOT / "Client/mods/deathmatch/logic/CStaticFunctionDefinitions.cpp",
@@ -121,6 +136,11 @@ def main():
                  "Model": "mta::game_de::CModelInfoRequestDE", "AnimManager": "mta::game_de::CAnimSessionDE",
                  "LegacyGame": "CGame", "Core": "CCoreInterface", "Streaming": "mta::game_de::CStreamingDE", "Store": "CColStore", "Item": "CWeapon",
                  "Adapter": "mta::game_de::IGameAdapter", "Hud": "CHud", "Fires": "CFireManager"}
+        concrete = {"Game", "World", "AnimManager"}
+        for service in ("Camera", "Settings", "Audio", "Streaming"):
+            label = service + "Session"
+            types[label] = f"mta::game_de::C{label}DE"
+            concrete.add(label)
         required_methods = {"Model": {"IsValid", "GetInterface", "GetModel", "GetRefCount"},
                             "Settings": {"GetVolumetricShadowsEnabledByVideoSetting", "IsDynamicPedShadowsEnabledByVideoSetting",
                                          "ResetVolumetricShadows", "ResetDynamicPedShadows", "UpdateFieldOfViewFromSettings", "GetNumVideoModes",
@@ -135,12 +155,13 @@ def main():
             probe.write_text('#include "CGameClientServicesDE.h"\n#include "CGameSettingsDE.h"\n#include "CAudioEngineDE.h"\n'
                              '#include "CCameraTransitionDE.h"\n#include "CPoolsDE.h"\n#include "CModelInfoRequestDE.h"\n#include "CStreamingDE.h"\n'
                              '#include "CAnimManagerDE.h"\n#include "CWorldSessionDE.h"\n#include <game/CColStore.h>\n'
+                             '#include "CGameSessionProductsDE.h"\n#include "CStreamingSessionDE.h"\n'
                              '#include <game/CWeapon.h>\n#include <game/CHud.h>\n#include <game/CFireManager.h>\n'
                              + ('#include <SharedUtil.h>\n#include <core/CCoreInterface.h>\n' if label == "Core" else "")
-                             + (f"using Receiver = {typename};\n" if label in ("Game", "World", "AnimManager")
+                             + (f"using Receiver = {typename};\n" if label in concrete
                                 else f"struct Receiver : {typename} {{}};\n")
                              + "void CheckAbstract(Receiver) {}\n")
-            if label in ("Game", "World", "AnimManager"):
+            if label in concrete:
                 # Missing SDK methods must fail the build, including those
                 # that aren't directly invoked by this controlled host.
                 run("inspect-" + label, ["cl", *options, "/Zs", probe])
@@ -172,6 +193,16 @@ def main():
         (work / "get-valid-ped-models.inl").write_text(lua_source[start:lua_source.index("\n}", start) + 2])
         engine_defs = ROOT / "Client/mods/deathmatch/logic/luadefs/CLuaEngineDefs.cpp"
         engine_source = engine_defs.read_text()
+        start = engine_source.index("bool EngineStreamingSetBufferSize(")
+        (work / "set-streaming-buffer.inl").write_text(engine_source[start:engine_source.index("\n}", start) + 2])
+        img_types = img_header.read_text()
+        (work / "streaming-file-types.inl").write_text(img_types[img_types.index("struct tImgFileInfo"):img_types.index("class CClientIMG :")])
+        img = img_source.read_text()
+        start = img.index("struct ScopedImageUpdate")
+        (work / "image-update.inl").write_text(img[start:img.index("\n    };", start) + len("\n    };")])
+        for method in ("LinkModel", "UnlinkModel", "StreamDisable"):
+            start = img.index(f"bool CClientIMG::{method}(")
+            (work / f"{method}.inl").write_text(img[start:img.index("\n}", start) + 2])
         start = engine_source.index("std::variant<bool, CLuaMultiReturn<char, char>> CLuaEngineDefs::EngineGetModelVisibleTime(")
         (work / "get-model-visible-time.inl").write_text(engine_source[start:engine_source.index("\n}", start) + 2])
         catalog_fixture = HOST.with_name("LuaPedModelCatalogFixture.h")
@@ -248,7 +279,7 @@ def main():
                          'extern "C" __declspec(dllexport) const CCameraTransitionView* FindViewService(const CCamera* camera) {\n'
                          '    return dynamic_cast<const CCameraTransitionView*>(camera);\n}\n'
                          '#include "LuaPedModelCatalogFixture.h"\n#pragma push_macro("ADD_ENUM")\n#undef ADD_ENUM\n'
-                         '#include "LuaObjectGroupFixture.h"\n#include "LuaWorldFixture.h"\n#pragma pop_macro("ADD_ENUM")\n')
+                         '#include "StreamingClientFixture.h"\n#include "LuaObjectGroupFixture.h"\n#include "LuaWorldFixture.h"\n#pragma pop_macro("ADD_ENUM")\n')
         run("client-dll", ["cl", *options, "/I" + str(ROOT / "vendor/lua/src"), "/I" + str(HOST.parent), "/LD", probe, "/Fe:camera_client.dll",
                            "/link", lua_lib])
         run("compile", ["cl", *options, HOST, "/Fe:host.exe", "/link", "game.lib", "camera_client.lib", "bcrypt.lib", "dxgi.lib",
@@ -257,7 +288,7 @@ def main():
             env["MTA_DE_AUDIO_ROOT"] = str(args.cooked_root.resolve(strict=True))
         execution = run("execute", [work / "host.exe", *(["--cooked"] if args.cooked_root else [])])
         checks = int(re.search(r"^Passed (\d+) DE game service checks\s*$", execution, re.M).group(1))
-        sources = [HOST, Path(__file__), ROOT / "Client/game_de/CGameCameraAudioDE.h", ROOT / "Client/game_de/CGameCameraAudioDE.cpp",
+        sources = [*session_sources, HOST, Path(__file__), ROOT / "Client/game_de/CGameCameraAudioDE.h", ROOT / "Client/game_de/CGameCameraAudioDE.cpp",
                    ROOT / "Client/game_de/CGameObjectGroupResetDE.h", ROOT / "Client/game_de/CGameObjectGroupResetDE.cpp",
                    ROOT / "Client/game_de/CGameObjectGroupsDE.cpp", ROOT / "Client/game_de/NativeObjectGroupResourceAccess.h",
                    ROOT / "Client/game_de/CObjectGroupPhysicalPropertiesDE.h", ROOT / "Client/game_de/CObjectGroupPhysicalPropertiesDE.cpp",
@@ -308,6 +339,7 @@ def main():
             if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
                 raise RuntimeError(f"input changed during the game service checks: {path}")
         record["worldInputsUnchanged"] = True
+        record["sessionInputsUnchanged"] = True
         (output / "verification.json").write_text(json.dumps(record, indent=2) + "\n")
     print(output / "verification.json")
 

@@ -10,6 +10,19 @@
 
 #include <StdInc.h>
 #include "game/CStreaming.h"
+#include <stdexcept>
+
+namespace
+{
+    // Streaming out model users can call back into the same IMG. No nested
+    // update may remove the recovery record that the outer operation owns.
+    struct ScopedImageUpdate
+    {
+        bool& active;
+        explicit ScopedImageUpdate(bool& flag) : active(flag) { active = true; }
+        ~ScopedImageUpdate() { active = false; }
+    };
+}
 
 struct tImgHeader
 {
@@ -39,7 +52,16 @@ CClientIMG::CClientIMG(class CClientManager* pManager, ElementID ID)
 CClientIMG::~CClientIMG()
 {
     m_pImgManager->RemoveFromList(this);
-    Unlink();
+    try
+    {
+        Unlink();
+    }
+    catch (const std::runtime_error& error)
+    {
+        // A retired session refuses SDK calls. The engine owner retains
+        // outstanding handles for its shutdown. Never retry on another game.
+        OutputDebugStringA(error.what());
+    }
 }
 
 void CClientIMG::Unlink()
@@ -161,12 +183,13 @@ bool CClientIMG::IsStreamed()
 
 bool CClientIMG::StreamEnable()
 {
-    if (m_fileInfos.empty())
+    if (m_updatingArchive || m_fileInfos.empty())
         return false;
 
     if (IsStreamed())
         return false;
 
+    ScopedImageUpdate update(m_updatingArchive);
     if (m_LargestFileSizeBlocks == 0)
     {
         for (const auto& fileInfo : m_fileInfos)
@@ -185,17 +208,17 @@ bool CClientIMG::StreamEnable()
 
 bool CClientIMG::StreamDisable()
 {
-    if (!IsStreamed())
+    if (!IsStreamed() || m_updatingArchive)
         return false;
 
-    // Unlink all models
-    for (const auto& v : m_restoreInfo)
+    // Consume each successful restoration now. A later refusal must leave
+    // only the remaining links for the next cleanup attempt.
+    while (!m_restoreInfo.empty())
     {
-        StreamOutModelUsers(v.uiModelID);
-        g_pGame->GetStreaming()->SetStreamingInfo(v.uiModelID, v.ucStreamID, v.uiOffset, v.usSize);
+        if (!UnlinkModel(m_restoreInfo.begin()->first))
+            return false;
     }
-    m_restoreInfo.clear();
-    m_restoreInfo.shrink_to_fit();
+    ScopedImageUpdate update(m_updatingArchive);
 
     // Remove archive from streaming
     g_pGame->GetStreaming()->RemoveArchive(m_ucArchiveID);
@@ -215,11 +238,19 @@ bool CClientIMG::StreamDisable()
 
 bool CClientIMG::LinkModel(unsigned int uiModelID, size_t uiFileID)
 {
-    if (!IsStreamed())
+    if (!IsStreamed() || m_updatingArchive)
         return false;
+    ScopedImageUpdate update(m_updatingArchive);
 
     tImgFileInfo* pFileInfo = GetFileInfo(uiFileID);
     if (!pFileInfo)
+        return false;
+
+    // A streaming callback can invalidate the file entry. Copy its block
+    // range before entering the SDK, including during stream-out.
+    const auto offset = pFileInfo->uiOffset;
+    const auto size = pFileInfo->usSize;
+    if (offset > UINT32_MAX - size)
         return false;
 
     CStreamingInfo* pCurrInfo = g_pGame->GetStreaming()->GetStreamingInfo(uiModelID);
@@ -229,26 +260,54 @@ bool CClientIMG::LinkModel(unsigned int uiModelID, size_t uiFileID)
     if (pCurrInfo->archiveId == m_ucArchiveID)
         return true;  // Already linked
 
-    m_restoreInfo.emplace_back(uiModelID, pCurrInfo->offsetInBlocks, pCurrInfo->sizeInBlocks, pCurrInfo->archiveId);
-
+    // The SDK exposes a 32-bit block count but the restore record and
+    // SetStreamingInfo accept only 16 bits. Never replace an unrestorable row.
+    if (pCurrInfo->sizeInBlocks > UINT16_MAX || pCurrInfo->offsetInBlocks > UINT32_MAX - pCurrInfo->sizeInBlocks || pCurrInfo->archiveId == INVALID_ARCHIVE_ID)
+        return false;
+    const tLinkedModelRestoreInfo restore(uiModelID, pCurrInfo->offsetInBlocks, static_cast<unsigned short>(pCurrInfo->sizeInBlocks), pCurrInfo->archiveId);
     StreamOutModelUsers(uiModelID);
 
-    g_pGame->GetStreaming()->SetStreamingInfo(uiModelID, m_ucArchiveID, pFileInfo->uiOffset, pFileInfo->usSize);
+    auto*       streaming = g_pGame->GetStreaming();
+    const auto* current = streaming->GetStreamingInfo(uiModelID);
+    if (!current || current->archiveId != restore.ucStreamID || current->offsetInBlocks != restore.uiOffset || current->sizeInBlocks != restore.usSize)
+        return false;
+
+    // Reserve before publication. If the owner refuses after an actual
+    // relink, the original is still available. A retry of an unapplied
+    // write replaces the one pending entry instead of adding a duplicate.
+    m_restoreInfo.insert_or_assign(uiModelID, restore);
+    streaming->SetStreamingInfo(uiModelID, m_ucArchiveID, offset, size);
 
     return true;
 }
 
 bool CClientIMG::UnlinkModel(unsigned int uiModelID)
 {
-    const auto it =
-        std::find_if(m_restoreInfo.begin(), m_restoreInfo.end(), [uiModelID](const auto& restoreInfo) { return restoreInfo.uiModelID == uiModelID; });
-
+    if (!IsStreamed() || m_updatingArchive)
+        return false;
+    ScopedImageUpdate update(m_updatingArchive);
+    const auto        it = m_restoreInfo.find(uiModelID);
     if (it == m_restoreInfo.end())
         return false;
 
-    StreamOutModelUsers(uiModelID);
-    g_pGame->GetStreaming()->SetStreamingInfo(uiModelID, it->ucStreamID, it->uiOffset, it->usSize);
-
+    const auto* current = g_pGame->GetStreaming()->GetStreamingInfo(uiModelID);
+    if (!current)
+        return false;
+    if (current->archiveId == m_ucArchiveID)
+    {
+        StreamOutModelUsers(uiModelID);
+        auto* streaming = g_pGame->GetStreaming();
+        current = streaming->GetStreamingInfo(uiModelID);
+        if (!current)
+            return false;
+        if (current->archiveId == m_ucArchiveID)
+        {
+            const auto& restore = it->second;
+            streaming->SetStreamingInfo(uiModelID, restore.ucStreamID, restore.uiOffset, restore.usSize);
+        }
+    }
+    // A failed publish or another archive may already have moved the row.
+    // In either case writing the old restore data would overwrite its owner.
     m_restoreInfo.erase(it);
 
     return true;

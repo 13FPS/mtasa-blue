@@ -27,6 +27,7 @@ namespace mta::game_de
         CGamePreparedBorrowDE(CGamePreparedBorrowDE&&) = delete;
         CGamePreparedBorrowDE& operator=(CGamePreparedBorrowDE&&) = delete;
 
+        NativeGameTimingAccess& Issuer() const noexcept { return native; }
         ClockResult Acquire(const NativeGameConstructorServices&) noexcept;
         ClockResult ReadServices(NativeGameConstructorServices&) const noexcept;
         void        ClosePublication() noexcept { publicationClosed.store(true); }
@@ -34,6 +35,10 @@ namespace mta::game_de
         ClockResult ReleaseOnProducer() noexcept;
 
     private:
+        // A single retained graph cannot back two independently closable
+        // games. Only the serialized host may attach or retire a product.
+        friend class CGameServiceSessionDE;
+        const class CGameServiceSessionDE* attached = nullptr;
         NativeGameTimingAccess&         native;
         NativeGameConstructorServices   services;
         NativePreparedGameBorrow::Token token;

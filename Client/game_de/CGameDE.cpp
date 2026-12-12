@@ -262,7 +262,7 @@ namespace mta::game_de
     {
         if (sessionRetired)
             RequireNativeWrite(ClockResult::Stopped, operation);
-        const auto status = NativeWrites().ValidateConstructorServices(preparedServices);
+        const auto status = serviceLifetime ? serviceLifetime() : NativeWrites().ValidateConstructorServices(preparedServices);
         RequireNativeWrite(sessionRetired ? ClockResult::Stopped : status, operation);
         return preparedServices;
     }
@@ -276,6 +276,8 @@ namespace mta::game_de
     {
         if (sessionRetired)
             return ClockResult::Stopped;
+        if (serviceLifetime)
+            return serviceLifetime();
         const auto status = preparedServices.generation ? NativeWrites().ValidateConstructorServices(preparedServices) : ClockResult::Ok;
         // A validation callback can retire this same facade before returning.
         return sessionRetired ? ClockResult::Stopped : status;

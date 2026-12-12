@@ -59,15 +59,34 @@
                       "manager failure consumed the presentation lease");
                 owner.directoryStatus = ClockResult::Ok;
                 owner.clientRenderer = std::make_shared<RenderService>();
+                const auto initialServices = owner.current;
                 owner.onManagerRead = [&] { ++owner.current.generation; };
                 Check(Refused([&] { CGameClientPresentationDE stale(borrow, settings, camera, audio, timing, clock, owner, streaming, state, services); }) &&
                           !borrow.lifetime->consumed,
                       "stale animation binding consumed the Core lease");
-                owner.current = services;
-                CGameClientPresentationDE presented(borrow, settings, camera, audio, timing, clock, owner, streaming, state, services);
+                owner.current = initialServices;
+                RetainedGraph         held(owner);
+                CGameServiceSessionDE orphan(held.graph);
+                CSettingsSessionDE    orphanSettings(orphan, profile);
+                CCameraSessionDE      orphanCamera(orphan, pools, transition);
+                CAudioSessionDE       orphanAudio(orphan, manager);
+                Check(Refused([&] { orphanCamera.GetShakeForce(); }) && Refused([&] { orphanSettings.IsWideScreenEnabled(); }) &&
+                          Refused([&] { orphanAudio.PauseAllSound(true); }),
+                      "detached services accepted an operation");
+                Check(Refused([&] { Game mixed(orphanSettings, camera, audio, timing, clock, owner, streaming, state, services); }),
+                      "partial services were mixed into a retained session");
+                CGameSessionProductsDE products(held.graph, borrow, profile, nullptr, pools, transition, manager, timing, clock, streaming, state);
+                CGame&                 presented = products.Game();
+                Check(Refused([&] { Game duplicate(orphanSettings, orphanCamera, orphanAudio, timing, clock, owner, streaming, state, services); }),
+                      "a second game claimed the same retained graph");
                 Check(presented.GetRenderer() == owner.clientRenderer.get(), "production constructor did not bind the owner's renderer");
                 owner.clientRenderer.reset();
                 CGame& active = presented;
+                CheckLoadedClient(owner, active, profile, manager, transition, pools);
+                auto* cachedCamera = active.GetCamera();
+                auto* cachedSettings = active.GetSettings();
+                auto* cachedAudio = active.GetAudioEngine();
+                auto* cachedStreaming = active.GetStreaming();
                 Check(dynamic_cast<CWorldSessionDE*>(active.GetWorld()) && active.GetWorld() == presented.GetWorld() &&
                           dynamic_cast<CAnimSessionDE*>(active.GetAnimManager()) && active.GetAnimManager() == presented.GetAnimManager(),
                       "production presentation did not retain the concrete world and animation manager");
@@ -84,8 +103,58 @@
                 Check(Refused([&] { active.Terminate(); }) && !borrow.lifetime->revoked && !producer.retirements,
                       "live animation sequence command released the game");
                 owner.animationSequencePending = false;
+                bool closingRefused = false;
+                owner.duringMaintenance = [&] { closingRefused = Refused([&] { cachedStreaming->GetMemoryUsed(); }); };
+                owner.maintenanceResult = ClockResult::WriteFailure;
+                Check(Refused([&] { active.Terminate(); }) && closingRefused && !borrow.lifetime->revoked && active.GetStreaming() == cachedStreaming,
+                      "failed termination lost or exposed closing services");
+                owner.maintenanceResult = ClockResult::Ok;
                 active.Terminate();
+                Check(Refused([&] { cachedCamera->GetShakeForce(); }) && Refused([&] { cachedAudio->PauseAllSound(true); }) &&
+                          Refused([&] { cachedSettings->IsWideScreenEnabled(); }) && Refused([&] { cachedStreaming->GetMemoryUsed(); }) &&
+                          Refused([&] { cachedStreaming->HasModelLoaded(0); }),
+                      "cached SDK services survived game termination");
+                Check(products.DrainOnProducer() == ClockResult::Busy, "product drained before producer stop");
+                products.ClosePublication();
+                owner.retained.CloseIssuance();
+                Check(products.DrainOnProducer() == ClockResult::Ok, "quiesced camera receiver could not drain");
+                Check(held.graph.ReleaseOnProducer() == ClockResult::Busy, "producer released the graph while its products were still live");
                 Check(borrow.lifetime->revoked && !borrow.ownerClient->clientGeneration && Refused([&] { active.DisableVSync(); }) && producer.requests == 1,
                       "retired game reused the presentation client");
             }
             Check(producer.retirements == 1, "presentation client retired twice");
+            {
+                RetainedGraph held(owner);
+                borrow.lifetime = PresentationPolicyBorrowLifetime::Create();
+                borrow.ownerClient = &borrow.lifetime->client;
+                CGameSessionProductsDE products(held.graph, borrow, profile, nullptr, pools, transition, manager, timing, clock, streaming, state);
+                auto&                  live = products.Game();
+                auto*                  receiver = live.GetStreaming();
+                ClockResult            nestedDrain = ClockResult::Ok;
+                bool                   foreignRefused{};
+                owner.duringStreamRead = [&]
+                {
+                    std::thread otherThread([&] { foreignRefused = Refused([&] { live.Terminate(); }); });
+                    otherThread.join();
+                    products.ClosePublication();
+                    owner.retained.CloseIssuance();
+                    nestedDrain = products.DrainOnProducer();
+                };
+                Check(Refused([&] { receiver->GetMemoryUsed(); }) && foreignRefused && nestedDrain == ClockResult::Busy &&
+                          products.DrainOnProducer() == ClockResult::Ok,
+                      "a live service callback drained or accepted foreign shutdown");
+            }
+            {
+                RetainedGraph         held(owner);
+                CGameServiceSessionDE scope(held.graph);
+                CSettingsSessionDE    preferences(scope, profile);
+                CCameraSessionDE      liveView(scope, pools, transition);
+                CAudioSessionDE       sound(scope, manager);
+                Game                  loaded(preferences, liveView, sound, timing, clock, owner, streaming, state, scope.Services());
+                auto*                 receiver = loaded.GetStreaming();
+                held.graph.ClosePublication();
+                Check(!loaded.GetPools() && Refused([&] { loaded.GetPlayerInfo(); }) && Refused([&] { loaded.GetStreaming(); }) &&
+                          Refused([&] { receiver->HasModelLoaded(0); }) && Refused([&] { liveView.GetShakeForce(); }) &&
+                          Refused([&] { preferences.IsWideScreenEnabled(); }) && Refused([&] { sound.PauseAllSound(false); }),
+                      "closed publication was silently renewed by a matching owner");
+            }

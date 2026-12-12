@@ -59,11 +59,13 @@ void CClientIMGManager::RemoveAll()
     // Make sure they don't remove themselves from our list
     m_bRemoveFromList = false;
 
-    // Run through our list deleting the IMG's
-    std::list<CClientIMG*>::iterator iter = m_List.begin();
-    for (; iter != m_List.end(); iter++)
+    // StreamDisable recalculates the buffer across this list. Remove each
+    // pointer before destruction so later cleanup never visits a freed IMG.
+    while (!m_List.empty())
     {
-        delete *iter;
+        auto* image = m_List.front();
+        m_List.pop_front();
+        delete image;
     }
 
     // Allow list removal again

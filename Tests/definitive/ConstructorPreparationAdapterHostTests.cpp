@@ -242,7 +242,7 @@ namespace mta::game_de
         next.frames = 4;
         next.phase = SessionPreparationPhase::Retained;
         next.result = ClockResult::Ok;
-        next.missingProviders = MissingPlayerMotion | MissingGameLifecycle;
+        next.missingProviders = MissingPlayerMotion | MissingGameLifecycle | MissingCameraSession | MissingSettingsSession | MissingPhysicalEntities;
         switch (stats->badRead)
         {
             case 1:
@@ -547,7 +547,9 @@ namespace
         host.stats.badRead = 20;
         Check(host.module.RenewNativeClockService(17) && host.module.ReadNativeSessionPreparation(17, receipt) &&
                   receipt.phase == SessionPreparationPhase::Retained && receipt.frames == 4 && receipt.playerResult == ClockResult::Ok &&
-                  receipt.frontendGeneration == 3 && receipt.sampleSequence == 5 && receipt.missingProviders == (MissingPlayerMotion | MissingGameLifecycle) &&
+                  receipt.frontendGeneration == 3 && receipt.sampleSequence == 5 &&
+                  receipt.missingProviders ==
+                      (MissingPlayerMotion | MissingGameLifecycle | MissingCameraSession | MissingSettingsSession | MissingPhysicalEntities) &&
                   !host.module.IsGameplayReady(),
               "a retained service receipt never grants a gameplay capability");
         host.stats.badRead = 19;

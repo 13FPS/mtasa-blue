@@ -21,6 +21,7 @@
 #include "NativePlayerMotionAccess.h"
 #include "NativePlayerPoseAccess.h"
 #include "NativePlayerSpawnAccess.h"
+#include "NativeClientServiceProviders.h"
 
 namespace mta::game_de
 {
@@ -33,7 +34,7 @@ namespace mta::game_de
                    (dynamic_cast<NativePlayerSpawnAccess*>(&owner) ? 0u : MissingPlayerSpawn) |
                    (dynamic_cast<NativePlayerMotionAccess*>(&owner) ? 0u : MissingPlayerMotion) |
                    (dynamic_cast<NativePlayerPoseAccess*>(&owner) ? 0u : MissingPlayerPose) |
-                   (dynamic_cast<NativePlayerInteractionAccess*>(&owner) ? 0u : MissingPlayerInteraction);
+                   (dynamic_cast<NativePlayerInteractionAccess*>(&owner) ? 0u : MissingPlayerInteraction) | MissingClientServices(owner);
         }
     }
 
@@ -95,7 +96,13 @@ namespace mta::game_de
                 receipt.playerResult = CLocalPlayerSelectionDE::Reader(samples, owner).Select(handle, receipt.frontendGeneration, receipt.sampleSequence);
             }
             else if (graph || receipt.result == ClockResult::OwnerConflict)
+            {
+                // A failed retained frame is terminal even if a later service
+                // lookup would once again match every captured address.
+                if (graph)
+                    graph->ClosePublication();
                 receipt.phase = SessionPreparationPhase::Revoked;
+            }
         }
         ReleaseSRWLockExclusive(&lock);
     }

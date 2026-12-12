@@ -48,9 +48,11 @@ The menu does not start either operation automatically.
    retirement succeeds. An in-flight callback can require a later retry.
 
 The session report contains no SDK addresses. `missingProviders` identifies
-absent lifecycle, environment and player interfaces on the captured owner.
-Even an empty mask cannot establish that the camera, audio, pool, animation,
-world and other client services are ready. A successful `playerResult` means
+absent lifecycle, environment, player, camera, audio, settings, streaming and
+entity lookup interfaces on the captured owner. Build Core and Game DE
+together when updating this mask. Older readers reject unrecognized bits.
+An empty mask only establishes that each interface exists. The backend must
+still qualify its operations on the current frame. A successful `playerResult` means
 that a fresh script handle matched the native local player and pool identity
 during that frame. It says nothing about whether Deathmatch spawned the player.
 
@@ -60,7 +62,18 @@ expired observations and replacement actors. Call `Retire` on the engine thread
 before releasing the pool. The controlled spawn test uses this path with the
 production SDK wrappers and a test owner.
 
+The loaded SDK assembly in `CGameSessionProductsDE` uses one retained graph
+and the presentation provider's Core instance. It binds the stock model
+factories lazily and keeps camera, audio, settings and streaming available
+for the lifetime of the game. Stop new calls with `ClosePublication`, quiesce
+consumers and stop native issuance. Call `DrainOnProducer` before destroying
+the group, then release the graph. A failed drain keeps the products alive
+for a retry. The shipping adapter still returns a null game interface.
+
 The focused checks in `Tests/definitive` cover different parts of this path.
+`test_game_camera_audio_de.py` links the Game DE Release x64 objects to a
+controlled owner and exercises the loaded assembly, including Deathmatch's
+IMG link and unlink methods and its streaming buffer size conversion.
 `test_constructor_preparation_adapter_host.ps1` checks Core against complete
 and partial DLLs. `test_clock_service.ps1 -Scope PreparedGameBorrow` exercises
 capture, player identity and producer drain on owned memory. The

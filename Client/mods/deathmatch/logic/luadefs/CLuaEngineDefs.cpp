@@ -66,7 +66,13 @@ size_t EngineStreamingGetMemorySize()
 // Set streaming buffer size
 bool EngineStreamingSetBufferSize(size_t sizeBytes)
 {
-    const auto sizeBlocks = sizeBytes / 2048;
+    // Both the SDK byte count and the two equal streaming buffers must
+    // remain representable after converting the Lua size on a 64-bit client.
+    if (sizeBytes > UINT32_MAX)
+        return false;
+    const auto sizeBlocks = static_cast<std::uint32_t>(sizeBytes / 2048);
+    if (sizeBlocks + (sizeBlocks % 2) > UINT32_MAX / 2048)
+        return false;
     if (sizeBlocks > g_pClientGame->GetManager()->GetIMGManager()->GetLargestFileSizeBlocks())
     {  // Can't allow it to be less than the largest file
         return g_pGame->GetStreaming()->SetStreamingBufferSize(sizeBlocks);

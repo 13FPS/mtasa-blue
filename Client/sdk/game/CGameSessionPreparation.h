@@ -25,8 +25,15 @@ namespace mta::game_de
         MissingPlayerMotion = 1u << 3,
         MissingPlayerPose = 1u << 4,
         MissingPlayerInteraction = 1u << 5,
-        SessionProviderMask =
-            MissingGameLifecycle | MissingGameEnvironment | MissingPlayerSpawn | MissingPlayerMotion | MissingPlayerPose | MissingPlayerInteraction
+        MissingCameraSession = 1u << 6,
+        MissingAudioSession = 1u << 7,
+        MissingSettingsSession = 1u << 8,
+        MissingStreamingSession = 1u << 9,
+        MissingWorldEntities = 1u << 10,
+        MissingPhysicalEntities = 1u << 11,
+        SessionProviderMask = MissingGameLifecycle | MissingGameEnvironment | MissingPlayerSpawn | MissingPlayerMotion | MissingPlayerPose |
+                              MissingPlayerInteraction | MissingCameraSession | MissingAudioSession | MissingSettingsSession | MissingStreamingSession |
+                              MissingWorldEntities | MissingPhysicalEntities
     };
     struct SessionPreparationStateV1
     {

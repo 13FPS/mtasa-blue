@@ -17,7 +17,7 @@ namespace mta::game_de
     {
         // A destructor may run on a callback or foreign thread. It cannot
         // establish producer quiescence or discard the Runtime's live hold.
-        if (token)
+        if (token || attached)
             std::terminate();
     }
     ClockResult CGamePreparedBorrowDE::Acquire(const NativeGameConstructorServices& supplied) noexcept
@@ -77,6 +77,8 @@ namespace mta::game_de
             return ClockResult::Busy;
         if (!token)
             return ClockResult::Ok;
+        if (attached)
+            return ClockResult::Busy;
         auto result = native.CheckPreparedGameBorrowDrain(token);
         if (result != ClockResult::Ok)
             return result;

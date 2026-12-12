@@ -12,6 +12,7 @@
 #pragma once
 
 #include "CClientEntity.h"
+#include <map>
 #include <vector>
 #include <fstream>
 #include <optional>
@@ -83,5 +84,8 @@ private:
     std::vector<tImgFileInfo> m_fileInfos;
     size_t                    m_LargestFileSizeBlocks;  // The size of the largest file [in streaming blocks/sectors]
 
-    std::vector<tLinkedModelRestoreInfo> m_restoreInfo;
+    // A provider can refuse after committing the change. Keep one recovery
+    // record per model until an observation shows that it no longer links here.
+    std::map<unsigned int, tLinkedModelRestoreInfo> m_restoreInfo;
+    bool                                            m_updatingArchive = false;
 };

@@ -111,6 +111,14 @@ namespace mta::game_de
         bool          CheckWorldCheats() const noexcept;
         void          ClearExpectedWorldCheats() noexcept { expectedCheats.fill(false); }
         std::uint64_t PreparedServiceGeneration() const noexcept { return preparedServices.generation; }
+        // A complete client borrows the same retained graph for all of its
+        // cached products. Its admission must also end on producer closure.
+        void BindServiceLifetime(const NativeGameConstructorServices& supplied, std::function<ClockResult()> validate)
+        {
+            if (!supplied.Complete() || !preparedServices.Same(supplied) || serviceLifetime || !validate)
+                RequireNativeWrite(ClockResult::OwnerConflict, "prepared game lifetime");
+            serviceLifetime = std::move(validate);
+        }
 
         enum class ConstructorServices : unsigned char
         {
@@ -154,6 +162,7 @@ namespace mta::game_de
         std::array<bool, MtaGame::CWorldCheatPolicy::Members.size()>                       expectedCheats{};
         bool                                                                               sessionRetired = false;
         NativeGameConstructorServices                                                      preparedServices;
+        std::function<ClockResult()>                                                       serviceLifetime;
         CWeaponStatManager*                                                                preparedWeaponManager = nullptr;
         CClockDE&                                                                          clock;
         CKeyGenDE                                                                          keyGen;

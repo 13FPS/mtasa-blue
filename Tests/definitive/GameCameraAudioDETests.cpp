@@ -6,6 +6,12 @@
 #include <game/CVisibilityPlugins.h>
 #include <game/CWeapon.h>
 #include "../../Client/game_de/CGameSettingsDE.h"
+#include "../../Client/game_de/CGameSessionProductsDE.h"
+#include "../../Client/game_de/CStreamingSessionDE.h"
+#include "../../Client/game_de/NativeSettingsSessionAccess.h"
+#include "../../Client/game_de/NativeCameraSessionAccess.h"
+#include "../../Client/game_de/NativeAudioSessionAccess.h"
+#include <thread>
 #include "../../Client/game_de/CAudioEngineDE.h"
 #include "../../Client/game_de/CCameraTransitionDE.h"
 #include "../../Client/game_de/CObjectGroupPhysicalPropertiesDE.h"
@@ -52,6 +58,9 @@ extern "C" __declspec(dllimport) MtaGame::CLocalPlayerPool* FindSelectedPool(CPo
 extern "C" __declspec(dllimport) bool                       ProbeClientPedGroundDistance(CGame* game, float x, float y, float z, float* distance);
 extern "C" __declspec(dllimport) bool                       ProbeClientPedIsOnGround(CGame* game, float x, float y, float z, bool* isOnGround);
 extern "C" __declspec(dllimport) bool                       ProbeClientPedGroundRefusal(CGame* game, float x, float y, float z);
+extern "C" __declspec(dllimport) bool                       ProbeStreamingBuffer(CGame* game, std::size_t bytes, uint32 largest);
+extern "C" __declspec(dllimport) bool                       ProbeImageLink(CGame* game, unsigned int id, unsigned char archive);
+extern "C" __declspec(dllimport) bool                       ProbeImageRecovery(CGame* game, unsigned char archive);
 
 namespace
 {
@@ -210,6 +219,11 @@ namespace
     };
 
     class Access final : public NativeGameTimingAccess,
+                         public NativePhysicalEntityAccess,
+                         public NativeCameraSessionAccess,
+                         public NativeSettingsSessionAccess,
+                         public NativeStreamingSessionAccess,
+                         public NativeAudioSessionAccess,
                          public NativeGameEnvironmentAccess,
                          public NativeWorldEntityAccess,
                          public NativeWorldPropertiesAccess,
@@ -226,6 +240,11 @@ namespace
     public:
 #include "GameEnvironmentOwner.inl"
 #include "WorldEntityOwner.inl"
+#include "ClientSessionOwner.inl"
+#include "CameraSessionOwner.inl"
+#include "AudioSessionOwner.inl"
+#include "SettingsSessionOwner.inl"
+#include "StreamingSessionOwner.inl"
 #include "WorldPropertiesOwner.inl"
 #include "WorldRailOwner.inl"
 #include "WorldTraceOwner.inl"
@@ -732,9 +751,16 @@ namespace
     public:
         Profile(bool volumetric, bool dynamicPeds, float fov) : volumetric(volumetric), dynamicPeds(dynamicPeds), fov(fov) {}
 
+        bool missing = false;
         bool Get(const std::string& name, bool& out) override
         {
-            if (name == "volumetric_shadows")
+            if (missing)
+                return false;
+            if (name == "high_detail_vehicles" || name == "blur")
+                out = true;
+            else if (name == "high_detail_peds" || name == "corona_reflections")
+                out = false;
+            else if (name == "volumetric_shadows")
                 out = volumetric;
             else if (name == "dynamic_ped_shadows")
                 out = dynamicPeds;
@@ -744,6 +770,8 @@ namespace
         }
         bool Get(const std::string& name, float& out) override
         {
+            if (missing)
+                return false;
             Check(name == "fov", "unexpected float setting");
             out = fov;
             return true;
@@ -881,6 +909,42 @@ namespace
             return true;
         }
         return false;
+    }
+
+    // Even a failed check must drain the actual producer token so the
+    // envelope destructor does not hide the first test failure.
+    struct RetainedGraph
+    {
+        Access&                             owner;
+        const NativeGameConstructorServices captured;
+        CGamePreparedBorrowDE               graph;
+        explicit RetainedGraph(Access& access) : owner(access), captured(access.current), graph(access)
+        {
+            Check(owner.retained.Open(owner.BindingIdentity()) == ClockResult::Ok && graph.Acquire(captured) == ClockResult::Ok,
+                  "failed to retain the SDK constructor graph");
+        }
+        ~RetainedGraph()
+        {
+            owner.current = captured;
+            graph.ClosePublication();
+            owner.retained.CloseIssuance();
+            if (graph.ReleaseOnProducer() != ClockResult::Ok)
+                std::abort();
+        }
+    };
+
+    void CheckLoadedClient(Access& owner, CGame& active, Profile& profile, SoundManager& manager, Transition& transition, Pools& pools)
+    {
+        auto& settings = dynamic_cast<CSettingsSessionDE&>(*active.GetSettings());
+        auto& audio = dynamic_cast<CAudioSessionDE&>(*active.GetAudioEngine());
+        auto& camera = dynamic_cast<CCameraSessionDE&>(*active.GetCamera());
+        auto& session = camera.Session();
+        Check(active.GetPools() == &pools && active.GetAESoundManager() == &manager && &settings.Session() == &session && &audio.Session() == &session,
+              "game combined receivers from different graphs");
+#include "SettingsSessionChecks.inl"
+#include "AudioSessionChecks.inl"
+#include "CameraSessionChecks.inl"
+#include "StreamingSessionChecks.inl"
     }
 
     void CheckSessionWorld(Game& session, Game& unprepared, World& world, Access& owner)

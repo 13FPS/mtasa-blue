@@ -90,6 +90,10 @@ def main():
         skin = LOGIC / "CLocalPlayerSkin.h"
         receipt["sourceHashes"][skin.relative_to(ROOT).as_posix()] = hashlib.sha256(skin.read_bytes()).hexdigest()
         shutil.copyfile(skin, work / skin.name)
+        observation = ROOT / "Client/sdk/game/CLocalPlayerSkinObservation.h"
+        receipt["sourceHashes"][observation.relative_to(ROOT).as_posix()] = hashlib.sha256(observation.read_bytes()).hexdigest()
+        (work / "game").mkdir()
+        shutil.copyfile(observation, work / "game" / observation.name)
         motion = ROOT / "Client/sdk/game/CLocalPlayerSpawnMotion.h"
         receipt["sourceHashes"][motion.relative_to(ROOT).as_posix()] = hashlib.sha256(motion.read_bytes()).hexdigest()
         shutil.copyfile(motion, work / motion.name)

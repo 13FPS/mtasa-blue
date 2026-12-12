@@ -132,6 +132,8 @@ $sourceNames = @('Client/sdk/core/DefinitiveLocalPlayerSample.h', 'Client/sdk/ga
     'Client/game_de/NativePedPhysicalScalarsAccess.h','Client/game_de/NativePedPhysicalScalarsMemory.h','Client/game_de/NativePedPhysicalScalarsMemory.cpp','Client/game_de/NativePedPhysicalScalarsProfile.h',
     'Client/game_de/NativePedIntelligenceReader.h','Client/game_de/NativePedIntelligenceReader.cpp','Client/game_de/NativePedIntelligenceProfile.h',
     'Client/game_de/NativeTaskPoolReader.h','Client/game_de/NativeTaskPoolReader.cpp','Client/game_de/NativeTaskPoolProfile.h',
+    'Client/game_de/NativePlayerTaskManager.h','Client/game_de/NativePlayerTaskReset.h','Client/game_de/NativePlayerIntelligenceAccess.h',
+    'Client/game_de/CPlayerPedCompositionDE.h','Client/sdk/game/CLocalPlayerSkinObservation.h',
     'Client/game_de/NativeTaskRemovalAccess.h','Client/game_de/NativeTaskRemovalCalls.h','Client/game_de/NativeTaskRemovalCalls.cpp','Client/game_de/NativeTaskRemovalProfile.h','Client/game_de/CTaskManagerDE.h','Client/game_de/CTaskManagerDE.cpp',
     'Client/game_de/NativeModelBankReader.h','Client/game_de/NativeModelBankReader.cpp','Client/game_de/NativeModelBankProfile.h',
     'Client/game_de/NativeModelLoadedReader.h','Client/game_de/NativeModelLoadedReader.cpp','Client/game_de/NativeModelLoadedProfile.h',

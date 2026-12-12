@@ -4555,34 +4555,46 @@ bool CClientPed::_ChangeModel()
     // A nested selection is applied by the outer setter after its readback.
     if (m_settingLocalSkin)
         return true;
-    if (!m_pPlayerPed || (m_bIsLocalPlayer && !HasLocalModel()))
-        return false;
     auto* const player = m_pPlayerPed;
+    const auto  claim = m_localPlayerCleanup;
+    const auto  version = m_modelSelectionVersion;
+    auto        stillOwnsPlayer = [&]
+    {
+        return m_pPlayerPed == player && HasLocalModel() && claim.has_value() == m_localPlayerCleanup.has_value() &&
+               (!claim || (*claim && *m_localPlayerCleanup));
+    };
+    if (!player || (m_bIsLocalPlayer && !stillOwnsPlayer()))
+        return false;
     if (m_pUnconfirmedSkin && m_pUnconfirmedSkinOwner != player)
         return false;
     const auto currentModel = player->GetModelIndex();
-    if (m_pPlayerPed != player || (m_bIsLocalPlayer && !HasLocalModel()))
+    if (m_pPlayerPed != player || (m_bIsLocalPlayer && !stillOwnsPlayer()))
         return false;
     if (m_pUnconfirmedSkin)
     {
         ResolveUnconfirmedSkin(currentModel == m_unconfirmedSkinId);
-        if (m_pPlayerPed != player || !HasLocalModel())
+        if (!stillOwnsPlayer())
             return false;
     }
+    if (claim && version != m_modelSelectionVersion)
+        return false;
 
     if (currentModel == m_ulModel)
     {
-        if (!m_bIsLocalPlayer || !m_localPlayerCleanup)
+        if (!m_bIsLocalPlayer || !claim)
             return true;
-        // A failed DE install can leave the new model ID on an actor whose
-        // old clump has already been destroyed. Reuse the normal blocking
-        // path to rebuild it while retaining the current model reference.
-        const auto  version = m_modelSelectionVersion;
-        auto* const clump = player->GetRpClump();
-        if (m_pPlayerPed != player || !HasLocalModel() || !m_localPlayerCleanup || version != m_modelSelectionVersion || m_ulModel != currentModel)
+        // A streaming completion can arrive after an incomplete install.
+        // Only a stable mismatch or missing clump permits a blocking repair.
+        bool       current = true;
+        const auto stillSelected = [&]
+        {
+            current = current && stillOwnsPlayer() && version == m_modelSelectionVersion && m_ulModel == currentModel;
+            return current;
+        };
+        if (MtaClient::HasInstalledLocalSkin(player, currentModel, true, stillSelected))
+            return true;
+        if (!stillSelected())
             return false;
-        if (clump)
-            return true;
     }
 
     const auto                    requestedId = m_ulModel;
@@ -4591,7 +4603,6 @@ bool CClientPed::_ChangeModel()
     if (m_bIsLocalPlayer && !RetainRequestedModel("CClientPed::_ChangeModel", requested, requestedRegistration))
         return false;
     CModelInfo* pendingRelease = requested;
-    auto        stillOwnsPlayer = [&] { return m_pPlayerPed == player && HasLocalModel(); };
 
     // Only the outermost skin change restores vehicle startup. Both restoration
     // and model release call virtual SDK methods that can report failure.
@@ -6051,6 +6062,11 @@ try
     // withdraw it at any point, including while restoring saved state.
     if (!m_bIsLocalPlayer || !m_pPlayerPed || !g_pGame || !m_pManager || !g_pMultiplayer)
         return false;
+    // The supplied position can point into the actor's current transform.
+    // Even the first callback below can replace that storage.
+    CVector vecPosition;
+    if (pvecPosition)
+        vecPosition = *pvecPosition;
     const HealthOperation operation(*this);
     auto                  requireCurrent = [&]
     {
@@ -6082,12 +6098,10 @@ try
         pEntity->InternalAttachTo(NULL);
         requireCurrent();
     }
-    CVector vecPosition;
     if (!pvecPosition)
     {
         GetPosition(vecPosition);
         requireCurrent();
-        pvecPosition = &vecPosition;
     }
 
     // Health-only revival does not need the skin-change snapshot.
@@ -6124,9 +6138,12 @@ try
         bCameraCut = false;
     requireCurrent();
 
-    m_pPlayerPed->Respawn(pvecPosition, bCameraCut);
+    // The SDK accepts a mutable pointer. Keep Deathmatch's placement
+    // independent of any adjustments made to that parameter.
+    CVector nativePosition = vecPosition;
+    m_pPlayerPed->Respawn(&nativePosition, bCameraCut);
     requireCurrent();
-    SetPosition(*pvecPosition);
+    SetPosition(vecPosition);
     requireCurrent();
 
     m_pPlayerPed->SetLanding(false);

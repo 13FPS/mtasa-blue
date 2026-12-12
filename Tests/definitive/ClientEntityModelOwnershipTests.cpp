@@ -3,6 +3,7 @@
 #include <cstdint>
 #include "CModelInfoLookup.h"
 #include "CModelClumpSource.h"
+#include "CLocalPlayerSkin.h"
 #include <cstdio>
 #include <exception>
 #include <cstdlib>
@@ -11,6 +12,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -299,6 +301,7 @@ struct CClientVehicle : EntityStreaming
 };
 struct Player
 {
+    virtual ~Player() = default;
     unsigned long         id = 400;
     bool                  rendered = true;
     unsigned              installs{};
@@ -335,6 +338,20 @@ struct Player
     }
     void GetFightingStyle() {}
     void RebuildPlayer() {}
+};
+struct ObservedPlayer : Player, MtaGame::CLocalPlayerSkinObservation
+{
+    std::function<bool()> observe;
+    bool                  HasInstalledLocalSkin(std::uint32_t model) const override
+    {
+        Check(model == id, "the current actor and selected skin must agree for reuse");
+        return observe();
+    }
+};
+struct PlayerClaim
+{
+    std::shared_ptr<bool> live = std::make_shared<bool>(true);
+    explicit              operator bool() const { return *live; }
 };
 struct Multiplayer
 {
@@ -396,7 +413,7 @@ struct CClientPed
         }
     }
     bool ownsActor = true;
-    bool          m_localPlayerCleanup = false;
+    std::optional<PlayerClaim> m_localPlayerCleanup;
     bool HasLocalModel() const { return m_pPlayerPed && ownsActor; }
     Player* m_pUnconfirmedSkinOwner = nullptr;
     CModelInfo* m_pUnconfirmedSkin = nullptr;
@@ -521,7 +538,7 @@ int main(int argc, char** argv)
         const auto initial = p.actor.installs;
         p.actor.rendered = false;
         Check(p._ChangeModel() && p.actor.installs == initial && current->refs == 1, "Classic unexpectedly rebuilt a matching skin");
-        p.m_localPlayerCleanup = true;
+        p.m_localPlayerCleanup.emplace();
         p.actor.onClump = [&] { p.ownsActor = false; };
         Check(!p._ChangeModel() && p.actor.installs == initial && current->refs == 1, "lost actor reached a same-ID repair");
         p.actor.onClump = {};
@@ -536,6 +553,61 @@ int main(int argc, char** argv)
         Check(p._ChangeModel() && p.actor.installs == initial + 1 && current->refs == 1, "intact clump was rebuilt twice");
         p.ReleaseLoadedModel();
         Check(!current->refs, "same-ID repair retained an extra reference");
+        return 0;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "observed-skin-reuse") == 0)
+    {
+        ObservedPlayer actor;
+        CClientPed     p;
+        p.m_pPlayerPed = &actor;
+        p.m_localPlayerCleanup.emplace();
+        Check(p.SetModel(1000), "initial observed skin setup");
+        auto*      current = game.GetModelInfo(1000);
+        const auto initial = actor.installs;
+        unsigned   observations = 0;
+        actor.observe = [&]
+        {
+            ++observations;
+            return true;
+        };
+        p.ModelRequestCallback(current);
+        Check(observations == 1 && actor.installs == initial && current->refs == 1, "same-ID completion must confirm the live source before reuse");
+        actor.observe = []() -> bool { throw std::runtime_error("skin source unavailable"); };
+        bool refused = false;
+        try
+        {
+            p.ModelRequestCallback(current);
+        }
+        catch (const std::runtime_error& error)
+        {
+            refused = std::strcmp(error.what(), "skin source unavailable") == 0;
+        }
+        Check(refused && actor.installs == initial && current->refs == 1, "an unavailable source must preserve the prior actor and reference");
+        const auto reclaim = [&]
+        {
+            *p.m_localPlayerCleanup->live = false;
+            p.m_localPlayerCleanup.emplace();
+        };
+        actor.observe = [&]
+        {
+            reclaim();
+            return false;
+        };
+        Check(!p._ChangeModel() && actor.installs == initial && current->refs == 1, "a same-address reclaim cannot authorize repair");
+        actor.observe = [&]
+        {
+            ++p.m_modelSelectionVersion;
+            return true;
+        };
+        Check(!p._ChangeModel() && actor.installs == initial && current->refs == 1, "a superseded model selection cannot reuse a stale result");
+        actor.observe = [] { return true; };
+        actor.onRead = reclaim;
+        Check(!p._ChangeModel() && actor.installs == initial && current->refs == 1, "the original claim must cover the first model read");
+        actor.onRead = {};
+        actor.observe = [] { return false; };
+        Check(p._ChangeModel() && actor.installs == initial + 1 && current->refs == 1, "a stable negative observation must still allow repair");
+        p.ReleaseLoadedModel();
+        Check(!current->refs, "the observed repair must leave no extra model references");
         return 0;
     }
     if (argc == 2 && std::strcmp(argv[1], "skin-not-installed") == 0)

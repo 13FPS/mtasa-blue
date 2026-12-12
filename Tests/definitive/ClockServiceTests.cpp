@@ -10164,6 +10164,7 @@ int main(int argc, char** argv)
     const bool customSequenceStorageOnly = customSequenceStorageSuccess || customSequenceStorageUnknownAllocate || customSequenceStorageUnknownFree;
     const bool animationBlockFactoryOnly = argc == 3 && std::strcmp(argv[2], "--animation-block-factory") == 0;
     const bool animationBlockRefsOnly = argc == 3 && std::strcmp(argv[2], "--animation-block-refs") == 0;
+    const bool playerTaskOwnerOnly = argc == 3 && std::strcmp(argv[2], "--player-task-owner") == 0;
     const bool playerNativePrerequisitesOnly = argc == 3 && std::strcmp(argv[2], "--player-native-prerequisites") == 0;
     const bool pedMoveAnimOnly = argc == 3 && std::strcmp(argv[2], "--ped-move-anim") == 0;
     const bool pedRebuildOnly = argc == 3 && std::strcmp(argv[2], "--ped-rebuild") == 0;
@@ -10220,7 +10221,7 @@ int main(int argc, char** argv)
          worldLodRebaseOwnerOnly || worldRemoveOwnerOnly || worldAddOwnerOnly || worldMembershipOwnerOnly || poolUsageOwnerOnly || nestedPoolReadersOwnerOnly ||
          playerMoveAnimWorkloadReaderOnly || playerMoveAnimSetterOwnerOnly || playerMoveAnimHookOwnerOnly || playerMoveAnimReapplyOnly || pedMoveAnimOnly ||
          playerNativePrerequisitesOnly || animationBlockRefsOnly || animationBlockFactoryOnly || customSequenceStorageOnly || customAnimationResourcesOnly ||
-         animationManagerRefsOnly || animationGatewayOnly || customAnimationSequenceOnly || customAnimationSequenceCopyFrameOnly ||
+         playerTaskOwnerOnly || animationManagerRefsOnly || animationGatewayOnly || customAnimationSequenceOnly || customAnimationSequenceCopyFrameOnly ||
          animationHierarchyBankOnly || customAnimationSequenceNameOnly || freshCompressedSequenceOnly || privateHierarchyOnly || privateHierarchyScalarsOnly ||
          privateHierarchyNameOnly || privateHierarchyParentOnly || privateHierarchyEmptyOnly || freshUncompressedSequenceOnly ||
          privateHierarchyPostprocessOnly || privateAnimationFactoriesOnly || customAnimationCleanupOnly || standaloneSequenceOperationsOnly ||
@@ -11198,6 +11199,16 @@ int main(int argc, char** argv)
         ClockImageFixture fixture;
         fixture.Create(argv[1]);
         NativeAnimationBlocksOwnedSdk(fixture, &AnimationBlockRefsOwnerFixture::RunPrepared);
+        std::printf("Passed %u production clock service checks\n", checks.load());
+        return 0;
+    }
+    if (playerTaskOwnerOnly)
+    {
+        ClockImageFixture fixture;
+        fixture.Create(argv[1]);
+        NativePedVitalsOwnedSdk(fixture);
+        NativePedIntelligenceOwnedSdk(fixture);
+        NativeTaskPoolOwnedSdk(fixture);
         std::printf("Passed %u production clock service checks\n", checks.load());
         return 0;
     }

@@ -19,6 +19,7 @@
 #include "../../Client/game_de/CPlayerPedCompositionDE.h"
 #include "../../Client/game_de/NativePlayerInteractionAccess.h"
 #include "../../Client/game_de/NativePlayerIntelligenceAccess.h"
+#include "../../Client/game_de/NativeTaskPoolProfile.h"
 #include "../../Client/game_de/NativePlayerVehicleAccess.h"
 #include "../../Client/game_de/NativePlayerMotionAccess.h"
 #include "../../Client/game_de/NativePlayerPoseAccess.h"
@@ -142,6 +143,14 @@ namespace
         CPoolsDE*                     pools = nullptr;
         bool                          releaseAfterDestruction = false;
         std::uintptr_t                intelligenceAddress = 41;
+        std::uintptr_t                taskManagerAddress = 49;
+        decltype(NativePedIntelligenceReader::Value::primaryTasks)                   primaryTasks{};
+        decltype(NativePedIntelligenceReader::Value::secondaryTasks)                 secondaryTasks{};
+        std::function<ClockResult(std::uintptr_t, NativeTaskPoolReader::Occupancy&)> onTaskRead;
+        ClockResult ReadTaskPoolOccupancy(std::uintptr_t task, NativeTaskPoolReader::Occupancy& output) noexcept override
+        {
+            return onTaskRead ? onTaskRead(task, output) : ClockResult::NotInitialized;
+        }
         std::uintptr_t                localAddress{};
         unsigned                      localReads = 0, replaceOnLocalRead = 0;
         ClockResult                   ReadLocalPlayerAddress(std::uintptr_t& output) noexcept override
@@ -162,7 +171,9 @@ namespace
             ++intelligenceReads;
             output.ped = value;
             output.nativeIntelligence = intelligenceAddress + (replaceIntelligence ? intelligenceReads : 0);
-            output.taskManager = 49;
+            output.taskManager = taskManagerAddress;
+            output.primaryTasks = primaryTasks;
+            output.secondaryTasks = secondaryTasks;
             return ClockResult::Ok;
         }
         Owner()
@@ -991,6 +1002,7 @@ namespace
         using Services = local_player_owner_fixture::PlayerServicesAccess<Owner>;
         using Transform = NativePedTransformReader::Value;
         bool        stockPlayer = true, skinLoaded = true, wrongStreamingRow{};
+        std::function<void()>                onSkinStream;
         ClockResult streamingResult = ClockResult::Ok;
         bool                            skipMatrix{};
         std::function<void(Transform&)> onTransform;
@@ -1069,6 +1081,8 @@ namespace
                 return streamingResult;
             result.modelIndex = wrongStreamingRow ? model + 1 : model;
             result.streamedIn = skinLoaded;
+            if (auto callback = std::exchange(onSkinStream, {}))
+                callback();
             return status;
         }
     };
@@ -1712,7 +1726,7 @@ namespace
             unsigned              observations{};
             bool                  replaceDuringRead{};
             ClockResult           removalResult = ClockResult::Ok, readResult = ClockResult::Ok;
-            std::function<void()> onFriction, onRelease;
+            std::function<void()> onFriction, onRelease, onGogglesRead;
 
             ClockResult WritePlayerFlag(const NativePedReferenceToken& selected, PlayerFlag flag, bool state) noexcept override
             {
@@ -1746,6 +1760,8 @@ namespace
                 if (readResult != ClockResult::Ok)
                     return readResult;
                 const auto result = SpawnOwner::ReadPedWearingGoggles(selected, output);
+                if (auto callback = std::exchange(onGogglesRead, {}))
+                    callback();
                 if (replaceDuringRead)
                     ++localAddress;
                 return result;
@@ -1755,6 +1771,8 @@ namespace
         local_player_composition_fixture::Pools pools(owner);
         game.pools = &pools;
         CClientEntity                 first, second;
+        ped_intelligence_fixture::ManagerBase  taskManager(owner, owner.token);
+        ped_intelligence_fixture::Intelligence intelligence(owner, owner.token, taskManager);
         CPedBorrowedFactoryDE<Player> factory(pools);
         Check(factory.CreateLocalPlayer(owner.value.handle, nullptr, game, pools, nullptr, 7u) == ClockResult::Ok, "spawn actor registered");
         auto* player = dynamic_cast<CPlayerPed*>(pools.GetLocalPlayerRow()->pEntity);
@@ -1830,6 +1848,7 @@ namespace
         owner.order.clear();
         player->SetInitialState();
         Check(owner.order == "TFRS" && !owner.flags[0] && owner.speed == 7.5f && !owner.stay, "initial state resets all movement locks in order");
+#include "PlayerTaskResetChecks.inl"
         player->SetTargetRotation(-0.f);
         Check(std::signbit(player->GetTargetRotation()), "target rotation retains signed zero");
         player->SetTargetRotation(1.25f);
@@ -1926,6 +1945,7 @@ namespace
                   pools.GetLocalPlayerRow()->pClientEntity == &second,
               "client transfer cancels the rest of initial state");
         owner.onReset = {};
+#include "PlayerSkinSdkChecks.inl"
         Check(Refused([&] { player->SetModelIndex(65535); }, ClockResult::InvalidArgument) &&
                   Refused([&] { player->SetModelIndex(65536); }, ClockResult::InvalidArgument),
               "invalid skin numbers never wrap to CJ");
@@ -2008,10 +2028,10 @@ namespace
         player->Respawn(&position, false);
         Check(owner.motionPosition.fX == 12.f && owner.motionPosition.fY == 3.f && owner.motionPosition.fZ == -5.f && !owner.cut && owner.goggles == 1,
               "respawn snapshots borrowed position and honors camera option");
-        Check(!owner.wearing && owner.observations == 1, "respawn confirms model removal on the registered actor");
+        Check(!owner.wearing && owner.observations == 2, "respawn confirms model removal on the registered actor");
         owner.onResurrect = {};
         player->Respawn(&position, true);
-        Check(owner.cut && owner.goggles == 2 && owner.observations == 2, "camera cut forwarded and empty association confirmed");
+        Check(owner.cut && owner.goggles == 2 && owner.observations == 4, "camera cut forwarded and empty association confirmed");
         owner.effect = ClockResult::Busy;
         Check(Refused([&] { player->Respawn(&position, true); }, ClockResult::Busy) && owner.goggles == 2, "refused resurrection stops follow-up cleanup");
         owner.effect = ClockResult::Ok;
@@ -2022,23 +2042,53 @@ namespace
         owner.onResurrect = {};
         owner.wearing = true;
         owner.removalResult = ClockResult::Busy;
-        Check(Refused([&] { player->Respawn(&position, false); }, ClockResult::Busy) && owner.goggles == 3 && owner.observations == 2,
+        Check(Refused([&] { player->Respawn(&position, false); }, ClockResult::Busy) && owner.goggles == 3 && owner.observations == 4,
               "failed removal stops before the goggles observation");
         owner.removalResult = ClockResult::Ok;
         owner.ignore = true;
-        Check(Refused([&] { player->Respawn(&position, true); }, ClockResult::WriteFailure) && owner.wearing && owner.goggles == 4 && owner.observations == 3,
+        Check(Refused([&] { player->Respawn(&position, true); }, ClockResult::WriteFailure) && owner.wearing && owner.goggles == 4 && owner.observations == 5,
               "acknowledged cleanup cannot leave goggles attached or retry retirement");
         owner.ignore = false;
         owner.readResult = ClockResult::NotInitialized;
         Check(
-            Refused([&] { player->Respawn(&position, false); }, ClockResult::NotInitialized) && !owner.wearing && owner.goggles == 5 && owner.observations == 4,
+            Refused([&] { player->Respawn(&position, false); }, ClockResult::NotInitialized) && !owner.wearing && owner.goggles == 5 && owner.observations == 6,
             "missing goggles readback refuses the operation after one accepted cleanup");
         owner.readResult = ClockResult::Ok;
         owner.replaceDuringRead = true;
         Check(Refused([&] { player->Respawn(&position, true); }, ClockResult::BindingChanged) && owner.resurrections == 8 && owner.goggles == 6 &&
-                  owner.observations == 5,
+                  owner.observations == 7,
               "a new local actor cannot validate the previous actor's cleanup");
         owner.localAddress = owner.value.nativePed;
+        owner.replaceDuringRead = false;
+#include "PlayerResurrectionChecks.inl"
+        // A newly stable manager must not revive Deathmatch's old stream-in
+        // borrow. Every spawn mutation must stop before touching the actor.
+        dynamic_cast<Player&>(*player).BindPedIntelligence(intelligence);
+        Check(player->GetPedIntelligence() && player->GetPedIntelligence()->GetTaskManager() == &taskManager, "bind the original stream-in manager");
+        const auto oldManager = owner.taskManagerAddress++;
+        const auto priorWrites = owner.writes;
+        const auto priorInstalls = owner.installs;
+        const auto priorRevives = owner.resurrections;
+        owner.order.clear();
+        Check(Refused([&] { player->SetLanding(false); }, ClockResult::BindingChanged) && owner.writes == priorWrites,
+              "landing cannot change after manager replacement");
+        Check(Refused([&] { player->SetInitialState(); }, ClockResult::BindingChanged) && owner.order.empty(),
+              "a stable new manager cannot authorize a task reset");
+        Check(Refused([&] { player->SetModelIndex(7); }, ClockResult::BindingChanged) && owner.installs == priorInstalls,
+              "a stale stream-in borrow cannot authorize model retirement");
+        Check(Refused([&] { player->Respawn(&position, false); }, ClockResult::BindingChanged) && owner.resurrections == priorRevives,
+              "resurrection cannot begin on a replacement manager");
+        owner.taskManagerAddress = oldManager;
+        owner.onInstall = [&] { ++owner.taskManagerAddress; };
+        Check(Refused([&] { player->SetModelIndex(7); }, ClockResult::BindingChanged) && owner.installs == priorInstalls + 1,
+              "model replacement cannot silently detach the manager or reinstall on error");
+        owner.onInstall = {};
+        owner.taskManagerAddress = oldManager;
+        player->SetInitialState();
+        player->Respawn(&position, false);
+        Check(owner.order == "TFRS" && owner.resurrections == priorRevives + 1 && player->GetPedIntelligence() &&
+                  player->GetPedIntelligence()->GetTaskManager() == &taskManager,
+              "the original stream-in manager remains usable through reset and resurrection");
         owner.status = ClockResult::NotInitialized;
         Check(!player->GetPedInterface(), "unavailable native identity has no opaque view");
         owner.status = ClockResult::Ok;

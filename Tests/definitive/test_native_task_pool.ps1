@@ -15,10 +15,10 @@ function Sha([string]$p){(Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.T
 $previous=@{}
 foreach($name in @('TEMP','TMP','PATH','INCLUDE','LIB','LIBPATH','VCToolsInstallDir')){$previous[$name]=[Environment]::GetEnvironmentVariable($name,'Process')}
 $record=[ordered]@{schema='mta_native_task_pool_tests_v1';success=$false;failure=$null;sources=@();results=@();architecture='x64';
-    nativeEngineCodeExecuted=$false;nativePoolObservedInGta=$false;nativeTaskPoolPrimitiveTested=$false;
+    nativeEngineCodeExecuted=$false;nativePoolObservedInGta=$false;nativeTaskPoolPrimitiveTested=$false;nativeTaskPoolOccupancyTested=$false;
     gameLaunched=$false;gameAttached=$false;engineMemoryWritten=$false;hookInstalled=$false;
     completeGameReady=$false;completePoolsReady=$false;localPlayerRegistered=$false;taskObjectsObserved=$true;nativeTaskCallsExecuted=$false;nativeTaskLifetimeReady=$false;taskSdkPublished=$false;sourcesUnchanged=$true;scratch=$scratch;scratchFilesRemaining=$null;
-    scope='Immediate checked occupied task-bank identity for only three qualified native ctor/vtables. Real supported-image/header/code/table checks, complete2500*A8 bank and flags, callback/native GT/no-GC/state9 and generation bookends. Native constant type/simple facts qualify through exact immutable method identities without executing any task function. Refused/changed/foreign contexts preserve all caller output. No SDK task, native allocation/deletion call, persistent lifetime lease, generic delete hook or broader task class is admitted.'}
+    scope='Immediate task-bank occupancy and typed identity for the three qualified native task classes. An opaque table outside those classes establishes only row occupancy. The controlled fixture checks the supported image, complete task bank, game thread and generation changes. Refusals preserve caller output. The reader executes no task function and grants no task lifetime.'}
 function RunOwned([string]$exe,[string[]]$arguments,[string]$directory,[string]$label,[int]$timeout){
     $info=[Diagnostics.ProcessStartInfo]::new($exe)
     $info.WorkingDirectory=$directory;$info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
@@ -81,7 +81,8 @@ try{
     $summary=[regex]::Match([IO.File]::ReadAllText($result.test.stdout),'(?m)^Passed (\d+) native task-pool checks \(64-bit; no native engine code executed\)\r?$')
     if($summary.Success){$result.checks=[int]$summary.Groups[1].Value}
     $record.nativeTaskPoolPrimitiveTested=[IO.File]::ReadAllText($result.test.stdout).Contains('Production native task pool primitive fixture completed')
-    if($result.test.exitCode -ne 0 -or $result.test.timedOut -or $result.checks -le 0 -or -not $record.nativeTaskPoolPrimitiveTested){throw 'Native task-pool checks failed.'}
+    $record.nativeTaskPoolOccupancyTested=[IO.File]::ReadAllText($result.test.stdout).Contains('Production native task pool occupancy checks completed')
+    if($result.test.exitCode -ne 0 -or $result.test.timedOut -or $result.checks -le 0 -or -not $record.nativeTaskPoolPrimitiveTested -or -not $record.nativeTaskPoolOccupancyTested){throw 'Native task-pool checks failed.'}
     $record.success=$true
 }catch{$record.failure=$_.Exception.ToString()}
 finally{

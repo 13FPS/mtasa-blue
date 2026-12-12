@@ -145,7 +145,22 @@ lookup. Only a registered ped can be returned as an SDK entity. The standing
 transition and movement state are independent of contact. Unfreezing keeps
 friction disabled at the static mass threshold. The SDK checks the speed lock
 after the friction change and confirms landing and turn speed after releasing
-the stay-in-place flag. Respawn verifies that the goggles model is gone.
+the stay-in-place flag. Before and after the task reset, the SDK checks the
+selected manager and each occupied root in its task pool. The engine can
+replace tasks during reset. Duplicate roots, recycled rows within one
+observation and a different manager stop further movement changes.
+
+Deathmatch copies an explicit spawn position before the first callback.
+The DE wrapper checks raw placement, positive finite health, ped state and
+the original task manager before removing goggles and again after confirming
+their removal. It updates the physics recovery position only after both
+checks pass. A refusal after an engine effect never retries that effect.
+
+For a claimed DE player, the optional installed-skin query checks the live
+ped model and clump together with the model bank and render source. Stock
+models 0 and 7 must also have their own streamed-in row. A stable mismatch
+allows the normal repair path. An unavailable or changing source interrupts
+the attempt, including deferred model completion.
 
 The local player reads and writes target rotation in radians independently of
 current facing. The native owner can reset the turn rate to 7.5 without
@@ -166,9 +181,19 @@ selected row and manager identity before returning the player. A cancelled
 or refused request withdraws the provisional row. Retirement releases the
 intelligence before its manager and releases the ped reference last.
 
-Observation alone can still use a player without that provider. The retail
-backend can check native intelligence identity but still needs concrete SDK
-objects for the two services. The controlled adapter tests supply them.
+Observation alone can still use a player without that provider.
+[`NativePlayerTaskServices`](NativePlayerIntelligenceAccess.h) supplies the
+concrete manager when the owner provides registered task wrappers, active
+task lookup, mutations and an intelligence factory. Its first binding pins
+the manager allocation across stream-in. Native slot reads distinguish an
+empty cell from an occupied task of unknown type. Pool occupancy alone
+cannot establish the lifetime of a borrowed SDK task.
+
+The retail owner still lacks that registry and the complete callbacks for
+task reset, landing, skin replacement and resurrection. The controlled
+host supplies these dependencies. Run `test_clock_service.ps1 -Scope
+PlayerTaskOwner` for the native callback fixtures and
+`test_local_player_composition_sdk.ps1` for SDK spawn and failure cases.
 A successful claimed spawn also requires the linear velocity reset to read
 back as zero on the original claim. An unconfirmed write fails spawn without
 repeating the operation.

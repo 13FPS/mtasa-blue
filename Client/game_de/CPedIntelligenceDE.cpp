@@ -9,31 +9,335 @@
 #include <windows.h>
 #include <SharedUtil.Defines.h>
 #include "CTaskManagerDE.h"
-#include "NativeGameTimingAccess.h"
+#include "NativePlayerTaskManager.h"
+#include "NativePlayerIntelligenceAccess.h"
 #include <game/CPedTaskPolicy.h>
 #include <game/TaskAttack.h>
 #include <stdexcept>
 #include <string>
 namespace mta::game_de
 {
-    namespace PedIntelligenceSdkDetail
+    namespace
     {
-        bool Same(const NativePedPoolReader::Value& a, const NativePedPoolReader::Value& b) noexcept
+        using ManagerSample = NativePedIntelligenceReader::Value;
+        using TaskEntry = NativeTaskPoolReader::Value;
+
+        // A registered ped can stay alive after another local player is
+        // selected. Only this local-player service requires both identities.
+        ClockResult CheckSelectedPlayer(NativeGameTimingAccess& owner, std::uintptr_t expected) noexcept
         {
-            return a.handle == b.handle && a.slot == b.slot && a.pool == b.pool && a.objects == b.objects && a.flags == b.flags && a.nativePed == b.nativePed &&
-                   a.vtable == b.vtable && a.firstMethod == b.firstMethod && a.capacity == b.capacity && a.cursor == b.cursor && a.generation == b.generation &&
-                   a.ownsAllocations == b.ownsAllocations;
+            std::uintptr_t selected = 0;
+            const auto     result = owner.ReadLocalPlayerAddress(selected);
+            if (result != ClockResult::Ok)
+                return result;
+            if (!selected)
+                return ClockResult::NotInitialized;
+            return selected == expected ? ClockResult::Ok : ClockResult::BindingChanged;
         }
-        bool Same(const NativePedIntelligenceReader::Value& a, const NativePedIntelligenceReader::Value& b) noexcept
+
+        ClockResult ReadSelectedManager(NativeGameTimingAccess& owner, const NativePedReferenceToken& token, ManagerSample& output) noexcept
         {
-            // Task cells remain opaque comparison words. Even unchanged cells
-            // are not dereferenced and provide no task publication authority.
-            return Same(a.ped, b.ped) && a.pool == b.pool && a.objects == b.objects && a.flags == b.flags && a.nativeIntelligence == b.nativeIntelligence &&
-                   a.taskManager == b.taskManager && a.primaryTasks == b.primaryTasks && a.secondaryTasks == b.secondaryTasks && a.slot == b.slot &&
-                   a.capacity == b.capacity && a.cursor == b.cursor && a.generation == b.generation && a.ownsAllocations == b.ownsAllocations &&
-                   a.rawType == b.rawType;
+            std::uintptr_t selected = 0;
+            auto           result = owner.ReadLocalPlayerAddress(selected);
+            if (result != ClockResult::Ok)
+                return result;
+            if (!selected)
+                return ClockResult::NotInitialized;
+            ManagerSample sample;
+            if ((result = ReadPlayerTaskManager(owner, token, sample)) != ClockResult::Ok)
+                return result;
+            if (sample.ped.nativePed != selected)
+                return ClockResult::BindingChanged;
+            if ((result = CheckSelectedPlayer(owner, selected)) != ClockResult::Ok)
+                return result;
+            output = sample;
+            return ClockResult::Ok;
+        }
+
+        void CheckTask(ClockResult result)
+        {
+            if (result != ClockResult::Ok)
+                throw std::runtime_error("DE player task manager refused operation: " + std::to_string(static_cast<unsigned>(result)));
+        }
+
+        struct TaskCall
+        {
+            bool& busy;
+            explicit TaskCall(bool& flag) : busy(flag)
+            {
+                if (busy)
+                    CheckTask(ClockResult::Busy);
+                busy = true;
+            }
+            ~TaskCall() { busy = false; }
+        };
+
+        // Every operation resolves the retained reference again. The native
+        // bank identities are comparison data only, never pointer authority.
+        class RegisteredTaskManager final : public CTaskManagerDE
+        {
+            NativeGameTimingAccess&       native;
+            NativePlayerTaskServices&     services;
+            const NativePedReferenceToken reference;
+            const ManagerSample           identity;
+            bool                          busy = false;
+
+            ManagerSample Current()
+            {
+                ManagerSample value;
+                CheckTask(ReadSelectedManager(native, reference, value));
+                if (!SamePlayerTaskManager(identity, value))
+                    CheckTask(ClockResult::BindingChanged);
+                return value;
+            }
+
+            void Confirm(const ManagerSample& expected)
+            {
+                if (!SamePlayerTaskSnapshot(expected, Current()))
+                    CheckTask(ClockResult::BindingChanged);
+            }
+
+            static bool SameRegistration(const PlayerTaskRegistration& a, const PlayerTaskRegistration& b)
+            {
+                return a.task == b.task && a.version == b.version;
+            }
+
+            PlayerTaskRegistration Lookup(const TaskEntry& entry)
+            {
+                PlayerTaskRegistration registration;
+                CheckTask(CheckSelectedPlayer(native, identity.ped.nativePed));
+                CheckTask(services.LookupPlayerTask(reference, entry, registration));
+                CheckTask(CheckSelectedPlayer(native, identity.ped.nativePed));
+                if (!registration.task || !registration.version)
+                    CheckTask(ClockResult::NotInitialized);
+                TaskEntry current;
+                CheckTask(ReadPlayerTaskEntry(native, entry.nativeTask, current));
+                if (!SamePlayerTaskEntry(entry, current))
+                    CheckTask(ClockResult::BindingChanged);
+                return registration;
+            }
+
+            PlayerTaskRegistration Resolve(const ManagerSample& sample, const TaskEntry& entry)
+            {
+                const auto first = Lookup(entry);
+                Confirm(sample);
+                const auto second = Lookup(entry);
+                if (!SameRegistration(first, second))
+                    CheckTask(ClockResult::BindingChanged);
+                Confirm(sample);
+                return second;
+            }
+
+            PlayerTaskRegistration Slot(const ManagerSample& sample, bool secondary, int index)
+            {
+                std::optional<TaskEntry> entry;
+                CheckTask(ReadPlayerTaskSlot(native, reference, secondary, index, entry, &sample));
+                CheckTask(CheckSelectedPlayer(native, sample.ped.nativePed));
+                return entry ? Resolve(sample, *entry) : PlayerTaskRegistration{};
+            }
+
+            std::uintptr_t SelectActive(std::optional<int> type)
+            {
+                std::optional<std::uintptr_t> address;
+                CheckTask(CheckSelectedPlayer(native, identity.ped.nativePed));
+                CheckTask(services.ReadActivePlayerTask(reference, type, address));
+                if (!address)
+                    CheckTask(ClockResult::NotInitialized);
+                return *address;
+            }
+
+            CTask* Active(std::optional<int> type)
+            {
+                TaskCall   call(busy);
+                const auto sample = Current();
+                const auto address = SelectActive(type);
+                Confirm(sample);
+                TaskEntry entry;
+                if (address)
+                    CheckTask(ReadPlayerTaskEntry(native, address, entry));
+                if (SelectActive(type) != address)
+                    CheckTask(ClockResult::BindingChanged);
+                Confirm(sample);
+                if (!address)
+                    return nullptr;
+                const auto selected = Resolve(sample, entry);
+                if (type && selected.task->GetTaskType() != *type)
+                    CheckTask(ClockResult::BindingChanged);
+                if (SelectActive(type) != address || !SameRegistration(selected, Lookup(entry)))
+                    CheckTask(ClockResult::BindingChanged);
+                Confirm(sample);
+                return selected.task;
+            }
+
+            template <class Query>
+            CTask* Hierarchy(Query&& query)
+            {
+                const auto before = Current();
+                auto*      task = query();
+                Confirm(before);
+                return task;
+            }
+
+        public:
+            RegisteredTaskManager(NativeGameTimingAccess& owner, NativePlayerTaskServices& provider, const NativePedReferenceToken& selected,
+                                  const ManagerSample& sample)
+                : CTaskManagerDE(owner, selected), native(owner), services(provider), reference(selected), identity(PlayerTaskManagerIdentity(sample))
+            {
+            }
+
+            CTask* GetTask(int priority) override
+            {
+                TaskCall call(busy);
+                return Slot(Current(), false, priority).task;
+            }
+
+            CTask* GetTaskSecondary(int index) override
+            {
+                TaskCall call(busy);
+                return Slot(Current(), true, index).task;
+            }
+
+            CTask* GetActiveTask() override { return Active(std::nullopt); }
+            CTask* FindActiveTaskByType(int type) override { return Active(type); }
+            CTask* GetSimplestTask(int priority) override
+            {
+                return Hierarchy([&] { return CTaskManagerDE::GetSimplestTask(priority); });
+            }
+            CTask* GetSimplestActiveTask() override
+            {
+                return Hierarchy([&] { return CTaskManagerDE::GetSimplestActiveTask(); });
+            }
+            CTask* FindTaskByType(int priority, int type) override
+            {
+                return Hierarchy([&] { return CTaskManagerDE::FindTaskByType(priority, type); });
+            }
+
+            bool HasTaskSecondary(const CTask* task) override
+            {
+                TaskCall   call(busy);
+                const auto sample = Current();
+                if (!task)
+                    return false;
+                for (int i = 0; i < TASK_SECONDARY_MAX; ++i)
+                    if (sample.secondaryTasks[i] && Slot(sample, true, i).task == task)
+                        return true;
+                return false;
+            }
+
+            void RemoveTask(int priority) override
+            {
+                TaskCall call(busy);
+                if (priority < 0 || priority >= TASK_PRIORITY_MAX)
+                    CheckTask(ClockResult::InvalidArgument);
+                Current();
+                // The classic SDK deliberately preserves the default task.
+                if (priority == TASK_PRIORITY_DEFAULT)
+                    return;
+                CheckTask(services.RemovePrimaryPlayerTask(reference, priority));
+                Current();
+            }
+
+            void RemoveTaskSecondary(int index) override
+            {
+                TaskCall call(busy);
+                if (index < 0 || index >= TASK_SECONDARY_MAX)
+                    CheckTask(ClockResult::InvalidArgument);
+                Current();
+                CTaskManagerDE::RemoveTaskSecondary(index);
+                Current();
+            }
+
+            bool RemoveTaskSecondary(int index, int type) override
+            {
+                TaskCall   call(busy);
+                const auto sample = Current();
+                const auto selected = Slot(sample, true, index);
+                if (!selected.task)
+                    return false;
+                const auto actual = selected.task->GetTaskType();
+                CheckTask(CheckSelectedPlayer(native, sample.ped.nativePed));
+                if (!SameRegistration(selected, Slot(sample, true, index)))
+                    CheckTask(ClockResult::BindingChanged);
+                if (actual != type)
+                    return false;
+                CTaskManagerDE::RemoveTaskSecondary(index);
+                Current();
+                return true;
+            }
+
+            void ClearTaskEventResponse() override
+            {
+                TaskCall call(busy);
+                Current();
+                CheckTask(services.ClearPlayerTaskEventResponse(reference));
+                Current();
+            }
+
+            void Flush(int priority) override
+            {
+                TaskCall call(busy);
+                // Match SDK order and re-read after each abort attempt. A
+                // task may decline or change another slot in its callback.
+                for (const bool secondary : {false, true})
+                {
+                    const int count = secondary ? static_cast<int>(TASK_SECONDARY_MAX) : static_cast<int>(TASK_PRIORITY_MAX);
+                    for (int i = 0; i < count; ++i)
+                    {
+                        const auto selected = Slot(Current(), secondary, i);
+                        if (!selected.task)
+                            continue;
+                        CheckTask(services.TryAbortPlayerTask(reference, selected, priority));
+                        Current();
+                    }
+                }
+            }
+        };
+        static_assert(!std::is_abstract_v<RegisteredTaskManager>);
+    }
+
+    ClockResult NativePlayerTaskServices::AcquirePlayerIntelligence(const NativePedReferenceToken& token, PlayerIntelligenceLease& output) noexcept
+    {
+        if (acquiring || output.manager || output.intelligence || output.manager.use_count() || output.intelligence.use_count())
+            return ClockResult::Busy;
+        auto* owner = dynamic_cast<NativeGameTimingAccess*>(this);
+        if (!owner)
+            return ClockResult::OwnerConflict;
+        try
+        {
+            TaskCall      call(acquiring);
+            ManagerSample before, after;
+            auto          result = ReadSelectedManager(*owner, token, before);
+            if (result != ClockResult::Ok)
+                return result;
+            PlayerIntelligenceLease next;
+            next.manager = std::make_shared<RegisteredTaskManager>(*owner, *this, token, before);
+            result = CreatePlayerIntelligence(token, *next.manager, next.intelligence);
+            if (result != ClockResult::Ok)
+                return result;
+            if (!next.intelligence || !next.intelligence.use_count())
+                return ClockResult::NotInitialized;
+            if ((result = CheckSelectedPlayer(*owner, before.ped.nativePed)) != ClockResult::Ok)
+                return result;
+            auto& service = *next.intelligence;
+            if (&service.native != owner || &service.manager != next.manager.get() || !service.HasManagerBinding())
+                return ClockResult::OwnerConflict;
+            if ((result = service.CheckCurrentBinding()) != ClockResult::Ok)
+                return result;
+            if (!SamePlayerTaskManager(before, service.identity) || service.GetTaskManager() != next.manager.get())
+                return ClockResult::BindingChanged;
+            if ((result = ReadSelectedManager(*owner, token, after)) != ClockResult::Ok)
+                return result;
+            if (!SamePlayerTaskSnapshot(before, after))
+                return ClockResult::BindingChanged;
+            output = std::move(next);
+            return ClockResult::Ok;
+        }
+        catch (...)
+        {
+            return ClockResult::OriginalException;
         }
     }
+
     void CPedIntelligenceDE::Require(ClockResult result, const char* operation)
     {
         if (result != ClockResult::Ok)
@@ -59,16 +363,15 @@ namespace mta::game_de
     {
         if (!HasManagerBinding())
             return ClockResult::OwnerConflict;
-        NativePedIntelligenceReader::Value before, after;
-        auto                               result = native.ReadReferencedPedIntelligence(reference, before);
+        NativePedIntelligenceReader::Value observed;
+        const auto                         result = ReadPlayerTaskManager(native, reference, observed);
         if (result != ClockResult::Ok)
             return result;
-        if (!before.ped.nativePed || !before.nativeIntelligence || !before.taskManager)
-            return ClockResult::NotInitialized;
-        result = native.ReadReferencedPedIntelligence(reference, after);
-        if (result != ClockResult::Ok)
-            return result;
-        return PedIntelligenceSdkDetail::Same(before, after) && HasManagerBinding() ? ClockResult::Ok : ClockResult::BindingChanged;
+        if (!HasManagerBinding() || (identity.taskManager && !SamePlayerTaskManager(identity, observed)))
+            return ClockResult::BindingChanged;
+        if (!identity.taskManager)
+            identity = PlayerTaskManagerIdentity(observed);
+        return ClockResult::Ok;
     }
 
     CTaskManager* CPedIntelligenceDE::GetTaskManager()

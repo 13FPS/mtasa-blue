@@ -5,6 +5,7 @@
  ****************************************************************************/
 #pragma once
 #include "NativePedReferenceToken.h"
+#include "NativePedIntelligenceReader.h"
 #include <game/CPedIntelligence.h>
 #include <game/CGameClockService.h>
 #include <type_traits>
@@ -32,12 +33,16 @@ namespace mta::game_de
 
     private:
         friend class CPlayerPedCompositionDE;
+        friend class NativePlayerTaskServices;
         ClockResult                   CheckCurrentBinding() const noexcept;
         bool                          HasManagerBinding() const noexcept;
         static void                   Require(ClockResult, const char*);
         NativeGameTimingAccess&       native;
         const NativePedReferenceToken reference;
         CTaskManagerDE&               manager;
+        // Set at first successful binding. Compare only after resolving the
+        // retained ped anew, including on each subsequent SDK publication.
+        mutable NativePedIntelligenceReader::Value identity;
     };
     // Duck-task creation and the stealth-kill query still require a backend.
     static_assert(std::is_abstract_v<CPedIntelligenceDE> && std::is_base_of_v<CPedIntelligence, CPedIntelligenceDE> &&

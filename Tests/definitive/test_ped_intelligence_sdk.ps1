@@ -20,7 +20,7 @@ $record = [ordered]@{
     schema='mta_ped_intelligence_sdk_tests_v1';directory=$outputRoot;success=$false;
     recordedAt=[DateTimeOffset]::Now.ToString('o');sourceHashes=@();sourcesUnchanged=$true;
     generatedFixture=$null;results=@();failure=$null;scratchDirectory=$scratchRoot;scratchRemoved=$false;
-    scope='SDK manager borrowing, owner identity checks, typed attack-task queries, and primary and active task hierarchies with caller-supplied wrappers.';
+    scope='SDK manager borrowing, owner identity checks, typed queries, registered task resolution, active task selection and guarded mutation dispatch with caller-supplied wrappers.';
     nativeEngineCodeExecuted=$false;gameLaunched=$false;gameAttached=$false;installationChanged=$false;completeCGameReady=$false;
     pedIntelligenceSdkTested=$false;pedIntelligenceManagerProvenanceTested=$false;pedIntelligenceIdentityBookendsTested=$false;pedIntelligencePureSurfaceTested=$false
 }
@@ -152,6 +152,8 @@ try {
         'Client/game_de/NativePedWeaponFieldsAccess.h',
         'Client/game_de/NativePedWeaponGrantAccess.h',
         'Client/game_de/NativePlayerInfoAccess.h',
+        'Client/game_de/NativePlayerIntelligenceAccess.h',
+        'Client/game_de/NativePlayerTaskManager.h',
         'Client/game_de/NativePreparedGameBorrow.h',
         'Client/game_de/NativeRopesAccess.h',
         'Client/game_de/NativeStartupCompletionAccess.h',
@@ -260,13 +262,16 @@ try {
         $result['pedIntelligenceIdentityBookendsTested']=$stdout.Contains('Ped intelligence current identity bookends and refusals fixture completed')
         $result['pedIntelligencePureSurfaceTested']=$stdout.Contains('Two intelligence methods and task-manager factory obligations remain abstract')
         $result['taskManagerHierarchyTested']=$stdout.Contains('Task manager selected and active SDK hierarchy queries completed')
+        $result['registeredPlayerTasksTested']=$stdout.Contains('Registered player task manager and SDK pair checks completed')
+        $result['selectedPlayerTasksTested']=$stdout.Contains('Selected player task manager callback checks completed')
         $expectedBits=if($architecture -eq 'x86'){32}else{64}
-        if($result.test.exitCode -ne 0 -or $result.test.timedOut -or $result.checks -ne 50 -or $result.pointerBits -ne $expectedBits -or -not $result.taskManagerHierarchyTested -or
+        if($result.test.exitCode -ne 0 -or $result.test.timedOut -or $result.checks -ne 95 -or $result.pointerBits -ne $expectedBits -or
+            -not($result.taskManagerHierarchyTested -and $result.registeredPlayerTasksTested -and $result.selectedPlayerTasksTested) -or
             -not($result.pedIntelligenceSdkTested -and $result.pedIntelligenceManagerProvenanceTested -and $result.pedIntelligenceIdentityBookendsTested -and $result.pedIntelligencePureSurfaceTested)) {
             throw "$architecture ped intelligence SDK checks or required owner evidence failed"
         }
     }
-    foreach($marker in @('pedIntelligenceSdkTested','pedIntelligenceManagerProvenanceTested','pedIntelligenceIdentityBookendsTested','pedIntelligencePureSurfaceTested','taskManagerHierarchyTested')) {
+    foreach($marker in @('pedIntelligenceSdkTested','pedIntelligenceManagerProvenanceTested','pedIntelligenceIdentityBookendsTested','pedIntelligencePureSurfaceTested','taskManagerHierarchyTested','registeredPlayerTasksTested','selectedPlayerTasksTested')) {
         $record[$marker]=@($record.results|Where-Object{-not $_[$marker]}).Count -eq 0
     }
     $record.success=$record.results.Count -eq $Architectures.Count -and $record.pedIntelligenceSdkTested -and $record.pedIntelligenceManagerProvenanceTested -and $record.pedIntelligenceIdentityBookendsTested -and $record.pedIntelligencePureSurfaceTested

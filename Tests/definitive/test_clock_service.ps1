@@ -2,7 +2,7 @@
 #requires -Version 7.0
 [CmdletBinding()]
 param(
-    [ValidateSet('ModelDynamicOwner','ObjectPropertiesExtendedOwner','ModelLodResetOwner','ModelTimeResetOwner','NestedPoolReadersOwner','PoolUsageOwner','WorldMembershipOwner','WorldAddOwner','WorldRemoveOwner','WorldLodRebaseOwner','WorldCoverOwner','WorldPoolMatrixOwner','NativeStartupEffectsOwner','ModelObjectGroupOwner','ModelWheelResetOwner','PlayerMoveAnimWorkloadReader','PlayerMoveAnimSetterOwner','PlayerMoveAnimHookOwner','PlayerMoveAnimReapply','PreparedGameBorrow','BuildingPoolDefault','StartupLifecycle','CameraMainTarget','CameraWidescreen','CameraGetCam','CameraTargetSetter','CameraTarget','CameraHistory','CameraRowBorrow','CameraDirection','CameraFovWrite','CameraJumpCut','CameraBasics','ModelTimeGetter','VehiclePredicates','EmptyBlockRemoval','BlockRegistration','BankPostprocess','BankEviction','BankDecompression','ApplicationTiming','AnimationHierarchyUncompress','NumericAssociationOwner','DynamicClumpOwner','AnimationAssociationGroupFactories','GroupSourceCreationOwner','JointTemporaryStaticInitializerOwner','GroupReplacementOwner','GroupCopyAnimationOwner','GroupEmptyInitialization','AnimationAssociationGroupChildProducts','AnimationAssociationGroupOffset','StaticAssociationInitialization','PresentTransitionClock','StartupInitializationReadiness','StartupStreamingReceiver','StartupNumericGarages','StartupPreparationReadiness','StartupNativeMenuLifecycle','StartupModelCollisionLifecycle','PedModelCreationLifecycle','Full','PedOwner','PedCurrentWeapon','GarageNamed','GaragePools','PedPoolRegistry','ConstructorWeapons','PedPose','PedWater','PedWaterOrientation','AnimationBlock','AnimationBlockName','AnimationManager','AnimationServices','AreaSpecialModel','PedArea','SpecialModel','FireCollision','PedFire','PedCollision','DuckingSetter','PedGoggles','PedVisibility','ConstructorServices','WorldGround','WorldLine','WorldArea','WorldQueries','WorldJetpack','PedOnScreen','PedWeaponGrant','WorldIgnoreEntity','CameraSphereVisible','PedWeaponClear','PedClothes','PedRebuild','PedMoveAnim','PlayerNativePrerequisites','AnimationBlockRefs','AnimationBlockFactory','CustomSequenceStorage','CustomAnimationResources','AnimationManagerRefs','AnimationGateway','CustomAnimationSequence','CustomAnimationSequenceCopyFrame','AnimationHierarchyBank','CustomAnimationSequenceName','FreshCompressedSequence','PrivateHierarchy','PrivateHierarchyScalars','PrivateHierarchyName','PrivateHierarchyParent','PrivateHierarchyEmptyOperations','FreshUncompressedSequence','PrivateHierarchyPostprocess','FramesAndHierarchyPostprocess','PrivateAnimationFactories','CustomAnimationCleanup','StandaloneSequenceOperations','AnimationBankFactories','SequenceInterfaceCompatibility','AnimationManagerCache','AnimationBlockHashFactory','AnimationDefinitions','AnimationDefinitionBlockNames','AnimationGroupValidity','AnimationIdValidity','AnimationAssociationGroupReads','AnimationStaticAssociationReads','AnimationStaticAssociationWrites','PedRender','PrivateAnimationAssociations','AnimationAssociationBones','AnimationAssociationFloat','AnimationAssociationProgress','AnimationAssociationNodeArray')]
+    [ValidateSet('ModelDynamicOwner','ObjectPropertiesExtendedOwner','ModelLodResetOwner','ModelTimeResetOwner','NestedPoolReadersOwner','PoolUsageOwner','WorldMembershipOwner','WorldAddOwner','WorldRemoveOwner','WorldLodRebaseOwner','WorldCoverOwner','WorldPoolMatrixOwner','NativeStartupEffectsOwner','ModelObjectGroupOwner','ModelWheelResetOwner','PlayerMoveAnimWorkloadReader','PlayerMoveAnimSetterOwner','PlayerMoveAnimHookOwner','PlayerMoveAnimReapply','PreparedGameBorrow','BuildingPoolDefault','StartupLifecycle','CameraMainTarget','CameraWidescreen','CameraGetCam','CameraTargetSetter','CameraTarget','CameraHistory','CameraRowBorrow','CameraDirection','CameraFovWrite','CameraJumpCut','CameraBasics','ModelTimeGetter','VehiclePredicates','EmptyBlockRemoval','BlockRegistration','BankPostprocess','BankEviction','BankDecompression','ApplicationTiming','AnimationHierarchyUncompress','NumericAssociationOwner','DynamicClumpOwner','AnimationAssociationGroupFactories','GroupSourceCreationOwner','JointTemporaryStaticInitializerOwner','GroupReplacementOwner','GroupCopyAnimationOwner','GroupEmptyInitialization','AnimationAssociationGroupChildProducts','AnimationAssociationGroupOffset','StaticAssociationInitialization','PresentTransitionClock','StartupInitializationReadiness','StartupStreamingReceiver','StartupNumericGarages','StartupPreparationReadiness','StartupNativeMenuLifecycle','StartupModelCollisionLifecycle','PedModelCreationLifecycle','Full','PedOwner','PedCurrentWeapon','GarageNamed','GaragePools','PedPoolRegistry','ConstructorWeapons','PedPose','PedWater','PedWaterOrientation','AnimationBlock','AnimationBlockName','AnimationManager','AnimationServices','AreaSpecialModel','PedArea','SpecialModel','FireCollision','PedFire','PedCollision','DuckingSetter','PedGoggles','PedVisibility','ConstructorServices','WorldGround','WorldLine','WorldArea','WorldQueries','WorldJetpack','PedOnScreen','PedWeaponGrant','WorldIgnoreEntity','CameraSphereVisible','PedWeaponClear','PedClothes','PedRebuild','PedMoveAnim','PlayerTaskOwner','PlayerNativePrerequisites','AnimationBlockRefs','AnimationBlockFactory','CustomSequenceStorage','CustomAnimationResources','AnimationManagerRefs','AnimationGateway','CustomAnimationSequence','CustomAnimationSequenceCopyFrame','AnimationHierarchyBank','CustomAnimationSequenceName','FreshCompressedSequence','PrivateHierarchy','PrivateHierarchyScalars','PrivateHierarchyName','PrivateHierarchyParent','PrivateHierarchyEmptyOperations','FreshUncompressedSequence','PrivateHierarchyPostprocess','FramesAndHierarchyPostprocess','PrivateAnimationFactories','CustomAnimationCleanup','StandaloneSequenceOperations','AnimationBankFactories','SequenceInterfaceCompatibility','AnimationManagerCache','AnimationBlockHashFactory','AnimationDefinitions','AnimationDefinitionBlockNames','AnimationGroupValidity','AnimationIdValidity','AnimationAssociationGroupReads','AnimationStaticAssociationReads','AnimationStaticAssociationWrites','PedRender','PrivateAnimationAssociations','AnimationAssociationBones','AnimationAssociationFloat','AnimationAssociationProgress','AnimationAssociationNodeArray')]
     [string]$Scope = 'Full'
 )
 $ErrorActionPreference = 'Stop'
@@ -313,6 +313,7 @@ $record['nativePedModelCreationRuntimeNoRewindTested']=$false
 $record['nativePedModelCreationRuntimeUnpublishedCleanupTested']=$false
 $record['nativeGameConstructorServicesOwnerTested'] = $false
 $record['actualGameConstructorServicesSdkOwnerTested'] = $false
+$record['nativeTaskPoolOccupancyOwnerTested'] = $false
 $record['nativePedOwnerSliceTested'] = $false
 $record['nativePedWaterTaskOwnerTested'] = $false
 $record['actualPedWaterTaskOwnerTested'] = $false
@@ -984,6 +985,8 @@ $sourceNames += @('Client/game_de/NativeCameraSphereVisibleAccess.h','Client/gam
         'Client/game_de/CGameSessionClientDE.h','Client/game_de/NativePedEntityAccess.h',
         'Client/game_de/NativeCameraObservationAccess.h','Client/game_de/CameraTransitionSource.h','Client/game_de/NativeCameraUpdateProfile.h',
         'Client/game_de/NativePlayerStateOwner.h','Client/game_de/NativePlayerStateAccess.h','Client/game_de/NativePlayerStateProfile.h',
+        'Client/game_de/NativePlayerTaskManager.h','Client/game_de/NativePlayerTaskReset.h',
+        'Client/sdk/game/CLocalPlayerSkinObservation.h',
         'Client/game_de/NativePlayerMovingListOwner.h','Client/game_de/NativePlayerMovingListAccess.h',
         'Client/game_de/NativePlayerEntityStatusAccess.h',
         'Client/game_de/NativePlayerVehicleAccess.h','Client/game_de/NativePlayerVehicleProfile.h','Tests/definitive/NativePlayerVehicleOwnerTests.inl',
@@ -1652,6 +1655,9 @@ $sourceNames += @('Client/game_de/NativeCameraSphereVisibleAccess.h','Client/gam
         (Join-Path $taskRoot 'Client/game_de/NativePresentTransitionGate.cpp'),
         (Join-Path $taskRoot 'Client/game_de/NativeImageAccess.cpp')) +
         $runtimeDependencies + @(('/Fo'+$scratchRoot+[IO.Path]::DirectorySeparatorChar),('/Fd'+(Join-Path $scratchRoot 'fixture.pdb')),('/Fe'+$executable),'/link','bcrypt.lib','user32.lib') + $objects
+    # Registered vitals reach the nested ped reference-bank snapshots from
+    # the fixture's large main frame. Reserve space only in the test host.
+    if ($Scope -in @('PlayerTaskOwner','Full')) { $arguments += '/STACK:2097152' }
     if($Scope -eq 'ModelDynamicOwner'){ $arguments=@('/DMTA_TEST_MODEL_DYNAMIC_OWNER')+$arguments }
     if($Scope -eq 'ModelTimeResetOwner'){ $arguments=@('/DMTA_TEST_MODEL_TIME_RESET_OWNER')+$arguments }
     if($Scope -eq 'ModelLodResetOwner'){ $arguments=@('/DMTA_TEST_MODEL_LOD_RESET_OWNER')+$arguments }
@@ -1803,7 +1809,7 @@ namespace ClockPrivateHierarchyParentWriteFixture {
     # This owner scope compiles the actual Runtime and both new memory domains.
     # Its larger translation-unit set needs a bounded compile window on slower
     # hosts; a compiler timeout must not be confused with a native-owner failure.
-    $compileDeadlineMs = if ($Scope -in @('CameraBasics','CameraFovWrite','PlayerMoveAnimSetterOwner','ModelDynamicOwner','ObjectPropertiesExtendedOwner','ModelLodResetOwner','ModelTimeResetOwner','ModelWheelResetOwner','ModelObjectGroupOwner','NativeStartupEffectsOwner','WorldPoolMatrixOwner','WorldCoverOwner','WorldLodRebaseOwner','WorldRemoveOwner','WorldAddOwner','WorldMembershipOwner','PoolUsageOwner','NestedPoolReadersOwner','PreparedGameBorrow','AnimationManager')) { 600000 } else { 120000 }
+    $compileDeadlineMs = if ($Scope -in @('CameraBasics','CameraFovWrite','PlayerTaskOwner','PlayerMoveAnimSetterOwner','ModelDynamicOwner','ObjectPropertiesExtendedOwner','ModelLodResetOwner','ModelTimeResetOwner','ModelWheelResetOwner','ModelObjectGroupOwner','NativeStartupEffectsOwner','WorldPoolMatrixOwner','WorldCoverOwner','WorldLodRebaseOwner','WorldRemoveOwner','WorldAddOwner','WorldMembershipOwner','PoolUsageOwner','NestedPoolReadersOwner','PreparedGameBorrow','AnimationManager')) { 600000 } else { 120000 }
     $record['compileDeadlineMs']=$compileDeadlineMs
     $record.compileRuns += RunBounded $compiler $arguments 'compile' $compileDeadlineMs
     if ($record.compileRuns[-1].exitCode -ne 0 -or $record.compileRuns[-1].timedOut) { throw 'Clock SDK/runtime fixture compilation failed.' }
@@ -1854,6 +1860,7 @@ namespace ClockPrivateHierarchyParentWriteFixture {
     if ($Scope -eq 'AnimationManagerRefs') { $fixtureArguments += '--animation-manager-refs' }
     if ($Scope -eq 'AnimationBlockFactory') { $fixtureArguments += '--animation-block-factory' }
     if ($Scope -eq 'AnimationBlockRefs') { $fixtureArguments += '--animation-block-refs' }
+    if ($Scope -eq 'PlayerTaskOwner') { $fixtureArguments += '--player-task-owner' }
     if ($Scope -eq 'PlayerNativePrerequisites') { $fixtureArguments += '--player-native-prerequisites' }
     if ($Scope -eq 'PedMoveAnim') { $fixtureArguments += '--ped-move-anim' }
     if ($Scope -eq 'PedRebuild') { $fixtureArguments += '--ped-rebuild' }
@@ -4485,6 +4492,16 @@ if(-not($record.rawAssociationIssuedFactoryTested -and $record.numericAssociatio
         $record['sharedAnimBlockRequestRefPolicyOwnerTested'] = $text.Contains('Production shared animation request policy native reference owner ordering completed')
         if (-not ($record.nativeAnimationBlockRefsOwnerTested -and $record.actualAnimationBlockRefsSdkOwnerTested -and $record.sharedAnimBlockRequestRefPolicyOwnerTested)) { throw 'New native/SDK/shared request-policy reference owner observations did not complete.' }
         $record.productionNativeCallbackTested = $true
+    } elseif ($Scope -eq 'PlayerTaskOwner') {
+        $record.nativePedVitalsOwnerTested = $text.Contains('Production native ped vitals callback owner fixture completed')
+        $record.nativePedIntelligenceOwnerTested = $text.Contains('Production native ped intelligence callback owner fixture completed')
+        $record.nativeTaskPoolOwnerTested = $text.Contains('Production native task pool callback owner fixture completed')
+        $record.nativeTaskPoolOccupancyOwnerTested = $text.Contains('Production native task pool occupancy callback owner fixture completed')
+        if (-not ($record.nativePedVitalsOwnerTested -and $record.nativePedIntelligenceOwnerTested -and
+                  $record.nativeTaskPoolOwnerTested -and $record.nativeTaskPoolOccupancyOwnerTested)) {
+            throw 'Registered player vitals, intelligence and task pool owner fixtures did not complete.'
+        }
+        $record.productionNativeCallbackTested = $true
     } elseif ($Scope -eq 'PlayerNativePrerequisites') {
         $record['nativePedMoveAnimOwnerTested'] = $text.Contains('Production native registered move-animation observation owner fixture completed')
         $record['actualPlayerMoveAnimSdkOwnerTested'] = $text.Contains('Production actual CPlayerPed move-animation SDK callback fixture completed')
@@ -4774,6 +4791,8 @@ if(-not($record.rawAssociationIssuedFactoryTested -and $record.numericAssociatio
     if (-not $record.nativePedIntelligenceOwnerTested) { throw 'Actual registered-token Intelligence callback owner fixture did not complete.' }
     $record['nativeTaskPoolOwnerTested'] = $text.Contains('Production native task pool callback owner fixture completed')
     if (-not $record.nativeTaskPoolOwnerTested) { throw 'Actual immediate task-pool callback owner fixture did not complete.' }
+    $record['nativeTaskPoolOccupancyOwnerTested'] = $text.Contains('Production native task pool occupancy callback owner fixture completed')
+    if (-not $record.nativeTaskPoolOccupancyOwnerTested) { throw 'Actual task-pool occupancy callback owner fixture did not complete.' }
     $record['nativeTaskSecondaryRemovalOwnerTested'] = $text.Contains('Production native secondary-task removal callback owner fixture completed')
     if (-not $record.nativeTaskSecondaryRemovalOwnerTested) { throw 'Actual retained-token secondary-task deletion callback owner fixture did not complete.' }
     $record['nativeModelBankOwnerTested'] = $text.Contains('Production native model-bank callback owner fixture completed')

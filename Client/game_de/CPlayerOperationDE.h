@@ -63,6 +63,12 @@ namespace mta::game_de
             return Status() == ClockResult::Ok ? dynamic_cast<T*>(&player.playerOwner) : nullptr;
         }
 
+        struct SkinSource
+        {
+            std::uintptr_t allocation{}, render{};
+        };
+        SkinSource ReadSkinSource(std::uint32_t model, const SkinSource* expected = nullptr) const;
+
         const NativePedReferenceToken token;
 
     protected:

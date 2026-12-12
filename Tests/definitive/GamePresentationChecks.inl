@@ -237,6 +237,48 @@
                         return ClockResult::Ok;
                     }
                 };
+                // Exercise the production manager factory on the session's
+                // actual registered actor. The controlled owner has no tasks
+                // and must never manufacture wrappers or request removals.
+                struct StreamedOwner final : LoadedOwner, NativePlayerTaskServices
+                {
+                    struct Intelligence final : CPedIntelligenceDE
+                    {
+                        Intelligence(NativeGameTimingAccess& owner, const NativePedReferenceToken& selected, CTaskManagerDE& manager)
+                            : CPedIntelligenceDE(owner, selected, manager)
+                        {
+                        }
+                        bool              TestForStealthKill(CPed*, bool) override { std::abort(); }
+                        CTaskSAInterface* SetTaskDuckSecondary(unsigned short) override { std::abort(); }
+                    };
+                    std::weak_ptr<CPedIntelligenceDE> retainedIntelligence;
+                    unsigned                          managerCreations{};
+                    ClockResult                       CreatePlayerIntelligence(const NativePedReferenceToken& selected, CTaskManagerDE& manager,
+                                                                               std::shared_ptr<CPedIntelligenceDE>& output) noexcept override
+                    {
+                        if (!Same(selected, token) || localAddress != value.nativePed)
+                            return ClockResult::OwnerConflict;
+                        ++managerCreations;
+                        output = std::make_shared<Intelligence>(*this, selected, manager);
+                        retainedIntelligence = output;
+                        return ClockResult::Ok;
+                    }
+                    ClockResult LookupPlayerTask(const NativePedReferenceToken&, const NativeTaskPoolReader::Value&, PlayerTaskRegistration&) noexcept override
+                    {
+                        std::abort();
+                    }
+                    ClockResult ReadActivePlayerTask(const NativePedReferenceToken& selected, std::optional<int>,
+                                                     std::optional<std::uintptr_t>& address) noexcept override
+                    {
+                        if (!Same(selected, token))
+                            return ClockResult::OwnerConflict;
+                        address = 0;
+                        return ClockResult::Ok;
+                    }
+                    ClockResult RemovePrimaryPlayerTask(const NativePedReferenceToken&, int) noexcept override { std::abort(); }
+                    ClockResult ClearPlayerTaskEventResponse(const NativePedReferenceToken&) noexcept override { std::abort(); }
+                    ClockResult TryAbortPlayerTask(const NativePedReferenceToken&, const PlayerTaskRegistration&, int) noexcept override { std::abort(); }
+                };
                 struct PendingOwner : LoadedOwner, NativeLocalPlayerAppearanceAccess
                 {
                     ClockResult ReadLocalPlayerAppearance(std::uint64_t stamp, const NativePedPoolReader::Value& selected,
@@ -306,7 +348,7 @@
                     missing = MissingCameraSession | MissingAudioSession | MissingPlayerInteraction;
                 }
                 else
-                    native = std::make_shared<LoadedOwner>();
+                    native = std::make_shared<StreamedOwner>();
                 CClockDE activeClock(*native);
                 native->current = services;
                 native->current.generation = native->token.ownerGeneration;
@@ -501,11 +543,36 @@
                           "the published game failed to register the selected player in its own pool");
                     auto* actor = dynamic_cast<CPlayerPed*>(registry->GetLocalPlayerRow()->pEntity);
                     Check(actor && actor == registry->GetPedFromRef(candidate.localPedHandle), "the game's player differs from its registered actor");
+                    auto* const intelligence = actor->GetPedIntelligence();
+                    auto* const cached = intelligence ? intelligence->GetTaskManager() : nullptr;
+                    Check(cached && !cached->GetTask(TASK_PRIORITY_PRIMARY) && !cached->GetTaskSecondary(TASK_SECONDARY_IK),
+                          "stream-in did not publish the registered player's task manager");
+                    // A client can keep the manager after the selected player
+                    // changes even though its old ped still has a valid token.
+                    const auto selectedBefore = native->localAddress;
+                    ++native->localAddress;
+                    bool refused = false;
+                    try
+                    {
+                        cached->GetActiveTask();
+                    }
+                    catch (const std::runtime_error&)
+                    {
+                        refused = true;
+                    }
+                    native->localAddress = selectedBefore;
+                    Check(refused && !cached->GetActiveTask(), "a cached manager followed a different selected player");
                     native->modelIndex = 7;
                     native->loaded[0] = true;
                     actor->SetModelIndex(0);
+                    native->order.clear();
+                    actor->SetInitialState();
+                    Check(native->order == "TFRS" && native->speed == 7.5f && !native->stay,
+                          "the published player must reset tasks and release movement before respawn");
                     CVector spawnPoint(12.f, 3.f, -5.f);
                     actor->Respawn(&spawnPoint, false);
+                    Check(actor->GetPedIntelligence() == intelligence && intelligence->GetTaskManager() == cached && !cached->GetActiveTask(),
+                          "skin change, reset or resurrection broke the stream-in manager");
                     Check(native->installs == 1 && !native->modelIndex && native->resurrections == 1 && native->motionPosition == spawnPoint && !native->cut &&
                               native->goggles == 1,
                           "CJ installation and respawn did not reach the published game's selected player");
@@ -590,6 +657,9 @@
                 Check(session.End([&] { return !native->retained.IsRetained(); }) && !native->retained.IsRetained() && !session.CanBegin() &&
                           !session.BorrowGame() && native->releases == 1,
                       "the game was rebound or destroyed before adapter shutdown");
+                const auto* streamed = dynamic_cast<StreamedOwner*>(native.get());
+                Check(streamed && streamed->managerCreations == 1 && streamed->retainedIntelligence.expired(),
+                      "the original intelligence must retire with the one controlled player");
                 Check(producer.retirements == retirementsBefore + 1 && !producer.activeClient.clientGeneration && borrow.lifetime->revoked,
                       "the producer drain left a live presentation claim");
             }

@@ -190,6 +190,67 @@ namespace
         if (taskChange == 4)
             PoolTestHost::ownerResult = ClockResult::Expired;
     }
+    unsigned    retirementCheck{};
+    ClockResult RetireOnOwnerCheck() noexcept
+    {
+        const auto result = PoolTestHost::Owner();
+        if (PoolTestHost::ownerCalls == retirementCheck)
+            ChangeTask();
+        return result;
+    }
+
+    void CheckTaskOccupancy(TaskFixture& fixture, const Reader::Binding& binding)
+    {
+        fixture.Reset();
+        Reader     reader(binding, &RetireOnOwnerCheck);
+        const auto address = fixture.tasks.Address();
+        // An unrecognized read-only table in this owned image supplies no
+        // type or callable method. Its occupied row can still be checked.
+        const auto untyped = binding.image + T::Slots[0].vtable + sizeof(std::uintptr_t);
+        fixture.tasks.Store(0, 0, untyped);
+        const auto        before = fixture.Snapshot();
+        Reader::Occupancy row;
+        PoolTestHost::ownerCalls = 0;
+        Check(reader.ReadOccupancy(address, row) == ClockResult::Ok && row.pool == reinterpret_cast<std::uintptr_t>(fixture.tasks.header) &&
+                  row.nativeTask == address && row.vtable == untyped && !row.slot && row.generation == 1 && row.ownsAllocations == 1 &&
+                  before == fixture.Snapshot(),
+              "unknown task classes still expose bounded occupied row identity without a virtual call");
+        const auto checksBeforePublish = PoolTestHost::ownerCalls;
+        auto       typed = Sentinel();
+        Check(reader.Read(address, typed) == ClockResult::UnsupportedBuild && Untouched(typed), "a stable untyped row cannot authorize a typed task query");
+        const auto saved = row;
+        for (const auto other : {std::uintptr_t{}, address, binding.image + T::Slots[0].vtable + 1, binding.image + T::Slots[0].getType})
+        {
+            fixture.tasks.Store(0, 0, other);
+            Check(reader.ReadOccupancy(address, row) != ClockResult::Ok && row.SameRow(saved),
+                  "null, private, misaligned and executable table addresses cannot qualify a task row");
+        }
+        fixture.Reset();
+        fixture.tasks.flags[0] |= T::EmptyBit;
+        Check(reader.ReadOccupancy(address, row) == ClockResult::NotInitialized && row.SameRow(saved),
+              "a freed task cell with a surviving table cannot validate a reset");
+        fixture.Reset();
+        Check(reader.ReadOccupancy(address + 1, row) == ClockResult::InvalidArgument && row.SameRow(saved),
+              "a manager cannot name the interior of a live task");
+        changingTask = &fixture;
+        retirementCheck = checksBeforePublish;
+        for (taskChange = 0; taskChange < 4; ++taskChange)
+        {
+            fixture.Reset();
+            PoolTestHost::ownerCalls = 0;
+            Check(reader.ReadOccupancy(address, row) != ClockResult::Ok && row.SameRow(saved),
+                  "generation, cursor, bank or table changes during the final owner check suppress publication");
+        }
+        retirementCheck = 0;
+        changingTask = nullptr;
+        fixture.Reset();
+        PoolTestHost::ownerCalls = 0;
+        PoolTestHost::revokeAt = checksBeforePublish;
+        Check(reader.ReadOccupancy(address, row) == ClockResult::WrongThread && row.SameRow(saved),
+              "late owner withdrawal preserves the last accepted occupancy");
+        fixture.Reset();
+        std::puts("Production native task pool occupancy checks completed");
+    }
 }
 int main(int argc, char** argv)
 {
@@ -201,6 +262,7 @@ int main(int argc, char** argv)
     const Reader::Binding binding{fixture.transform.image.image};
     Reader                reader(binding, &PoolTestHost::Owner), unowned(binding, nullptr);
     Check(Reader::Revalidate(binding), "task reader qualifies exact image/header, task initializer/allocator/destructor and both real constant-method vtables");
+    CheckTaskOccupancy(fixture, binding);
     for (const auto slot : {std::size_t{0}, std::size_t{17}, T::NativeCapacity - 1})
     {
         fixture.Reset();

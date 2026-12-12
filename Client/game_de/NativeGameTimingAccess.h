@@ -263,6 +263,9 @@ namespace mta::game_de
         // A current task-bank observation is separate from a retained ped
         // reference and grants no persistent CTask identity or deletion lease.
         virtual ClockResult ReadTaskPoolEntry(std::uintptr_t, NativeTaskPoolReader::Value&) noexcept { return ClockResult::NotInitialized; }
+        // Prove only that an opaque task-manager root occupies a stable
+        // row. This grants no task type, SDK object or deletion authority.
+        virtual ClockResult ReadTaskPoolOccupancy(std::uintptr_t, NativeTaskPoolReader::Occupancy&) noexcept { return ClockResult::NotInitialized; }
         // Observe only the current bounded bank association. An opaque model
         // word supplies no loaded state, model object, RwObject or reference.
         virtual ClockResult ReadModelBankEntry(std::uint32_t, NativeModelBankReader::Value&) noexcept { return ClockResult::NotInitialized; }

@@ -26,6 +26,7 @@ SCENARIOS = (
     "lease withdrawal during native SetHealth",
     "lease withdrawal during state restore GetHealth",
     "full state restoration",
+    "borrowed and implicit positions survive callbacks and a mutable SDK argument",
     "runtime_error refusal in each extracted method",
 )
 

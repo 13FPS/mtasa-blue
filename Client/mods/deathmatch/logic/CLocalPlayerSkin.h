@@ -4,6 +4,7 @@
  * PURPOSE: Validate the local player's installed skin across SDK callbacks
  *****************************************************************************/
 #pragma once
+#include "game/CLocalPlayerSkinObservation.h"
 
 namespace MtaClient
 {
@@ -15,6 +16,16 @@ namespace MtaClient
     {
         if (!player || !isCurrent())
             return false;
+        if (requireRender)
+        {
+            if (const auto* observer = dynamic_cast<const MtaGame::CLocalPlayerSkinObservation*>(player))
+            {
+                // A failed observation unwinds this attempt before the caller
+                // can mistake an unavailable source for a repairable skin.
+                const bool installed = observer->HasInstalledLocalSkin(static_cast<std::uint32_t>(requestedId));
+                return isCurrent() && installed;
+            }
+        }
         const auto model = player->GetModelIndex();
         if (!isCurrent() || model != requestedId)
             return false;

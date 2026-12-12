@@ -9,6 +9,7 @@
 #include "CPlayerPedMoveAnimDE.h"
 #include "NativePlayerSpawnAccess.h"
 #include "NativePlayerIntelligenceAccess.h"
+#include <game/CLocalPlayerSkinObservation.h>
 #include <game/CLocalPlayerSpawnMotion.h>
 #include <array>
 #include <memory>
@@ -25,11 +26,16 @@ namespace mta::game_de
     // while its actual CPlayerPed conversion requires no native pointer cast.
     // The enclosing owner supplies the registered lifetime and borrowed
     // services. The SDK wrapper never deletes the game's native actor.
-    class CPlayerPedCompositionDE : public CPedRebuildDE, public CPedPooledDE, public CPlayerPedMoveAnimDE, public MtaGame::CLocalPlayerSpawnMotion
+    class CPlayerPedCompositionDE : public CPedRebuildDE,
+                                    public CPedPooledDE,
+                                    public CPlayerPedMoveAnimDE,
+                                    public MtaGame::CLocalPlayerSpawnMotion,
+                                    public MtaGame::CLocalPlayerSkinObservation
     {
     public:
         ~CPlayerPedCompositionDE() override = default;
         CPedIntelligence* GetPedIntelligence() const noexcept override;
+        bool              HasInstalledLocalSkin(std::uint32_t model) const override;
         using CPedGiveWeaponDE::GetWeapon;
         CWeapon*   GetWeapon(eWeaponSlot slot) const noexcept override;
         CPedSound* GetPedSound() const noexcept override;

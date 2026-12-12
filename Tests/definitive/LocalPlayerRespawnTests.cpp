@@ -153,6 +153,7 @@ struct CPlayerPed
     bool    lastCameraCut = true;
     int     respawns{};
     int     landingWrites{};
+    CVector requested{};
 };
 
 struct CClientPed : CClientEntity
@@ -305,6 +306,7 @@ void CPlayerPed::Respawn(CVector* value, bool cameraCut)
     targetRotation = 0.0f;
     if (value)
     {
+        requested = *value;
         value->fX += 10.0f;
         value->fY += 10.0f;
     }
@@ -657,6 +659,27 @@ static void TestFullStateRestore()
            "state-preserving respawn restores interior, area, movement, and jetpack");
 }
 
+static void TestBorrowedRespawnPosition()
+{
+    Fixture fixture;
+    CVector borrowed{10.f, 20.f, 30.f};
+    fixture.events.onEvent = [&](const std::string& stage)
+    {
+        // The source can disappear long before the SDK gets called.
+        if (stage == "game-get-world")
+            borrowed = {40.f, 50.f, 60.f};
+    };
+    Expect(fixture.ped.Respawn(&borrowed, false, true), "revive with an explicit borrowed position");
+    const auto& requested = fixture.player.requested;
+    Expect(requested.fX == 10.f && requested.fY == 20.f && requested.fZ == 30.f && !HasEvent(fixture.events, "client-get-position"),
+           "capture the input before looking up the world");
+    Expect(borrowed.fX == 40.f && borrowed.fY == 50.f && borrowed.fZ == 60.f, "the native respawn cannot write through the expired borrow");
+    const auto& placed = fixture.ped.position;
+    Expect(placed.fX == 10.f && placed.fY == 20.f && placed.fZ == 30.f, "a native argument adjustment cannot displace the client");
+    Expect(fixture.ped.Respawn(nullptr, false, false) && placed.fX == 10.f && placed.fY == 20.f && placed.fZ == 30.f,
+           "the implicit position survives native argument adjustments too");
+}
+
 static void TestRuntimeErrorsAreRefused()
 {
     {
@@ -696,6 +719,7 @@ int main()
     TestRebindAtCallback("ped-set-health", false, nullptr);
     TestRebindReadDuringRestore();
     TestFullStateRestore();
+    TestBorrowedRespawnPosition();
     TestRuntimeErrorsAreRefused();
     std::printf("checksPassed=%d\n", g_checks);
     return 0;

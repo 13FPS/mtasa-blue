@@ -35,6 +35,10 @@ def main():
     try:
         with tempfile.TemporaryDirectory(dir=parent) as temp:
             w = Path(temp)
+            (w / "game").mkdir()
+            for path, target in ((LOGIC / "CLocalPlayerSkin.h", w), (Path("Client/sdk/game/CLocalPlayerSkinObservation.h"), w / "game")):
+                shutil.copyfile(ROOT / path, target / path.name)
+                result["inputSha256"][path.as_posix()] = hashlib.sha256((ROOT / path).read_bytes()).hexdigest()
             for name in ("CModelInfoLookup.h", "CModelClumpSource.h"):
                 lookup = ROOT / "Client/sdk/game" / name
                 shutil.copyfile(lookup, w / name)
@@ -100,7 +104,8 @@ def main():
                 with (output / "execute.log").open("wb") as log:
                     for case in ("ownership", "object-completion", "vehicle-completion", "release-refusal", "restore-refusal",
                                  "two-releases", "destruction-releases", "early-release", "final-restore",
-                                 "directory-absent", "directory-expired", "directory-lost-during-destroy", "skin-not-installed", "missing-skin-clump", "dff-owner"):
+                                 "directory-absent", "directory-expired", "directory-lost-during-destroy", "skin-not-installed", "missing-skin-clump",
+                                 "observed-skin-reuse", "dff-owner"):
                         if case == "dff-owner" and "#define HAS_DFF_INSTALL_CLUMP 1" not in pieces:
                             continue
                         args = [str(exe)] if case == "ownership" else [str(exe), case]

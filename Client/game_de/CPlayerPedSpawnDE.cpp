@@ -7,8 +7,10 @@
 #include "CModelInfoCJDE.h"
 #include "CPoolsDE.h"
 #include "NativeGameTimingAccess.h"
+#include "NativePlayerTaskReset.h"
 #include <game/CGame.h>
 #include <game/CModelInfo.h>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
@@ -80,49 +82,48 @@ namespace mta::game_de
             return value;
         }
 
-        struct SkinSource
+        void CheckCachedManager() const
         {
-            std::uintptr_t allocation{}, render{};
-        };
+            // A stable new manager can still differ from the one already
+            // cached by Deathmatch. Check that borrow before any effect.
+            if (player.intelligence)
+                Check(player.HasPedIntelligence() ? ClockResult::Ok : ClockResult::BindingChanged, "cached player task manager");
+        }
 
-        SkinSource ReadSkinSource(std::uint32_t model, const SkinSource* expected = nullptr) const
+        NativePedIntelligenceReader::Value ReadManager() const
         {
-            auto&      owner = player.playerOwner;
-            const auto absent = expected ? ClockResult::BindingChanged : ClockResult::NotInitialized;
-            const auto invalid = expected ? ClockResult::BindingChanged : ClockResult::InvalidArgument;
-            SkinSource source;
-            Check(owner.ReadModelInterface(model, source.allocation), "player model allocation");
-            if (!source.allocation || (expected && source.allocation != expected->allocation))
-                RequireSpawnResult(absent, "player model allocation");
-            NativeModelTypeObservation type;
-            Check(owner.ReadModelType(model, type), "player model type");
-            if (!type.hasModel || type.nativeType != static_cast<unsigned char>(eModelInfoType::PED))
-                RequireSpawnResult(invalid, "player model type");
+            NativePedIntelligenceReader::Value current{};
+            Check(ReadPlayerTaskManager(player.playerOwner, token, current), "player task manager");
+            return current;
+        }
 
-            if (model == CModelInfoCJDE::ModelID || model == CModelInfoSkin7DE::ModelID)
-            {
-                // Match the stock wrappers' player predicate and loaded DFF
-                // checks. A surviving render tag alone says nothing about
-                // streaming, and IsLoaded on a wrapper can acquire a reference.
-                bool stock{};
-                Check(owner.ReadModelPlayerPredicate(model, stock), "stock player model");
-                if (!stock)
-                    RequireSpawnResult(invalid, "stock player model");
-                NativeModelLoadedReader::Value loaded;
-                Check(owner.ReadStreamingModelLoaded(model, loaded), "stock player streaming state");
-                if (loaded.modelIndex != model)
-                    RequireSpawnResult(ClockResult::BindingChanged, "stock player streaming row");
-                if (!loaded.streamedIn)
-                    RequireSpawnResult(absent, "stock player streaming state");
-            }
-            Check(owner.ReadModelRender(model, source.render), "loaded player model");
-            if (!source.render || (expected && source.render != expected->render))
-                RequireSpawnResult(absent, "loaded player model");
-            std::uintptr_t current{};
-            Check(owner.ReadModelInterface(model, current), "player model allocation");
-            if (current != source.allocation)
-                RequireSpawnResult(ClockResult::BindingChanged, "player model allocation");
-            return source;
+        void ConfirmResurrection(const NativePedIntelligenceReader::Value& original, const CVector& requested) const
+        {
+            // The public position getter may repair bad physics. Observe the
+            // engine result directly so a repair cannot certify a failed revive.
+            auto&                           owner = player.playerOwner;
+            NativePedTransformReader::Value transform{};
+            Check(owner.ReadReferencedPedTransform(token, transform), "respawn placement");
+            if (!SamePlayerPedAllocation(original.ped, transform.ped))
+                RequireSpawnResult(ClockResult::BindingChanged, "respawn actor");
+            const auto placed = [&](const CVector& point) { return point.fX == requested.fX && point.fY == requested.fY && point.fZ == requested.fZ; };
+            if (!transform.positionAddress || !placed(transform.position) || (transform.matrix && !placed(transform.matrixRows[3])))
+                RequireSpawnResult(ClockResult::WriteFailure, "respawn position");
+
+            float health{};
+            Check(owner.ReadPedVital(token, NativePedVitalField::Health, health), "respawn health");
+            if (!std::isfinite(health) || health <= 0.f)
+                RequireSpawnResult(ClockResult::WriteFailure, "respawn health");
+            PedState::Enum state = PedState::PED_NUM_STATES;
+            Check(access->ReadPlayerPedState(token, state), "respawn state");
+            if (static_cast<unsigned>(state) >= PedState::PED_NUM_STATES || state == PedState::PED_DIE || state == PedState::PED_DEAD)
+                RequireSpawnResult(ClockResult::WriteFailure, "respawn state");
+
+            // Stream-in keeps the manager across resurrection. Tasks and
+            // placement storage may change, but its owner must stay valid.
+            if (!SamePlayerTaskManager(original, ReadManager()))
+                RequireSpawnResult(ClockResult::BindingChanged, "respawn task manager");
+            Check(owner.RecheckPedTransform(transform), "respawn placement changed");
         }
 
         NativePlayerSpawnAccess* const access;
@@ -130,7 +131,10 @@ namespace mta::game_de
 
     void CPlayerPedCompositionDE::SetLanding(bool value)
     {
-        SpawnOperation(*this).WriteFlag(PlayerFlag::Landing, value);
+        SpawnOperation op(*this);
+        op.CheckCachedManager();
+        op.WriteFlag(PlayerFlag::Landing, value);
+        op.CheckCachedManager();
     }
 
     bool CPlayerPedCompositionDE::IsBackfaceCulled()
@@ -344,7 +348,13 @@ namespace mta::game_de
         // Preserve the classic order. Each correction releases a distinct
         // movement lock left behind by a jump, sprint stop or scripted task.
         SpawnOperation op(*this);
+        // Deathmatch caches the manager during stream-in. Replacing the
+        // tasks is expected, replacing their manager would strand that borrow.
+        NativePlayerTaskReset tasks;
+        op.Check(tasks.Capture(playerOwner, op.token), "capture player task manager");
+        op.CheckCachedManager();
         op.Check(op.access->ResetPlayerTasks(op.token), "SetInitialState");
+        op.Check(tasks.Confirm(playerOwner, op.token), "task manager after reset");
         op.WriteFlag(PlayerFlag::Landing, false);
         constexpr float initialSpeed = 7.5f;
         const auto      checkSpeed = [&]
@@ -357,6 +367,9 @@ namespace mta::game_de
         op.Check(op.access->WritePlayerRotationSpeed(op.token, initialSpeed), "reset rotation speed");
         checkSpeed();
         op.Check(playerOwner.SetPedStayInSamePlace(op.token, false), "reset stay-in-place");
+        // The task callbacks can restore a lock even on the same manager.
+        // Finish them before observing the final locomotion state.
+        op.Check(tasks.Confirm(playerOwner, op.token), "task manager after movement corrections");
         bool staying = true;
         op.Check(playerOwner.ReadPedStayInSamePlace(op.token, staying), "read stay-in-place");
         if (staying)
@@ -392,6 +405,7 @@ namespace mta::game_de
             op.ReadSkinSource(model, &source);
         };
         confirmAllocation();
+        op.CheckCachedManager();
         // Explicit SDK installs retire the old clump and reset the voice even
         // for the same ID. Only the caller knows whether reuse was intended.
         op.Check(op.access->ReplacePlayerSkin(op.token, model, selected, pedType == 5 || pedType == 22), "SetModelIndex");
@@ -415,6 +429,7 @@ namespace mta::game_de
         if (confirmedClump != clump)
             RequireSpawnResult(ClockResult::BindingChanged, "installed player clump");
         checkInstalledModel();
+        op.CheckCachedManager();
     }
 
     void CPlayerPedCompositionDE::Respawn(CVector* position, bool cameraCut)
@@ -423,16 +438,28 @@ namespace mta::game_de
             RequireSpawnResult(ClockResult::InvalidArgument, "Respawn");
         // The caller can supply a borrow from GetPosition. A resurrection can
         // replace its transform, so take a copy before any engine callback.
-        const CVector  requested = *position;
+        const CVector requested = *position;
+        if (!MtaGame::CEntityPhysicsState::IsValidPosition(requested))
+            RequireSpawnResult(ClockResult::InvalidArgument, "respawn position");
         SpawnOperation op(*this);
+        const auto     original = op.ReadManager();
+        op.CheckCachedManager();
         op.Check(op.access->ResurrectPlayer(op.token, requested, cameraCut), "Respawn");
+        op.ConfirmResurrection(original, requested);
         op.Check(op.access->RemovePlayerGogglesModel(op.token), "remove goggles after respawn");
         // Resurrection must retire the attached model even if Deathmatch
         // restores a vision effect afterwards. Observe the same actor without
         // retrying removal or changing the saved vision state.
-        bool wearing = true;
-        op.Check(playerOwner.ReadPedWearingGoggles(op.token, wearing), "read goggles after respawn");
-        if (wearing)
-            RequireSpawnResult(ClockResult::WriteFailure, "goggles still attached after respawn");
+        const auto confirmRemoval = [&]
+        {
+            bool wearing = true;
+            op.Check(playerOwner.ReadPedWearingGoggles(op.token, wearing), "read goggles after respawn");
+            if (wearing)
+                RequireSpawnResult(ClockResult::WriteFailure, "goggles still attached after respawn");
+        };
+        confirmRemoval();
+        op.ConfirmResurrection(original, requested);
+        confirmRemoval();
+        RememberPhysicsPosition(requested);
     }
 }

@@ -387,6 +387,7 @@ namespace mta::game_de
             ClockResult InitializePedClothesDescriptor(NativeClothesDescriptorStorage&) noexcept override;
             ClockResult ReadReferencedPedIntelligence(const NativePedReferenceToken&, NativePedIntelligenceReader::Value&) noexcept override;
             ClockResult ReadTaskPoolEntry(std::uintptr_t, NativeTaskPoolReader::Value&) noexcept override;
+            ClockResult ReadTaskPoolOccupancy(std::uintptr_t, NativeTaskPoolReader::Occupancy&) noexcept override;
             ClockResult RemoveReferencedPedSecondaryTask(const NativePedReferenceToken&, int) noexcept override;
             ClockResult ReadModelBankEntry(std::uint32_t, NativeModelBankReader::Value&) noexcept override;
             ClockResult ReadStreamingModelLoaded(std::uint32_t, NativeModelLoadedReader::Value&) noexcept override;
@@ -5191,8 +5192,11 @@ namespace mta::game_de
             return result == ClockResult::Ok;
         }
 
-        ClockResult NativeAccess::ReadPedVital(const NativePedReferenceToken& token, NativePedVitalField field, float& output) noexcept
+        ClockResult NativeAccess::ReadPedVital(const NativePedReferenceToken& selected, NativePedVitalField field, float& output) noexcept
         {
+            // A callback can reassign the caller's token. Resolve the same
+            // original registration on both sides of the native observation.
+            const auto token = selected;
             auto result = CheckTimingOwner();
             if (result != ClockResult::Ok)
                 return result;
@@ -5207,7 +5211,7 @@ namespace mta::game_de
             result = ResolvePedReference(token, after);
             if (result != ClockResult::Ok)
                 return result;
-            if (after.nativePed != before.nativePed || after.handle != before.handle)
+            if (!SameRegisteredPed(before, after))
                 return ClockResult::OwnerConflict;
             // Publish raw CPed float bits only after the exact registered cell
             // survives the complete read. No arithmetic quiets or clamps them.
@@ -5878,8 +5882,9 @@ namespace mta::game_de
                 Stop(result);
             return result;
         }
-        ClockResult NativeAccess::ReadReferencedPedIntelligence(const NativePedReferenceToken& token, NativePedIntelligenceReader::Value& output) noexcept
+        ClockResult NativeAccess::ReadReferencedPedIntelligence(const NativePedReferenceToken& selected, NativePedIntelligenceReader::Value& output) noexcept
         {
+            const auto                 token = selected;
             NativePedPoolReader::Value before, after;
             auto                       result = ResolvePedReference(token, before);
             if (result != ClockResult::Ok)
@@ -5891,8 +5896,7 @@ namespace mta::game_de
             result = ResolvePedReference(token, after);
             if (result != ClockResult::Ok)
                 return result;
-            if (after.nativePed != before.nativePed || after.handle != before.handle || next.ped.nativePed != before.nativePed ||
-                next.ped.handle != before.handle)
+            if (!SameRegisteredPed(before, after) || !SameRegisteredPed(before, next.ped))
                 return ClockResult::OwnerConflict;
             // These are current-callback facts about the actual native pair.
             // A task can be destroyed before its manager cell clears, so even
@@ -7458,6 +7462,12 @@ namespace mta::game_de
             // generation bits can wrap: this never publishes a cached CTask.
             return NativeTaskPoolReader({runtime.image}, &CheckTimingOwner).Read(task, output);
         }
+        ClockResult NativeAccess::ReadTaskPoolOccupancy(std::uintptr_t task, NativeTaskPoolReader::Occupancy& output) noexcept
+        {
+            // A reset can retire tasks whose concrete class has no SDK
+            // wrapper. Occupancy checks grant no access to the task object.
+            return NativeTaskPoolReader({runtime.image}, &CheckTimingOwner).ReadOccupancy(task, output);
+        }
         ClockResult NativeAccess::InitializePedClothesDescriptor(NativeClothesDescriptorStorage& storage) noexcept
         {
             const auto owner = CheckTimingOwner();
@@ -7640,8 +7650,9 @@ namespace mta::game_de
             return ClockResult::Ok;
         }
 
-        ClockResult NativeAccess::SetPedVital(const NativePedReferenceToken& token, NativePedVitalField field, float value) noexcept
+        ClockResult NativeAccess::SetPedVital(const NativePedReferenceToken& selected, NativePedVitalField field, float value) noexcept
         {
+            const auto token = selected;
             auto result = CheckTimingOwner();
             if (result != ClockResult::Ok)
                 return result;
@@ -7654,7 +7665,7 @@ namespace mta::game_de
             if (result == ClockResult::Ok)
             {
                 result = ResolvePedReference(token, after);
-                if (result == ClockResult::Ok && (after.nativePed != before.nativePed || after.handle != before.handle))
+                if (result == ClockResult::Ok && !SameRegisteredPed(before, after))
                     result = ClockResult::OwnerConflict;
             }
             // This is MTA's raw field setter. Accepted health/armour survives

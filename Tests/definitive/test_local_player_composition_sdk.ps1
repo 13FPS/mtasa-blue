@@ -15,6 +15,7 @@ $scratchRoot=Join-Path $taskRoot ('Build/tmp/playercomp-'+$id)
 $previousEnvironment=@{}
 foreach($name in @('TEMP','TMP','VCToolsInstallDir','INCLUDE','LIB','LIBPATH','PATH')){$previousEnvironment[$name]=[Environment]::GetEnvironmentVariable($name,'Process')}
 $markers=@('localPlayerCompositionSdkTested','localPlayerCompositionSingleBaseTested','localPlayerCompositionOwnerTested','localPlayerCompositionDispatchTested','localPlayerProductionFactoryTested','deathmatchSpawnTested')
+$markers+=@('selectedTaskResetTested','installedSkinTested','resurrectionReadbackTested')
 $record=[ordered]@{schema='mta_local_player_composition_sdk_tests_v1';directory=$outputRoot;success=$false;recordedAt=[DateTimeOffset]::Now.ToString('o');
     sourceHashes=@();sourcesUnchanged=$true;generatedFixture=$null;results=@();failure=$null;scratchDirectory=$scratchRoot;scratchRemoved=$false;
     scope='Concrete production player through adapter and engine-thread sample sources, Deathmatch spawn, movement, pose and interactions with controlled engine services.';
@@ -76,7 +77,9 @@ try {
     }
     $sourceNames=$productionSources+@('Tests/definitive/LocalPlayerCompositionSdkTests.cpp','Tests/definitive/test_local_player_composition_sdk.ps1','Tests/definitive/Write-LocalPlayerCompositionFixture.ps1','Tests/definitive/Write-PedIntelligenceFixture.ps1',
         'Tests/definitive/Write-PedRebuildFixture.ps1','Tests/definitive/Write-PedClothesFixture.ps1','Tests/definitive/Write-PedClearWeaponFixture.ps1','Tests/definitive/Write-PedPoolRegistryFixture.ps1',
-        'Client/sdk/game/CPlayerPed.h','Client/sdk/game/CGame.h','Client/sdk/game/CPools.h')
+        'Client/sdk/game/CPlayerPed.h','Client/sdk/game/CGame.h','Client/sdk/game/CPools.h',
+        'Client/game_de/NativePlayerTaskManager.h','Client/game_de/NativePlayerTaskReset.h','Client/sdk/game/CLocalPlayerSkinObservation.h',
+        'Tests/definitive/PlayerTaskResetChecks.inl','Tests/definitive/PlayerSkinSdkChecks.inl','Tests/definitive/PlayerResurrectionChecks.inl')
     $pending=[Collections.Generic.Queue[string]]::new()
     foreach($source in $sourceNames){$pending.Enqueue($source)}
     $observed=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -141,7 +144,7 @@ try {
         $exe=Join-Path $directory 'local_player_composition_sdk_tests.exe'
         $compileFlags=@()
         $importLibraries=@()
-        $expectedChecks=363
+        $expectedChecks=419
         if ($GameDeDll) {
             if ($architecture -ne 'x64') { throw 'The supplied Game DE module requires the x64 fixture.' }
             $module=(Resolve-Path -LiteralPath $GameDeDll).Path
@@ -172,6 +175,9 @@ try {
         $result['localPlayerCompositionDispatchTested']=$stdout.Contains('Actual local player composition inherited dispatch fixture completed')
         $result['localPlayerProductionFactoryTested']=$stdout.Contains('Concrete production player registered, exercised and retired')
         $result['deathmatchSpawnTested']=$stdout.Contains('Deathmatch spawn packet exercised the registered DE player')
+        $result['selectedTaskResetTested']=$stdout.Contains('Selected player task reset validation checks completed')
+        $result['installedSkinTested']=$stdout.Contains('SDK player installed skin observation completed')
+        $result['resurrectionReadbackTested']=$stdout.Contains('Selected player resurrection readback checks completed')
         if ($GameDeDll) {
             $result['playerIntelligenceLeaseTested']=$stdout.Contains('SDK player intelligence lease admission and retirement completed')
             if (-not $result.playerIntelligenceLeaseTested) { throw 'SDK player intelligence lease checks did not complete.' }

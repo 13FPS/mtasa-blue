@@ -4,6 +4,8 @@
  * PURPOSE: Bind the existing ped and player chains to the same controlled owner
  ****************************************************************************/
 #include "CPlayerPedCompositionDE.h"
+#include "CPlayerOperationDE.h"
+#include "CModelInfoCJDE.h"
 #include "CPoolsDE.h"
 #include "CPedIntelligenceDE.h"
 #include "CTaskManagerDE.h"
@@ -11,6 +13,8 @@
 #include <game/CAnimManager.h>
 #include <game/CAnimBlendAssociation.h>
 #include <game/CGame.h>
+#include <game/CModelInfo.h>
+#include <limits>
 #include <game/CPedSound.h>
 #include <game/CWeapon.h>
 #include <stdexcept>
@@ -42,6 +46,80 @@ namespace mta::game_de
         std::uintptr_t             selected{};
         return playerOwner.ResolvePedReference(ReferenceToken(), current) == ClockResult::Ok && current.nativePed &&
                playerOwner.ReadLocalPlayerAddress(selected) == ClockResult::Ok && selected == current.nativePed;
+    }
+
+    CPlayerPedCompositionDE::PlayerOperation::SkinSource CPlayerPedCompositionDE::PlayerOperation::ReadSkinSource(std::uint32_t     model,
+                                                                                                                  const SkinSource* expected) const
+    {
+        auto&      owner = player.playerOwner;
+        const auto absent = expected ? ClockResult::BindingChanged : ClockResult::NotInitialized;
+        const auto invalid = expected ? ClockResult::BindingChanged : ClockResult::InvalidArgument;
+        SkinSource source;
+        Check(owner.ReadModelInterface(model, source.allocation), "player model allocation");
+        if (!source.allocation || (expected && source.allocation != expected->allocation))
+            Check(absent, "player model allocation");
+        NativeModelTypeObservation type;
+        Check(owner.ReadModelType(model, type), "player model type");
+        if (!type.hasModel || type.nativeType != static_cast<unsigned char>(eModelInfoType::PED))
+            Check(invalid, "player model type");
+
+        if (model == CModelInfoCJDE::ModelID || model == CModelInfoSkin7DE::ModelID)
+        {
+            // These are the two stock wrappers. Custom slots can supply their
+            // own render model without using the stock collision or DFF row.
+            bool stock{};
+            Check(owner.ReadModelPlayerPredicate(model, stock), "stock player model");
+            if (!stock)
+                Check(invalid, "stock player model");
+            NativeModelLoadedReader::Value loaded;
+            Check(owner.ReadStreamingModelLoaded(model, loaded), "stock player streaming state");
+            if (loaded.modelIndex != model)
+                Check(ClockResult::BindingChanged, "stock player streaming row");
+            if (!loaded.streamedIn)
+                Check(absent, "stock player streaming state");
+        }
+        Check(owner.ReadModelRender(model, source.render), "loaded player model");
+        if (!source.render || (expected && source.render != expected->render))
+            Check(absent, "loaded player model");
+        std::uintptr_t current{};
+        Check(owner.ReadModelInterface(model, current), "player model allocation");
+        if (current != source.allocation)
+            Check(ClockResult::BindingChanged, "player model allocation");
+        return source;
+    }
+
+    bool CPlayerPedCompositionDE::HasInstalledLocalSkin(std::uint32_t model) const
+    {
+        PlayerOperation op(*this);
+        if (model >= (std::numeric_limits<std::uint16_t>::max)())
+            op.Check(ClockResult::InvalidArgument, "player skin ID");
+        op.Check(ClockResult::Ok, "player skin claim");
+        const auto readModel = [&]
+        {
+            NativePedMetadata metadata;
+            op.Check(playerOwner.ReadPedMetadata(op.token, metadata), "player skin");
+            if (metadata.entityType != ENTITY_TYPE_PED)
+                op.Check(ClockResult::BindingChanged, "player skin receiver");
+            return metadata.modelIndex;
+        };
+        const auto readClump = [&]
+        {
+            std::uintptr_t clump{};
+            op.Check(playerOwner.ReadPedRender(op.token, clump), "player clump");
+            return clump;
+        };
+        const auto initial = readModel();
+        const auto clump = initial == model ? readClump() : 0;
+        if (clump)
+        {
+            // The actor and the source model have independent render tags.
+            // Observe the live source without acquiring a new model reference.
+            const auto source = op.ReadSkinSource(model);
+            op.ReadSkinSource(model, &source);
+        }
+        if ((initial == model && readClump() != clump) || readModel() != initial)
+            op.Check(ClockResult::BindingChanged, "player skin changed during observation");
+        return initial == model && clump;
     }
 
     float CPlayerPedCompositionDE::GetDistanceFromCentreOfMassToBaseOfModel()

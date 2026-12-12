@@ -149,11 +149,11 @@ namespace mta::game_de
             return ClockResult::NotInitialized;
         return owner();
     }
-    ClockResult NativeTaskPoolReader::Capture(std::uintptr_t nativeTask, Value& output) const noexcept
+    ClockResult NativeTaskPoolReader::Capture(std::uintptr_t nativeTask, Occupancy& output) const noexcept
     {
         namespace D = TaskPoolDetail;
         namespace P = NativeTaskPoolProfile;
-        Value next;
+        Occupancy next;
         next.nativeTask = nativeTask;
         if (!D::Image::ReadImage(binding.image, binding.image + P::RootRva, &next.pool, sizeof(next.pool), true))
             return ClockResult::ReadFailure;
@@ -180,10 +180,35 @@ namespace mta::game_de
             return ClockResult::NotInitialized;
         if (!D::Read(nativeTask, next.vtable))
             return ClockResult::ReadFailure;
-        bool found = false;
+        // A manager can point at an otherwise unknown native task class.
+        // Check the table's image provenance without following any slot.
+        if (next.vtable % alignof(std::uintptr_t) || !D::ReadOnlyImage(binding.image, next.vtable, sizeof(std::uintptr_t)))
+            return ClockResult::UnsupportedBuild;
+        output = next;
+        return ClockResult::Ok;
+    }
+
+    ClockResult NativeTaskPoolReader::Read(std::uintptr_t nativeTask, Value& output) const noexcept
+    {
+        namespace P = NativeTaskPoolProfile;
+        Occupancy  row;
+        const auto result = ReadOccupancy(nativeTask, row);
+        if (result != ClockResult::Ok)
+            return result;
         for (const auto& slot : P::Slots)
-            if (next.vtable == binding.image + slot.vtable)
+            if (row.vtable == binding.image + slot.vtable)
             {
+                Value next;
+                next.pool = row.pool;
+                next.objects = row.objects;
+                next.flags = row.flags;
+                next.nativeTask = row.nativeTask;
+                next.vtable = row.vtable;
+                next.slot = row.slot;
+                next.capacity = row.capacity;
+                next.cursor = row.cursor;
+                next.generation = row.generation;
+                next.ownsAllocations = row.ownsAllocations;
                 next.deletingDestructor = binding.image + slot.deletingDestructor;
                 next.getTypeMethod = binding.image + slot.getType;
                 next.isSimpleMethod = binding.image + slot.isSimple;
@@ -192,15 +217,12 @@ namespace mta::game_de
                 // no value is inferred for any other task vtable or type.
                 next.nativeType = slot.nativeType;
                 next.simple = slot.simple;
-                found = true;
-                break;
+                output = next;
+                return ClockResult::Ok;
             }
-        if (!found)
-            return ClockResult::UnsupportedBuild;
-        output = next;
-        return ClockResult::Ok;
+        return ClockResult::UnsupportedBuild;
     }
-    ClockResult NativeTaskPoolReader::Read(std::uintptr_t nativeTask, Value& output) const noexcept
+    ClockResult NativeTaskPoolReader::ReadOccupancy(std::uintptr_t nativeTask, Occupancy& output) const noexcept
     {
         auto result = Owner();
         if (result != ClockResult::Ok)
@@ -209,15 +231,23 @@ namespace mta::game_de
             return ClockResult::NotInitialized;
         if (!Revalidate(binding))
             return ClockResult::UnsupportedBuild;
-        Value first, second;
+        Occupancy first, second;
         if ((result = Capture(nativeTask, first)) != ClockResult::Ok || (result = Owner()) != ClockResult::Ok ||
             (result = Capture(nativeTask, second)) != ClockResult::Ok)
             return result;
-        if (!TaskPoolDetail::Same(first, second) || !Revalidate(binding))
+        if (!first.SameRow(second) || !Revalidate(binding))
             return ClockResult::BindingChanged;
         if ((result = Owner()) != ClockResult::Ok)
             return result;
-        output = second;
+        // The last owner check can itself retire or reuse the row.
+        Occupancy finalRow;
+        if (!Revalidate(binding))
+            return ClockResult::BindingChanged;
+        if ((result = Capture(nativeTask, finalRow)) != ClockResult::Ok)
+            return result;
+        if (!second.SameRow(finalRow))
+            return ClockResult::BindingChanged;
+        output = finalRow;
         return ClockResult::Ok;
     }
     ClockResult NativeTaskPoolReader::Recheck(const Value& previous) const noexcept

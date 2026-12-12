@@ -139,6 +139,10 @@ def main():
         skin = ROOT / LOGIC / "CLocalPlayerSkin.h"
         receipt["sourceHashes"][skin.relative_to(ROOT).as_posix()] = hashlib.sha256(skin.read_bytes()).hexdigest()
         shutil.copyfile(skin, work / skin.name)
+        observation = ROOT / "Client/sdk/game/CLocalPlayerSkinObservation.h"
+        receipt["sourceHashes"][observation.relative_to(ROOT).as_posix()] = hashlib.sha256(observation.read_bytes()).hexdigest()
+        (work / "game").mkdir()
+        shutil.copyfile(observation, work / "game" / observation.name)
         (work / "CPools.h").write_text("#pragma once\n")
         (work / "production.inl").write_text("\n\n".join(parts), encoding="utf-8")
         # Exercise the actual exception specifications: a noexcept wrapper around

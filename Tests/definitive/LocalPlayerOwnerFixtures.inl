@@ -138,6 +138,15 @@ namespace local_player_owner_fixture
             output = &motionPosition;
             return ClockResult::Ok;
         }
+        ClockResult ReadReferencedPedIntelligence(const NativePedReferenceToken& selected, NativePedIntelligenceReader::Value& output) noexcept override
+        {
+            const auto admitted = ResolvePedReference(selected, output.ped);
+            if (admitted != ClockResult::Ok)
+                return admitted;
+            output.nativeIntelligence = 41;
+            output.taskManager = 49;
+            return ClockResult::Ok;
+        }
         ClockResult ResolvePedReference(const NativePedReferenceToken& selected, NativePedPoolReader::Value& output) noexcept override
         {
             ++calls;

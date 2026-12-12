@@ -88,7 +88,9 @@ try{
     $result.compile=RunOwned $compiler $arguments $output 'compile' 60000
     if($result.compile.exitCode -ne 0 -or $result.compile.timedOut){throw 'Native task-secondary removal fixture compilation failed.'}
     $result.executableSha256=Sha $exe
-    $result.test=RunOwned $exe @($output) $output 'test' 30000
+    # Sweeping the failure point across every OS read takes about a minute
+    # on a loaded build host. Keep the entire sweep and its completion checks.
+    $result.test=RunOwned $exe @($output) $output 'test' 120000
     $summary=[regex]::Match([IO.File]::ReadAllText($result.test.stdout),'(?m)^Passed (\d+) native task secondary-removal checks \(64-bit; no native engine code executed\)\r?$')
     if($summary.Success){$result.checks=[int]$summary.Groups[1].Value}
     $record.nativeTaskSecondaryRemovalPrimitiveTested=[IO.File]::ReadAllText($result.test.stdout).Contains('Production native task secondary-removal primitive and actual SDK fixture completed')

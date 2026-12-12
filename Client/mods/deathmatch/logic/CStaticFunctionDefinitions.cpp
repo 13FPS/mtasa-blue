@@ -10072,10 +10072,6 @@ bool CStaticFunctionDefinitions::ResetAllSurfaceInfo()
 }
 bool CStaticFunctionDefinitions::ResetSurfaceInfo(short sSurfaceID)
 {
-    if (sSurfaceID >= EColSurfaceValue::DEFAULT && sSurfaceID <= EColSurfaceValue::SIZE)
-    {
-        g_pGame->GetWorld()->ResetSurfaceInfo(sSurfaceID);
-        return true;
-    }
-    return false;
+    // A qualified backend can still refuse the reset for a valid surface.
+    return CSurfaceType::IsValidSurfaceID(sSurfaceID) && g_pGame->GetWorld()->ResetSurfaceInfo(sSurfaceID);
 }

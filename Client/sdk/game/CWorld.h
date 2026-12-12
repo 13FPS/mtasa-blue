@@ -255,6 +255,15 @@ struct CSurfaceType
 {
     float         m_adhesivaeLimits[6][6];
     SurfaceInfo_c surfType[179];
+
+    // The enum's SIZE sentinel is a count. Keep script access and both
+    // game backends within the actual surface table, including the last row.
+    static constexpr bool IsValidSurfaceID(double id) noexcept
+    {
+        // Check the Lua number before narrowing. Fractions, NaN and infinity
+        // cannot select an SDK row.
+        return id >= 0 && id < sizeof(surfType) / sizeof(SurfaceInfo_c) && id == static_cast<int>(id);
+    }
 };
 
 class CWorld

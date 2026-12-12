@@ -63,7 +63,7 @@ void CWorldSA::ResetAllSurfaceInfo()
 
 bool CWorldSA::ResetSurfaceInfo(short sSurfaceID)
 {
-    if (sSurfaceID >= EColSurfaceValue::DEFAULT && sSurfaceID <= EColSurfaceValue::SIZE)
+    if (CSurfaceType::IsValidSurfaceID(sSurfaceID))
     {
         const auto iSurfaceInfo = reinterpret_cast<intptr_t>(m_pSurfaceInfo);
         const auto iOriginalSurfaceInfo = reinterpret_cast<intptr_t>(&aOriginalSurfaceInfo[0]);

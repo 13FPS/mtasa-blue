@@ -7,12 +7,13 @@
 #include "CGameCameraAudioDE.h"
 #include "CCameraCamsDE.h"
 #include "NativeGameEnvironmentAccess.h"
+#include "CWorldSessionDE.h"
+#include "CAnimSessionDE.h"
 
 namespace mta::game_de
 {
     class CGameSettingsDE;
     class CAnimManagerDE;
-    class CWorldSessionDE;
     struct CGameClientManagersDE;
 
     class CGameClientServicesDE : public CGameCameraAudioDE
@@ -169,13 +170,20 @@ namespace mta::game_de
     {
     public:
         template <typename... Args>
-        CGameClientPresentationDE(const NativePresentationPolicyBorrow& borrow, Args&&... args) : CGameClientServicesDE(std::forward<Args>(args)...)
+        CGameClientPresentationDE(const NativePresentationPolicyBorrow& borrow, Args&&... args)
+            : CGameClientServicesDE(std::forward<Args>(args)...), sessionWorld(*this), sessionAnimations(NativeWrites(), *this, PreparedServiceGeneration())
         {
+            // Complete every fallible game-side binding before consuming the
+            // Core client lease. The managers live as long as their SDK game.
             PrepareClientManagers();
+            BindWorld(sessionWorld);
+            BindAnimationManager(sessionAnimations);
             BindPresentation(borrow);
         }
-        using CGameClientServicesDE::BindAnimationManager;
-        using CGameClientServicesDE::BindWorld;
+
+    private:
+        CWorldSessionDE sessionWorld;
+        CAnimSessionDE  sessionAnimations;
     };
     static_assert(!std::is_abstract_v<CGameClientServicesDE> && !std::is_abstract_v<CGameClientPresentationDE>);
     static_assert(std::is_convertible_v<CGameClientPresentationDE*, CGame*>);

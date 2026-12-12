@@ -1611,17 +1611,17 @@ int CLuaEngineDefs::EngineGetModelTextures(lua_State* luaVM)
 
 int CLuaEngineDefs::EngineSetSurfaceProperties(lua_State* luaVM)
 {
-    int                iSurfaceID;
+    lua_Number         surfaceId;
     eSurfaceProperties eType;
     CScriptArgReader   argStream(luaVM);
-    argStream.ReadNumber(iSurfaceID);
+    argStream.ReadNumber(surfaceId);
     argStream.ReadEnumString(eType);
     if (!argStream.HasErrors())
     {
-        if (iSurfaceID >= EColSurfaceValue::DEFAULT && iSurfaceID <= EColSurfaceValue::SIZE)
+        if (CSurfaceType::IsValidSurfaceID(surfaceId))
         {
             CSurfaceType*  pSurfaceInfo = g_pGame->GetWorld()->GetSurfaceInfo();
-            SurfaceInfo_c* pSurface = &pSurfaceInfo->surfType[iSurfaceID];
+            SurfaceInfo_c* pSurface = &pSurfaceInfo->surfType[static_cast<int>(surfaceId)];
 
             bool bEnabled;
             switch (eType)
@@ -1838,7 +1838,7 @@ int CLuaEngineDefs::EngineSetSurfaceProperties(lua_State* luaVM)
             }
         }
         else
-            argStream.SetCustomError("Expected valid surface ID ( 0 - 179 ) at argument 1");
+            argStream.SetCustomError("Expected valid surface ID ( 0 - 178 ) at argument 1");
     }
     if (argStream.HasErrors())
     {
@@ -1859,17 +1859,17 @@ const char* cSurfaceAdhesionGroup[6] = {"rubber", "hard", "road", "loose", "sand
 
 int CLuaEngineDefs::EngineGetSurfaceProperties(lua_State* luaVM)
 {
-    int                iSurfaceID;
+    lua_Number         surfaceId;
     eSurfaceProperties eType;
     CScriptArgReader   argStream(luaVM);
-    argStream.ReadNumber(iSurfaceID);
+    argStream.ReadNumber(surfaceId);
     argStream.ReadEnumString(eType);
     if (!argStream.HasErrors())
     {
-        if (iSurfaceID >= EColSurfaceValue::DEFAULT && iSurfaceID <= EColSurfaceValue::SIZE)
+        if (CSurfaceType::IsValidSurfaceID(surfaceId))
         {
             CSurfaceType*  pSurfaceInfo = g_pGame->GetWorld()->GetSurfaceInfo();
-            SurfaceInfo_c* pSurface = &pSurfaceInfo->surfType[iSurfaceID];
+            SurfaceInfo_c* pSurface = &pSurfaceInfo->surfType[static_cast<int>(surfaceId)];
             switch (eType)
             {
                 case SURFACE_PROPERTY_AUDIO:
@@ -1963,7 +1963,7 @@ int CLuaEngineDefs::EngineGetSurfaceProperties(lua_State* luaVM)
             }
         }
         else
-            argStream.SetCustomError("Expected valid surface ID ( 0 - 179 ) at argument 1");
+            argStream.SetCustomError("Expected valid surface ID ( 0 - 178 ) at argument 1");
     }
     if (argStream.HasErrors())
     {
@@ -1981,17 +1981,17 @@ int CLuaEngineDefs::EngineResetSurfaceProperties(lua_State* luaVM)
     CScriptArgReader argStream(luaVM);
     if (argStream.NextIsNumber())
     {
-        short sSurfaceID;
-        argStream.ReadNumber(sSurfaceID);
+        lua_Number surfaceId;
+        argStream.ReadNumber(surfaceId);
         if (!argStream.HasErrors())
         {
-            if (sSurfaceID >= EColSurfaceValue::DEFAULT && sSurfaceID <= EColSurfaceValue::SIZE)
+            if (CSurfaceType::IsValidSurfaceID(surfaceId))
             {
-                lua_pushboolean(luaVM, CStaticFunctionDefinitions::ResetSurfaceInfo(sSurfaceID));
+                lua_pushboolean(luaVM, CStaticFunctionDefinitions::ResetSurfaceInfo(static_cast<short>(surfaceId)));
                 return 1;
             }
             else
-                argStream.SetCustomError("Expected valid surface ID ( 0 - 179 ) at argument 1");
+                argStream.SetCustomError("Expected valid surface ID ( 0 - 178 ) at argument 1");
         }
     }
     else

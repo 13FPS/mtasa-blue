@@ -190,6 +190,22 @@ namespace mta::game_de
         if (dynamic_cast<void*>(&manager) != dynamic_cast<void*>(&blocks))
             throw std::invalid_argument("DE animation factory requires one native owner for manager and blocks");
     }
+    CAnimManagerDE::CAnimManagerDE(NativeAnimationManagerAccess& manager, CGame& game, std::uint64_t generation)
+        : native(manager), ownerGeneration(generation), gameProvider(&game)
+    {
+        // Resolve every capability from the actual manager. Mixing two owners
+        // could report an empty cleanup queue while the game still holds work.
+        blockAccess = dynamic_cast<NativeAnimationBlockAccess*>(&manager);
+        cleanupAccess = dynamic_cast<NativeCustomAnimationCleanupAccess*>(&manager);
+        sequenceOperationAccess = dynamic_cast<NativeCustomAnimationSequenceOperationAccess*>(&manager);
+        if (!generation || !blockAccess || !cleanupAccess || !sequenceOperationAccess)
+            throw std::runtime_error("DE loaded game needs the animation block and cleanup services");
+
+        hierarchyAccess = dynamic_cast<NativeAnimationHierarchyAccess*>(&manager);
+        sequenceAccess = dynamic_cast<NativeAnimationSequenceAccess*>(&manager);
+        storageAccess = dynamic_cast<NativeAnimationSequenceStorageAccess*>(&manager);
+    }
+
     CAnimManagerDE::CAnimManagerDE(NativeAnimationManagerAccess& manager, NativeAnimationSequenceStorageAccess& storage, std::uint64_t generation)
         : native(manager), ownerGeneration(generation), storageAccess(&storage)
     {

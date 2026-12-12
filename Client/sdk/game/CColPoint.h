@@ -203,12 +203,13 @@ struct EColSurface
 
     // Enum in a byte
     EColSurface() {}
-    EColSurface(EColSurfaceValue newValue) { m_ucValue = newValue; }
+    EColSurface(EColSurfaceValue newValue) : m_ucValue(static_cast<uchar>(newValue)) {}
           operator uchar() const { return m_ucValue; }
     uchar m_ucValue;
 };
 typedef EColSurface::EColSurfaceValue EColSurfaceValue;
 C_ASSERT(EColSurfaceValue::RAILTRACK == 178);
+C_ASSERT(EColSurfaceValue::SIZE <= 256);
 C_ASSERT(sizeof(EColSurface) == 1);
 
 // Collision stored lighting

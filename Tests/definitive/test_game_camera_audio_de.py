@@ -76,10 +76,24 @@ def main():
                         "CGameClientManagersDE.obj", "CGameClientLifecycleDE.obj", "CGameEnvironmentDE.obj",
                         "CPoolsDE.obj", "CGameDE.obj", "CGameStockPlayerModelsDE.obj", "GameSdkStrings.obj", "CGameObjectGroupResetDE.obj",
                         "CWorldSessionDE.obj", "CWorldGroundDE.obj", "CWorldLineDE.obj", "CWorldAreaDE.obj", "CWorldJetpackHeightDE.obj",
+                        "CWorldPropertiesDE.obj", "CWorldRailDE.obj", "CWorldTraceDE.obj", "CAnimSessionDE.obj",
                         "CWorldIgnoreEntityDE.obj", "CAnimManagerDE.obj", "CModelInfoCJDE.obj",
                         "CGameObjectGroupsDE.obj", "CObjectGroupPhysicalPropertiesDE.obj"}
     if required_objects.difference(obj.name for obj in objects):
         parser.error("build the current Game DE Release x64 project first")
+    # A parallel rebuild or fixture edit must invalidate the run. In
+    # particular, do not report the hashes of a newer world implementation
+    # against an executable assembled from earlier object files.
+    watched = [HOST, Path(__file__), HOST.with_name("LuaWorldFixture.h"), HOST.with_name("GamePresentationChecks.inl"),
+               ROOT / "Client/sdk/game/CWorld.h", ROOT / "Client/sdk/game/CColPoint.h",
+               ROOT / "Client/mods/deathmatch/logic/luadefs/CLuaEngineDefs.cpp",
+               ROOT / "Client/mods/deathmatch/logic/CStaticFunctionDefinitions.cpp",
+               ROOT / "Client/game_de/CGameClientServicesDE.h", link_logs[0],
+               *sorted((ROOT / "Client/game_de").glob("CWorld*DE.*")),
+               *sorted((ROOT / "Client/game_de").glob("NativeWorld*Access.h")),
+               *(HOST.with_name(f"World{group}{kind}.inl") for group in ("Entity", "Properties", "Rail", "Trace")
+                 for kind in ("Owner", "Checks")), *(obj for obj in objects if obj.name in required_objects)]
+    initial = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in watched}
     output = ROOT / "Build/definitive-recovery" / ("game-camera-audio-" + uuid4().hex)
     output.mkdir(parents=True)
     scratch = ROOT / "Build/tmp/game-camera-audio"
@@ -104,12 +118,10 @@ def main():
                    "/DMTA_RELEASE", "/D_CRT_SECURE_NO_WARNINGS", "/D_SCL_SECURE_NO_WARNINGS", *["/I" + str(path) for path in includes]]
         types = {"Game": "mta::game_de::CGameClientServicesDE", "Settings": "mta::game_de::CGameSettingsDE", "Audio": "mta::game_de::CAudioEngineDE",
                  "Camera": "mta::game_de::CCameraTransitionDE", "Pools": "mta::game_de::CPoolsDE", "World": "mta::game_de::CWorldSessionDE",
-                 "Model": "mta::game_de::CModelInfoRequestDE", "AnimManager": "mta::game_de::CAnimManagerDE",
+                 "Model": "mta::game_de::CModelInfoRequestDE", "AnimManager": "mta::game_de::CAnimSessionDE",
                  "LegacyGame": "CGame", "Core": "CCoreInterface", "Streaming": "mta::game_de::CStreamingDE", "Store": "CColStore", "Item": "CWeapon",
                  "Adapter": "mta::game_de::IGameAdapter", "Hud": "CHud", "Fires": "CFireManager"}
-        required_methods = {"World": {"FindGroundZFor3DPosition", "IsLineOfSightClear", "GetCurrentArea", "GetJetpackMaxHeight", "IgnoreEntity",
-                                      "HasCollisionBeenLoaded"},
-                            "Model": {"IsValid", "GetInterface", "GetModel", "GetRefCount"},
+        required_methods = {"Model": {"IsValid", "GetInterface", "GetModel", "GetRefCount"},
                             "Settings": {"GetVolumetricShadowsEnabledByVideoSetting", "IsDynamicPedShadowsEnabledByVideoSetting",
                                          "ResetVolumetricShadows", "ResetDynamicPedShadows", "UpdateFieldOfViewFromSettings", "GetNumVideoModes",
                                          "GetVideoModeInfo", "IsUnsafeResolution"},
@@ -125,10 +137,12 @@ def main():
                              '#include "CAnimManagerDE.h"\n#include "CWorldSessionDE.h"\n#include <game/CColStore.h>\n'
                              '#include <game/CWeapon.h>\n#include <game/CHud.h>\n#include <game/CFireManager.h>\n'
                              + ('#include <SharedUtil.h>\n#include <core/CCoreInterface.h>\n' if label == "Core" else "")
-                             + f"struct Receiver : {typename} {{}};\nvoid CheckAbstract(Receiver) {{}}\n")
-            if label == "Game":
-                # A pure slot must fail compilation, even if SDK callers in this
-                # test never invoke the method. No rejecting Game overrides.
+                             + (f"using Receiver = {typename};\n" if label in ("Game", "World", "AnimManager")
+                                else f"struct Receiver : {typename} {{}};\n")
+                             + "void CheckAbstract(Receiver) {}\n")
+            if label in ("Game", "World", "AnimManager"):
+                # Missing SDK methods must fail the build, including those
+                # that aren't directly invoked by this controlled host.
                 run("inspect-" + label, ["cl", *options, "/Zs", probe])
                 outstanding[label] = []
                 continue
@@ -162,7 +176,18 @@ def main():
         (work / "get-model-visible-time.inl").write_text(engine_source[start:engine_source.index("\n}", start) + 2])
         catalog_fixture = HOST.with_name("LuaPedModelCatalogFixture.h")
         object_fixture = HOST.with_name("LuaObjectGroupFixture.h")
+        world_fixture = HOST.with_name("LuaWorldFixture.h")
+        static_defs = ROOT / "Client/mods/deathmatch/logic/CStaticFunctionDefinitions.cpp"
+        static_source = static_defs.read_text()
+        start = static_source.index("bool CStaticFunctionDefinitions::ResetAllSurfaceInfo(")
+        end = static_source.index("\n}", static_source.index("bool CStaticFunctionDefinitions::ResetSurfaceInfo(", start)) + 2
+        world_methods = static_source[start:end] + "\n"
+        start = engine_source.index("int CLuaEngineDefs::EngineSetSurfaceProperties(")
+        end = engine_source.index("\n}", engine_source.index("int CLuaEngineDefs::EngineResetSurfaceProperties(", start)) + 2
+        (work / "surface-methods.inl").write_text(world_methods + engine_source[start:end] + "\n")
         enum_source = lua_callback.with_name("CLuaFunctionParseHelpers.cpp")
+        surface_names = [line for line in enum_source.read_text().splitlines() if line.startswith("ADD_ENUM(SURFACE_PROPERTY_")]
+        (work / "surface-names.inl").write_text("\n".join(surface_names) + "\n")
         names = [line for line in enum_source.read_text().splitlines() if line.startswith("ADD_ENUM(ObjectGroupPhysicalProperties::Modifiable::")]
         (work / "object-group-names.inl").write_text("\n".join(names) + "\n")
         start = engine_source.rindex("\n", 0, engine_source.index(" g_GroupPropertiesSettersFloat{")) + 1
@@ -222,7 +247,8 @@ def main():
                          '    return dynamic_cast<const CCameraTransitionFOV*>(camera);\n}\n'
                          'extern "C" __declspec(dllexport) const CCameraTransitionView* FindViewService(const CCamera* camera) {\n'
                          '    return dynamic_cast<const CCameraTransitionView*>(camera);\n}\n'
-                         '#include "LuaPedModelCatalogFixture.h"\n#include "LuaObjectGroupFixture.h"\n')
+                         '#include "LuaPedModelCatalogFixture.h"\n#pragma push_macro("ADD_ENUM")\n#undef ADD_ENUM\n'
+                         '#include "LuaObjectGroupFixture.h"\n#include "LuaWorldFixture.h"\n#pragma pop_macro("ADD_ENUM")\n')
         run("client-dll", ["cl", *options, "/I" + str(ROOT / "vendor/lua/src"), "/I" + str(HOST.parent), "/LD", probe, "/Fe:camera_client.dll",
                            "/link", lua_lib])
         run("compile", ["cl", *options, HOST, "/Fe:host.exe", "/link", "game.lib", "camera_client.lib", "bcrypt.lib", "dxgi.lib",
@@ -247,6 +273,10 @@ def main():
                    ROOT / "Client/game_de/NativePresentationPolicyAccess.h", ROOT / "Client/sdk/game/CGameAdapter.h",
                    ROOT / "Client/game_de/CAnimManagerDE.h", ROOT / "Client/game_de/CAnimManagerDE.cpp",
                    *sorted((ROOT / "Client/game_de").glob("CWorld*DE.*")), ROOT / "Client/sdk/game/CWorld.h",
+                   *sorted((ROOT / "Client/game_de").glob("NativeWorld*Access.h")),
+                   *sorted((ROOT / "Client/game_de").glob("CAnimSessionDE.*")),
+                   *(HOST.with_name(f"World{group}{kind}.inl") for group in ("Entity", "Properties", "Rail", "Trace")
+                     for kind in ("Owner", "Checks")),
                    ROOT / "Client/game_de/NativeCollisionStoreAccess.h", ROOT / "Client/sdk/game/CColStore.h", ROOT / "Client/sdk/game/CPed.h",
                    ROOT / "Client/game_de/CCameraCamsDE.h", ROOT / "Client/game_de/CGameDE.h", ROOT / "Client/game_de/CGameDE.cpp",
                    ROOT / "Client/game_de/CModelInfoFlagResetDE.h",
@@ -266,7 +296,7 @@ def main():
                    ROOT / "Shared/mods/deathmatch/logic/lua/CLuaMultiReturn.h", engine_defs, *managers, ROOT / "Shared/sdk/CMatrix.h",
                    ped_source_path, ROOT / "Shared/sdk/SharedUtil.Math.h", ROOT / "Shared/sdk/CVector.h", ROOT / "Shared/sdk/CVector2D.h",
                    ROOT / "Client/sdk/game/CGame.h",
-                   object_fixture, enum_source, ROOT / "Client/sdk/game/CFxManager.h", ROOT / "Client/sdk/game/CObjectGroupPhysicalProperties.h",
+                   object_fixture, world_fixture, static_defs, ROOT / "Client/sdk/game/CColPoint.h", enum_source, ROOT / "Client/sdk/game/CFxManager.h", ROOT / "Client/sdk/game/CObjectGroupPhysicalProperties.h",
                    ROOT / "Shared/sdk/enums/ObjectGroupPhysicalProperties.h", lua_callback, catalog_fixture,
                    lua_dll, lua_lib, *(ROOT / "vendor/lua/src" / h for h in ("lua.h", "luaconf.h", "lauxlib.h"))]
         record = {"success": True, "checks": checks, "abstractMethods": outstanding, "normalObjects": str(object_dir), "normalObjectCount": len(objects),
@@ -274,6 +304,10 @@ def main():
                   "linkTraceSha256": hashlib.sha256(link_logs[0].read_bytes()).hexdigest(),
                   "sources": {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources},
                   "linkedObjects": {obj.name: hashlib.sha256(obj.read_bytes()).hexdigest() for obj in objects if obj.name in required_objects}}
+        for path, digest in initial.items():
+            if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                raise RuntimeError(f"input changed during the game service checks: {path}")
+        record["worldInputsUnchanged"] = True
         (output / "verification.json").write_text(json.dumps(record, indent=2) + "\n")
     print(output / "verification.json")
 

@@ -19,6 +19,9 @@
 #include "../../Client/game_de/CStreamingDE.h"
 #include "../../Client/game_de/CAnimManagerDE.h"
 #include "../../Client/game_de/CWorldSessionDE.h"
+#include "../../Client/game_de/NativeWorldPropertiesAccess.h"
+#include "../../Client/game_de/NativeWorldRailAccess.h"
+#include "../../Client/game_de/NativeWorldTraceAccess.h"
 #include "../../Client/game_de/NativeCollisionStoreAccess.h"
 #include <CMatrix.h>
 #include <algorithm>
@@ -42,6 +45,7 @@ extern "C" __declspec(dllimport) bool                         CanUseVehicleModel
 extern "C" __declspec(dllimport) bool                         ModelMetadataMatches(CGame* game, DWORD model, MtaGame::ModelKind kind);
 extern "C" __declspec(dllimport) bool                         CheckLuaPedCatalog(CGame* game, bool includeCustom, const unsigned* expected, std::size_t count);
 extern "C" __declspec(dllimport) bool                         CheckLuaObjectGroups(CGame* game, bool available);
+extern "C" __declspec(dllimport) bool                         CheckLuaWorld(CGame* game);
 extern "C" __declspec(dllimport) bool                         CheckModelVisibleTime(CGame* game, DWORD id, int expectedOn, int expectedOff);
 extern "C" __declspec(dllimport) bool                         ReadClientModelBounds(CGame* game, DWORD model, CBoundingBox* output);
 extern "C" __declspec(dllimport) MtaGame::CLocalPlayerPool* FindSelectedPool(CPools* pools);
@@ -207,6 +211,12 @@ namespace
 
     class Access final : public NativeGameTimingAccess,
                          public NativeGameEnvironmentAccess,
+                         public NativeWorldEntityAccess,
+                         public NativeWorldPropertiesAccess,
+                         public NativeWorldRailAccess,
+                         public NativeWorldTraceAccess,
+                         public NativeCustomAnimationCleanupAccess,
+                         public NativeCustomAnimationSequenceOperationAccess,
                          public NativeGameLifecycleAccess,
                          public NativeClockAccess,
                          public NativeModelTextureDictionaryAccess,
@@ -215,6 +225,13 @@ namespace
     {
     public:
 #include "GameEnvironmentOwner.inl"
+#include "WorldEntityOwner.inl"
+#include "WorldPropertiesOwner.inl"
+#include "WorldRailOwner.inl"
+#include "WorldTraceOwner.inl"
+        bool animationCleanupPending{}, animationSequencePending{};
+        bool HasPendingPrivateAnimationCleanup() const noexcept override { return animationCleanupPending; }
+        bool HasPendingPrivateAnimationSequenceOperations() const noexcept override { return animationSequencePending; }
 #include "GameClientLifecycleOwner.inl"
         using ObjectGroupRow = std::array<std::uint32_t, static_cast<std::size_t>(NativeObjectGroupProperty::Count)>;
         static constexpr std::size_t ObjectGroupCount = NativeObjectGroupPropertiesProfile::BuiltinRows;
@@ -298,12 +315,12 @@ namespace
         ClockResult ReadWorldCurrentArea(std::uint32_t& area) noexcept override
         {
             ++areaQueries;
-            area = 0x1234;
+            area = worldArea;
             return ClockResult::Ok;
         }
         ClockResult ReadJetpackMaxHeight(float& height) noexcept override
         {
-            height = 143.5f;
+            height = worldJetpackHeight;
             return ClockResult::Ok;
         }
         ClockResult IsWorldLineOfSightClear(const CVector& from, const CVector& to, const SLineOfSightFlags& flags, bool& clear) noexcept override
@@ -798,17 +815,7 @@ namespace
         std::uint32_t GetBaseIDforTXD() override { return firstTxd; }
     };
 
-    struct AnimManager final : CAnimManagerDE
-    {
-        AnimManager(Access& owner, CGame& game, std::uint64_t generation) : CAnimManagerDE(owner, owner, game, generation) {}
-#include "AnimManager.generated.inl"
-    };
-
-    struct World final : CWorldSessionDE
-    {
-        explicit World(Game& game) : CWorldSessionDE(game) {}
-#include "World.generated.inl"
-    };
+    using World = CWorldSessionDE;
 
     struct Model : CModelInfoRequestDE
     {
@@ -901,6 +908,11 @@ namespace
         live->IgnoreEntity(nullptr);
         auto* unknown = static_cast<CEntity*>(static_cast<void*>(&owner));
         Check(Refused([&] { live->IgnoreEntity(unknown); }) && owner.ignoreClears == 1, "foreign world target was treated as a clear");
+#include "WorldEntityChecks.inl"
+#include "WorldPropertiesChecks.inl"
+        Check(CheckLuaWorld(&sdk), "Deathmatch surface properties did not round-trip the real SDK table or accepted an invalid ID");
+#include "WorldRailChecks.inl"
+#include "WorldTraceChecks.inl"
     }
 
     void CheckClientPedGround(Game& session, Access& owner)
@@ -1658,12 +1670,12 @@ int main(int argc, char** argv)
         resetSession.fileCount = 2;
         Game animSession(settings, camera, audio, timing, clock, owner, streaming, state, services);
         Check(Refused([&] { animSession.GetAnimManager(); }), "CGame returned an animation manager before session binding");
-        AnimManager foreignAnimation(owner, first, services.generation);
+        CAnimSessionDE foreignAnimation(owner, owner, first, services.generation);
         Check(Refused([&] { animSession.BindAnimationManager(foreignAnimation); }), "CGame bound an animation manager from a different game session");
-        AnimManager staleAnimation(owner, animSession, services.generation + 1);
+        CAnimSessionDE staleAnimation(owner, owner, animSession, services.generation + 1);
         Check(Refused([&] { animSession.BindAnimationManager(staleAnimation); }), "CGame bound an animation manager from a different native generation");
-        AnimManager animations(owner, animSession, services.generation);
-        AnimManager alternate(owner, animSession, services.generation);
+        CAnimSessionDE animations(owner, owner, animSession, services.generation);
+        CAnimSessionDE alternate(owner, owner, animSession, services.generation);
         bool        reentryRejected{};
         owner.onManagerRead = [&] { reentryRejected = Refused([&] { animSession.BindAnimationManager(alternate); }); };
         const auto managerReads = owner.animationManagerReads;
@@ -1680,10 +1692,15 @@ int main(int argc, char** argv)
         Check(bound.GetPedContext() == ped && owner.localPedLookups == 2, "explicit ped context did not use its cache");
         Check(bound.GetCamera() == &camera && bound.GetAudioEngine() == &audio && bound.GetAESoundManager() == &manager && bound.GetSettings() == &settings,
               "prepared lookup lost provider");
+        // A successful SetCurrentArea includes a native readback. Only
+        // changes after retirement indicate a stale SDK world escaped.
+        const auto areaQueriesBeforeRetirement = owner.areaQueries;
+        const auto propertiesBeforeRetirement = owner.worldPropertyCalls;
         owner.retireDuringPropertyReset = true;
         Check(Refused([&] { prepared.RestoreDefaultObjectGroupProperties(); }) && owner.propertyResets == 3, "accepted a reset after the game expired");
         Check(Refused([&] { animSession.GetAnimManager(); }), "GetAnimManager returned a provider after its game generation expired");
-        Check(Refused([&] { bound.GetWorld(); }) && Refused([&] { activeWorld.GetCurrentArea(); }) && owner.areaQueries == 1,
+        Check(Refused([&] { bound.GetWorld(); }) && Refused([&] { activeWorld.GetCurrentArea(); }) && Refused([&] { activeWorld.SetCurrentArea(17); }) &&
+                  owner.areaQueries == areaQueriesBeforeRetirement && owner.worldPropertyCalls == propertiesBeforeRetirement,
               "expired game or cached world reached the next session");
         Check(Refused([&] { activeWorld.IgnoreEntity(nullptr); }) && owner.ignoreClears == 1, "expired world cleared a later session's ignored entity");
         Check(Refused([&] { prepared.RestoreObjectModelGroups(); }) && Refused([&] { prepared.RestoreDefaultObjectGroupProperties(); }) &&

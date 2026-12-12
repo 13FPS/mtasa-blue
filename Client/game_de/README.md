@@ -14,7 +14,8 @@ The production timing owner does not yet supply those providers. Connecting
 the x64 network module alone cannot enable gameplay.
 
 `CGameClientPresentationDE` asks the lifecycle owner to prepare the session's
-26 typed manager entries before consuming the Core presentation borrow.
+26 typed manager entries, then binds its own world and animation manager.
+Core's presentation lease is consumed only after those checks succeed.
 The game retains the concrete manager owners because Core and Deathmatch
 cache SDK pointers. A missing required service refuses the call. The nullable
 renderer, handling, vehicle audio and FX manager queries can return null.
@@ -47,8 +48,28 @@ use that game's native services and pool. Cached world pointers reject
 queries after a save change. Deathmatch uses the height query to calculate
 the player's distance from the ground. The world's collision-loaded query
 and CJ's collision references use one store. The retail owner must provide
-it through `NativeCollisionStoreAccess`. The world still needs 22 SDK
-methods, including entity insertion and surface information.
+it through `NativeCollisionStoreAccess`.
+
+`CWorldSessionDE` implements all 28 world methods. New operations require
+separate services from that game's timing owner.
+
+* `NativeWorldEntityAccess` resolves SDK wrappers and opaque interface keys
+  in the owner's registry. Add and remove check the allocation, original
+  membership and final linkage. A raw pointer or a building index alone
+  cannot establish identity.
+* `NativeWorldTraceAccess` supplies roof, line, mesh and sphere results.
+  The SDK caller receives collision point ownership only after validation.
+* `NativeWorldRailAccess` supplies the track snapshot for closest-node
+  selection and evaluates positions along a track in the engine.
+* `NativeWorldPropertiesAccess` applies area, movement limit and occlusion
+  changes. Surface resets require stock rows from the same engine and
+  preserve adhesion limits. Surface IDs run from 0 through 178.
+
+These four services have controlled test owners. The shipping timing owner
+does not supply them yet. The x64 game service test links the production
+world objects, exercises all four routes, and runs Deathmatch's Lua surface
+callbacks against a controlled table. This verifies the SDK contract without
+starting a playable game.
 
 `InitLocalPlayer` associates the Deathmatch entity with the player selected
 by the current DE player-info service. The session can supply a typed factory

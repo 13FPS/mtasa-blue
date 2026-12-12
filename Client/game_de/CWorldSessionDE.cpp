@@ -39,6 +39,102 @@ namespace mta::game_de
             throw std::runtime_error("DE world is not the active world of its game session");
     }
 
+    CWorldSessionDE::Operation::Operation(CWorldSessionDE& session)
+        : world(session), issuer(session.game.NativeWrites()), generation(session.game.PreparedServiceGeneration())
+    {
+        if (world.busy)
+            throw std::runtime_error("DE world operation already in progress");
+        world.busy = true;
+        try
+        {
+            Validate();
+        }
+        catch (...)
+        {
+            world.busy = false;
+            throw;
+        }
+    }
+
+    CWorldSessionDE::Operation::~Operation()
+    {
+        world.busy = false;
+    }
+
+    CWorldSessionDE::Operation CWorldSessionDE::BeginOperation()
+    {
+        return Operation(*this);
+    }
+
+    void CWorldSessionDE::Operation::Validate() const
+    {
+        world.RequireCurrent();
+        if (!generation || generation != world.game.PreparedServiceGeneration())
+            throw std::runtime_error("DE world operation changed sessions");
+    }
+
+    void CWorldSessionDE::Operation::Check(ClockResult result, const char* name) const
+    {
+        world.game.RequireNativeWrite(result, name);
+        Validate();
+    }
+
+    NativeWorldObservation CWorldSessionDE::Operation::Observe(CEntity* wrapper, CEntitySAInterface* native) const
+    {
+        if (!!wrapper == !!native)
+            throw std::runtime_error("DE world requires one entity identity");
+        NativeWorldObservation observation{};
+        Check(Owner<NativeWorldEntityAccess>().ObserveWorldEntity(generation, wrapper, native, observation), "observe world entity");
+        const auto& entity = observation.entity;
+        if (!entity.native || entity.generation != generation || !entity.version || (wrapper && wrapper != entity.wrapper) ||
+            (native && native != entity.native))
+            throw std::runtime_error("DE world lookup returned a different entity");
+        return observation;
+    }
+
+    void CWorldSessionDE::Operation::Validate(const NativeWorldEntity& entity) const
+    {
+        if (Resolve(entity.native) != entity)
+            throw std::runtime_error("DE world entity changed during query");
+    }
+
+    void CWorldSessionDE::SetMembership(CEntity* wrapper, CEntitySAInterface* native, NativeWorldMembership target, eDebugCaller caller)
+    {
+        auto       operation = BeginOperation();
+        const auto before = operation.Observe(wrapper, native);
+        if (before.membership == target)
+            return;
+        // Never insert twice, unlink an unknown entity, or replay a write
+        // whose outcome was not confirmed by the owning engine.
+        if (before.membership != NativeWorldMembership::Attached && before.membership != NativeWorldMembership::Detached)
+            throw std::runtime_error("DE world entity membership is unknown");
+        auto& owner = operation.Owner<NativeWorldEntityAccess>();
+        operation.Check(owner.ChangeWorldMembership(before, target, caller), "change world membership");
+        const auto after = operation.Observe(nullptr, before.entity.native);
+        if (after.entity != before.entity || after.membership != target)
+            throw std::runtime_error("DE world membership was not confirmed for the same entity");
+    }
+
+    void CWorldSessionDE::Add(CEntity* entity, eDebugCaller caller)
+    {
+        SetMembership(entity, nullptr, NativeWorldMembership::Attached, caller);
+    }
+
+    void CWorldSessionDE::Add(CEntitySAInterface* entity, eDebugCaller caller)
+    {
+        SetMembership(nullptr, entity, NativeWorldMembership::Attached, caller);
+    }
+
+    void CWorldSessionDE::Remove(CEntity* entity, eDebugCaller caller)
+    {
+        SetMembership(entity, nullptr, NativeWorldMembership::Detached, caller);
+    }
+
+    void CWorldSessionDE::Remove(CEntitySAInterface* entity, eDebugCaller caller)
+    {
+        SetMembership(nullptr, entity, NativeWorldMembership::Detached, caller);
+    }
+
     float CWorldSessionDE::FindGroundZFor3DPosition(CVector* position)
     {
         // GetPosition can lend a native vector. Copy before the first
@@ -46,9 +142,9 @@ namespace mta::game_de
         if (!position)
             throw std::invalid_argument("DE world ground query requires a position");
         CVector intent = *position;
-        RequireCurrent();
+        auto       operation = BeginOperation();
         const auto height = CWorldGroundDE::FindGroundZFor3DPosition(&intent);
-        RequireCurrent();
+        operation.Validate();
         return height;
     }
 
@@ -57,14 +153,14 @@ namespace mta::game_de
         if (!position)
             throw std::invalid_argument("DE world collision query requires a position");
         const CVector intent = *position;
-        RequireCurrent();
+        auto          operation = BeginOperation();
         auto* store = game.GetCollisionStore();
         if (!store)
             throw std::runtime_error("DE world collision query requires the game's collision store");
         // CWorldSA passes area zero to the same query exposed by CColStore.
         // The current interior and the ped's area are separate observations.
         const bool loaded = store->HasCollisionLoaded(intent, 0);
-        RequireCurrent();
+        operation.Validate();
         return loaded;
     }
 
@@ -73,31 +169,31 @@ namespace mta::game_de
         if (!start || !end)
             throw std::invalid_argument("DE world line query requires both positions");
         const CVector from = *start, to = *end;
-        RequireCurrent();
+        auto          operation = BeginOperation();
         const auto clear = CWorldLineDE::IsLineOfSightClear(&from, &to, flags);
-        RequireCurrent();
+        operation.Validate();
         return clear;
     }
 
     DWORD CWorldSessionDE::GetCurrentArea()
     {
-        RequireCurrent();
+        auto       operation = BeginOperation();
         const auto area = CWorldAreaDE::GetCurrentArea();
-        RequireCurrent();
+        operation.Validate();
         return area;
     }
 
     float CWorldSessionDE::GetJetpackMaxHeight()
     {
-        RequireCurrent();
+        auto       operation = BeginOperation();
         const auto height = CWorldJetpackHeightDE::GetJetpackMaxHeight();
-        RequireCurrent();
+        operation.Validate();
         return height;
     }
 
     void CWorldSessionDE::IgnoreEntity(CEntity* entity)
     {
-        RequireCurrent();
+        auto operation = BeginOperation();
         if (entity)
         {
             // The first generation check can withdraw the caller's entity.
@@ -105,11 +201,11 @@ namespace mta::game_de
             CPed*                   ped{};
             NativePedReferenceToken token;
             game.RequireNativeWrite(game.pools.ReadBorrowedPedEntityReference(entity, ped, token), "IgnoreEntity");
-            RequireCurrent();
+            operation.Validate();
             game.RequireNativeWrite(game.NativeWrites().SetWorldIgnoredPed(token), "IgnoreEntity");
         }
         else
             CWorldIgnoreEntityDE::IgnoreEntity(nullptr);
-        RequireCurrent();
+        operation.Validate();
     }
 }

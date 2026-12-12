@@ -27,7 +27,7 @@ namespace mta::game_de
         NativeWorldIgnoreEntityAccess& ignoreOwner;
     };
     // Supported registered peds use the real existing pool/controller pair.
-    // Non-ped native wrappers and a complete GetWorld/factory remain unsolved;
-    // this layer never borrows a classic CEntitySA interface or invents one.
+    // The session supplies the wider world API. This narrower exclusion
+    // service only admits registered peds and never dereferences unknown keys.
     static_assert(std::is_abstract_v<CWorldIgnoreEntityDE> && std::is_base_of_v<CWorldJetpackHeightDE, CWorldIgnoreEntityDE>);
 }

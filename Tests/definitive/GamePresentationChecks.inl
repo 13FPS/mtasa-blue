@@ -59,15 +59,31 @@
                       "manager failure consumed the presentation lease");
                 owner.directoryStatus = ClockResult::Ok;
                 owner.clientRenderer = std::make_shared<RenderService>();
+                owner.onManagerRead = [&] { ++owner.current.generation; };
+                Check(Refused([&] { CGameClientPresentationDE stale(borrow, settings, camera, audio, timing, clock, owner, streaming, state, services); }) &&
+                          !borrow.lifetime->consumed,
+                      "stale animation binding consumed the Core lease");
+                owner.current = services;
                 CGameClientPresentationDE presented(borrow, settings, camera, audio, timing, clock, owner, streaming, state, services);
                 Check(presented.GetRenderer() == owner.clientRenderer.get(), "production constructor did not bind the owner's renderer");
                 owner.clientRenderer.reset();
                 CGame& active = presented;
+                Check(dynamic_cast<CWorldSessionDE*>(active.GetWorld()) && active.GetWorld() == presented.GetWorld() &&
+                          dynamic_cast<CAnimSessionDE*>(active.GetAnimManager()) && active.GetAnimManager() == presented.GetAnimManager(),
+                      "production presentation did not retain the concrete world and animation manager");
                 active.DisableVSync();
                 Check(producer.requests == 1 && producer.activeClient.clientIdentity == reinterpret_cast<std::uintptr_t>(&presented),
                       "VSync request did not carry the concrete session identity");
                 Check(Refused([&] { CGameClientPresentationDE duplicate(borrow, settings, camera, audio, timing, clock, owner, streaming, state, services); }),
                       "two games consumed the same Core lifetime");
+                owner.animationCleanupPending = true;
+                Check(Refused([&] { active.Terminate(); }) && !borrow.lifetime->revoked && !producer.retirements,
+                      "pending animation cleanup released the game");
+                owner.animationCleanupPending = false;
+                owner.animationSequencePending = true;
+                Check(Refused([&] { active.Terminate(); }) && !borrow.lifetime->revoked && !producer.retirements,
+                      "live animation sequence command released the game");
+                owner.animationSequencePending = false;
                 active.Terminate();
                 Check(borrow.lifetime->revoked && !borrow.ownerClient->clientGeneration && Refused([&] { active.DisableVSync(); }) && producer.requests == 1,
                       "retired game reused the presentation client");

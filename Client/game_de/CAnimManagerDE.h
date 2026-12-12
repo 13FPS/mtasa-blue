@@ -118,6 +118,9 @@ namespace mta::game_de
         // Factory products borrow these exact providers. They must outlive
         // every returned block; no global game or second native owner is used.
         CAnimManagerDE(NativeAnimationManagerAccess&, NativeAnimationBlockAccess&, CGame&, std::uint64_t);
+        // A loaded game must be able to prove shutdown, even when it has
+        // never created a private animation. Partial readers cannot prove it.
+        CAnimManagerDE(NativeAnimationManagerAccess&, CGame&, std::uint64_t);
         // Sequence storage is an explicit optional owner service. Ordinary
         // observation-only facades never acquire a second lifetime manager.
         CAnimManagerDE(NativeAnimationManagerAccess&, NativeAnimationSequenceStorageAccess&, std::uint64_t);

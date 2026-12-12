@@ -36,7 +36,8 @@ $sourceNames = @('Client/definitive/CoreStartupReference.h','Client/definitive/C
     'Client/core/DefinitiveFrontend.h','Client/core/DefinitiveFrontendClockReference.h','Client/core/DefinitiveGuiFrontendReference.h',
     'Client/core/DefinitiveInputReference.h','Client/core/DefinitiveMovementReference.h','Client/core/DefinitiveClockReference.h','Client/core/DefinitiveClockSetReference.h','Client/core/DefinitiveApplicationFrameReference.h','Client/core/DefinitiveStartupObservationReference.h','Client/core/DefinitiveRenderReference.h','Client/core/DefinitiveGuiStartupReference.h','Client/core/DefinitiveGuiSurfaceReference.h',
     'Client/sdk/game/CGameClockService.h','Client/sdk/game/CGameApplicationFrameObservation.h','Client/sdk/game/CGameStartupObservation.h','Client/sdk/game/CGameAdapter.h','Shared/sdk/CControllerState.h','Shared/sdk/CControllerActions.h','Shared/sdk/CControlStateSynthesis.h',
-    'Tests/definitive/CoreStartupReferenceTests.cpp','Tests/definitive/CoreStartupFixture.cpp','Tests/definitive/test_core_startup_worker.ps1')
+    'Tests/definitive/CoreStartupReferenceTests.cpp','Tests/definitive/CoreStartupFixture.cpp','Tests/definitive/test_core_startup_worker.ps1',
+    'Tests/definitive/ConstructorPreparationAdapterHostTests.cpp','Tests/definitive/ConstructorFixtureStats.h')
 $sourceHashes = [ordered]@{}
 foreach ($name in $sourceNames) {
     $source = Join-Path $repositoryRoot $name
@@ -56,7 +57,7 @@ $compiler = Join-Path $env:VCToolsInstallDir 'bin/Hostx64/x64/cl.exe'
 $common = @('/nologo','/std:c++17','/EHsc','/W4','/WX','/MT','/O2','/DNOMINMAX','/DWIN32_LEAN_AND_MEAN','/DUNICODE','/D_UNICODE',
     ('/I'+(Join-Path $repositoryRoot 'Client/sdk')),('/I'+(Join-Path $repositoryRoot 'Shared/sdk')))
 $compiles = [Collections.Generic.List[object]]::new()
-function Compile([string]$Name, [string[]]$Sources, [string]$Destination, [string[]]$Extra = @()) {
+function Compile([string]$Name, [string[]]$Sources, [string]$Destination, [string[]]$Extra = @(), [string[]]$Link = @()) {
     $objects = Join-Path $outputRoot ('objects/' + $Name)
     New-Item -ItemType Directory -Path $objects -Force | Out-Null
     New-Item -ItemType Directory -Path (Split-Path $Destination) -Force | Out-Null
@@ -65,6 +66,7 @@ function Compile([string]$Name, [string[]]$Sources, [string]$Destination, [strin
     # the actual worker host retains production's /EHsc exception model.
     $exceptionOptions = if ($Name.StartsWith('fixture-',[StringComparison]::Ordinal)) { @('/EHc-') } else { @() }
     $arguments = $common + $exceptionOptions + $Extra + $Sources + @(('/Fo' + $objects + [IO.Path]::DirectorySeparatorChar),('/Fe' + $Destination))
+    if ($Link.Count) { $arguments += @('/link') + $Link }
     $messages = @(& $compiler @arguments 2>&1)
     $exit = $LASTEXITCODE
     $log = Join-Path $outputRoot ($Name + '-compile.log')
@@ -163,6 +165,31 @@ try {
         $runs += Run-Host $mode $preparedRoot @($preparedRoot,$mode,$selected)
     }
     $runs += Run-Host 'actual-prepared-player' $actualRoot @($actualRoot,'actual-prepared-player')
+    # Keep the release Core and its dependencies. Use a separate root for
+    # the controlled adapter so the normal wrong-host cases remain intact.
+    $handoff = Join-Path $outputRoot 'handoff-host/CLEO/de-online'
+    New-Item -ItemType Directory -Force -Path (Join-Path $handoff 'mta/logs'),(Join-Path $handoff 'mta/config'),(Join-Path $handoff 'mta/locale/en_US') | Out-Null
+    Copy-Item -LiteralPath $hostPath -Destination (Join-Path $handoff 'SanAndreas.exe')
+    foreach ($artifact in $artifacts) {
+        $leaf = Split-Path $artifact.path -Leaf
+        if ($leaf -eq 'game_de.dll') { continue }
+        $copy = Join-Path $handoff $leaf
+        Copy-Item -LiteralPath $artifact.path -Destination $copy
+        if ((Hash $copy) -ne $artifact.sha256) { throw "Handoff library differs: $leaf" }
+    }
+    Copy-Item -LiteralPath (Join-Path $repositoryRoot 'Client/definitive/coreconfig.xml') -Destination (Join-Path $handoff 'mta/config/coreconfig.xml')
+    Copy-Item -LiteralPath (Join-Path $repositoryRoot 'Shared/data/MTA San Andreas/MTA/locale/en_US/client.pot') -Destination (Join-Path $handoff 'mta/locale/en_US/client.pot')
+    $exports = @('CreateGameAdapter','ReadGameLocalPlayerFrameV1','UpdateGameLocalPlayerSampleV1','ReadGameLocalPlayerSampleV1',
+        'BeginGameConstructorPreparationV1','ReadGameConstructorPreparationV1','RenewGameClockServiceV1','ReadGameClockServiceV1',
+        'EndGameClockServiceV1','BeginGameSessionPreparationV1','ReadGameSessionPreparationV1')
+    $handoffAdapter = Join-Path $handoff 'game_de.dll'
+    Compile 'worker-handoff-adapter' @((Join-Path $PSScriptRoot 'ConstructorPreparationAdapterHostTests.cpp')) $handoffAdapter @('/LD','/DMTA_CONSTRUCTOR_PROVIDER=1','/DMTA_WORKER_HANDOFF_PROVIDER=1') @($exports | ForEach-Object { '/EXPORT:' + $_ })
+    $handoffHash = Hash $handoffAdapter
+    $trial = Run-Host 'actual-prepared-handoff' $handoff @($handoff,'actual-prepared-handoff')
+    if ((Hash $handoffAdapter) -ne $handoffHash -or (Hash (Join-Path $handoff 'core.dll')) -ne $ExpectedCoreSha256.ToLowerInvariant()) { throw 'Handoff binaries changed.' }
+    $trial.controlled_adapter = $handoffAdapter
+    $trial.controlled_adapter_sha256 = $handoffHash
+    $runs += $trial
     }
     if ($runHistorical) {
     $runs += Run-Host 'actual-core-wrong-image' $actualRoot @($actualRoot,'actual')
@@ -299,8 +326,8 @@ $unchanged = $true
 foreach ($name in $sourceNames) { if ((Hash (Join-Path $repositoryRoot $name)) -ne $sourceHashes[$name]) { $unchanged=$false } }
 foreach ($artifact in $artifacts) { if ((Hash $artifact.source) -ne $artifact.sha256) { $unchanged=$false } }
 $record = [ordered]@{
-    recorded_at=[DateTimeOffset]::Now.ToString('o');directory=$outputRoot;success=($null -eq $failure -and $unchanged -and $runs.Count -eq $(if ($BindingPersistenceOnly) { 8 } elseif ($FrontendAdmissionOnly) { 10 } elseif ($NativeHostOnly) { 8 } elseif ($PreparedPlayerOnly) { 3 } else { 245 }));
-    prepared_player_controlled_cases_expected=2;prepared_player_actual_preflight_cases_expected=1;prepared_player_only=[bool]$PreparedPlayerOnly;
+    recorded_at=[DateTimeOffset]::Now.ToString('o');directory=$outputRoot;success=($null -eq $failure -and $unchanged -and $runs.Count -eq $(if ($BindingPersistenceOnly) { 8 } elseif ($FrontendAdmissionOnly) { 10 } elseif ($NativeHostOnly) { 8 } elseif ($PreparedPlayerOnly) { 4 } else { 246 }));
+    prepared_player_controlled_cases_expected=2;prepared_player_actual_preflight_cases_expected=1;prepared_player_release_core_handoff_expected=1;prepared_player_only=[bool]$PreparedPlayerOnly;
     failure=$failure;source_hashes=$sourceHashes;sources_unchanged=$unchanged;compiles=$compiles;runs=$runs;normal_artifacts=$artifacts;
     historical_cases_expected=65;surface_cases_expected=24;completed_core_actual_cases_expected=1;persistent_core_actual_cases_expected=1;
     clock_controlled_cases_expected=14;clock_actual_preflight_cases_expected=1;historical_total_preserved=91;
@@ -315,7 +342,7 @@ $record = [ordered]@{
     frontend_admission_controlled_cases_expected=8;frontend_admission_terminal_regressions_expected=2;frontend_admission_only=[bool]$FrontendAdmissionOnly;prior_frontend_admission_total_preserved=233;
     fixture_executable_is_game=$false;game_launched=$false;game_memory_read=$false;game_process_attached=$false;game_files_changed=$false;
     synthetic_core_is_mta=$false;full_mta_boot_verified=$false;engine_input_write_verified=$false;
-    scope='Actual production async worker and native controller in owned hosts. Frontend admission covers unchanged/no-publication defer, explicit later Show or Stop, rejected state mutation/publication and terminal native admission/view faults. Native cases cover script-independent hidden Core startup, shared worker ownership, durable bindings, missing/refused exports, stop during loading, coherent value-only publication and final cleanup; the exact native key policy is checked separately. Binding persistence covers owner opt-in before views/input, optional-export compatibility, saved/Apply counter growth and rejected inconsistency/rollback. Full selection preserves all233 prior cases and normal Core wrong-image guards. Controlled values do not prove native game callbacks or full startup; no GTA workload is admitted.'
+    scope='The production worker runs in isolated hosts. The full selection covers frontend admission and cleanup, native controller ownership, binding persistence, historical startup and release DLL preflight. Prepared player cases distinguish the release pair refusing an unbound host from a release Core completing the handoff with a controlled adapter. The test executable never starts GTA or a network session.'
 }
 $resultPath = Join-Path $outputRoot 'test-result.json'
 $record | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $resultPath -Encoding utf8

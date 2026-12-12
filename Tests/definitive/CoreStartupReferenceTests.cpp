@@ -704,6 +704,148 @@ namespace
                   "explicit Stop remains clean after either a deferred-only session or a subsequent successful view");
     }
 
+    void StopPreparedPlayerWorker(deonline::CoreStartupReference& worker, std::uint32_t generation, ULONGLONG deadline)
+    {
+        namespace R = deonline::FrontendRuntimeReport;
+        const auto read = [&](std::uint32_t field) { return worker.ReadFrontendRuntime(field); };
+        AdmitRuntimeCommand(worker, generation, 1, R::Command::Stop);
+        while (worker.PollFrontendRuntime() == 0)
+        {
+            worker.HeartbeatFrontendRuntime(generation);
+            Check(GetTickCount64() < deadline, "prepared player retirement exceeded the host budget");
+            Sleep(5);
+        }
+        Check(worker.CaptureFrontendRuntime() && read(R::WorkerPhase) == static_cast<std::uint32_t>(R::Phase::Stopped) && !read(R::LastFailure) &&
+                  read(R::CleanupComplete) && read(R::CoreStoppedVerified) && read(R::CoreReleasedVerified) && read(R::CoreUnloadedVerified) &&
+                  !read(R::ViewAttempts) && !worker.LocalPlayerReceipt() && !GetModuleHandleW(L"core.dll") && !GetModuleHandleW(L"game_de.dll"),
+              "prepared player completion must retire the original hidden Core without opening a view");
+    }
+
+    void TestActualPreparedHandoff(deonline::CoreStartupReference& worker)
+    {
+        namespace R = deonline::FrontendRuntimeReport;
+        namespace C = DefinitiveFrontendRuntime;
+        namespace P = DefinitivePreparedPlayer;
+        namespace G = mta::game_de;
+        using Result = DefinitiveFrontend::Status;
+
+        const auto generation = Fast([&] { return worker.BeginFrontendRuntime(&anchor); });
+        Check(generation != 0, "the release Core handoff requires ordinary runtime ownership");
+        const auto deadline = GetTickCount64() + 15000;
+        const auto read = [&](std::uint32_t field) { return worker.ReadFrontendRuntime(field); };
+        const auto wait = [&](auto ready, const char* message)
+        {
+            while (!ready())
+            {
+                Check(worker.HeartbeatFrontendRuntime(generation) && worker.PollFrontendRuntime() == 0 && GetTickCount64() < deadline, message);
+                Sleep(5);
+            }
+        };
+        wait([&] { return worker.CaptureFrontendRuntime() && read(R::WorkerPhase) == static_cast<std::uint32_t>(R::Phase::Hidden); },
+             "the release Core did not start its hidden session");
+        const auto coreGeneration = (std::uint64_t{read(R::CoreOffset + C::SessionGenerationHigh)} << 32) | read(R::CoreOffset + C::SessionGenerationLow);
+        Check(coreGeneration && read(R::SessionGenerationLow) == generation && !read(R::SessionGenerationHigh) &&
+                  read(R::ScriptThread) == GetCurrentThreadId() && read(R::WorkerThread) != GetCurrentThreadId() &&
+                  read(R::WorkerThread) == read(R::CoreOffset + C::OwnerThread) && read(R::CoreOwnerRetained) &&
+                  read(R::CoreOffset + C::RuntimePhase) == static_cast<std::uint32_t>(C::Phase::Hidden) && read(R::CoreOffset + C::ServicesRetained) &&
+                  read(R::CoreOffset + C::XmlRetained) && read(R::CoreOffset + C::BindingsRetained) && !read(R::ViewAttempts) &&
+                  !worker.CaptureLocalInputRuntime() && !read(R::CoreOffset + C::NetworkStarted) && !read(R::CoreOffset + C::GameplayReady) &&
+                  !read(R::CoreOffset + C::FullMtaReady),
+              "the script must retain a separate Core worker with hidden frontend services only");
+
+        // All adapter interaction runs through the worker and the release Core.
+        // The controlled provider refuses a loaded clock until the constructor
+        // has retired and supplies a new frame for each loaded service read.
+        deonline::PreparedPlayerReport  report{};
+        const auto                      receive = [&] { return worker.ReadPreparedPlayer(generation, 1, report); };
+        DefinitiveLocalPlayer::SampleV1 sample;
+        sample.generation = generation;
+        sample.sequence = 1;
+        sample.localPedHandle = 42;
+        sample.modelId = 7;
+        sample.x = -12.5f;
+        sample.y = 3;
+        sample.z = 7;
+        sample.heading = 270;
+        sample.velocityX = -1;
+        sample.velocityY = 0.25f;
+        sample.velocityZ = 8;
+        const auto publish = [&]
+        {
+            sample.sampleAtMs = GetTickCount64();
+            Check(worker.PublishLocalPlayer(sample), "the worker refused the selected actor update");
+            if (sample.sequence > 1)
+            {
+                // A worker pulse may already have delivered this selection.
+                // Any earlier actor must disappear immediately in either case.
+                wait(receive, "the active handoff lost its published report");
+                Check(report.state.paired ? sample.localPedHandle && !std::memcmp(&report.state.script, &sample, sizeof(sample))
+                                          : !report.state.frame.frame && !report.state.script.localPedHandle,
+                      "the host could still read a superseded actor");
+            }
+            const auto receipt = (std::uint64_t{generation} << 32) | sample.sequence;
+            wait([&] { return worker.LocalPlayerReceipt() == receipt; }, "the release Core failed to accept the script update");
+        };
+        publish();
+        Check(!receive(), "publishing a sample implicitly entered preparation");
+        wait([&] { return Fast([&] { return worker.RequestPreparedPlayer(generation, 1, 14000, true); }); },
+             "the worker refused an explicit constructor and observation request");
+
+        constexpr auto missing =
+            G::MissingPlayerMotion | G::MissingGameLifecycle | G::MissingCameraSession | G::MissingSettingsSession | G::MissingPhysicalEntities;
+        const auto& state = report.state;
+        const auto& constructor = state.constructor;
+        const auto& session = state.session;
+        const auto& frame = state.frame;
+        const auto  pair = [&]
+        {
+            wait([&] { return receive() && (state.paired || state.phase == P::Phase::Idle); }, "the release Core did not pair its native and script reads");
+            Check(report.generation == generation && report.sequence == 1 && report.status == Result::Ok && state.phase == P::Phase::Observing &&
+                      state.runtimeGeneration == coreGeneration && state.transaction && state.paired == 1,
+                  "the pair must belong to this worker request and retained Core transaction");
+            Check(constructor.generation == 17 && constructor.totalRows && constructor.completedRows == constructor.totalRows &&
+                      constructor.registeredRows == constructor.totalRows &&
+                      constructor.flags == (G::ConstructorPreparationComplete | G::ConstructorPreparationReadyNotified) && session.generation == 18 &&
+                      session.phase == G::SessionPreparationPhase::Retained && session.result == G::ClockResult::Ok && session.missingProviders == missing &&
+                      session.playerResult == G::ClockResult::Ok,
+                  "the completed constructor and limited loaded services must survive the clock handoff");
+            Check(session.frames && frame.frame == session.frames && frame.generation == session.generation && session.frontendGeneration == generation &&
+                      frame.frontendGeneration == generation && session.sampleSequence == sample.sequence && frame.sampleSequence == sample.sequence &&
+                      !std::memcmp(&state.script, &sample, sizeof(sample)) && frame.sampleAtMs == sample.sampleAtMs && frame.scriptModel == sample.modelId &&
+                      frame.nativeModel == 72 && frame.position[0] == 31.5f && frame.velocity[1] == 0.125f,
+                  "native telemetry and the exact selected script actor must describe the same retained frame");
+        };
+        pair();
+        const auto transaction = state.transaction;
+        const auto first = frame.frame;
+        ++sample.sequence;
+        ++sample.localPedHandle;
+        publish();
+        pair();
+        Check(state.transaction == transaction && frame.frame > first, "changing actors must advance the frame on the same loaded clock");
+
+        const auto last = frame.frame;
+        sample = {};
+        sample.generation = generation;
+        sample.sequence = 3;
+        publish();
+        wait([&] { return receive() && session.frames > last && session.playerResult == G::ClockResult::NotInitialized; },
+             "the loaded session did not observe the explicit withdrawal");
+        Check(report.status == Result::Ok && state.phase == P::Phase::Observing && state.transaction == transaction && session.generation == 18 &&
+                  session.phase == G::SessionPreparationPhase::Retained && session.missingProviders == missing && !session.frontendGeneration &&
+                  !session.sampleSequence && !state.paired && !frame.frame && !state.script.localPedHandle,
+              "withdrawal must clear both reads while preserving the loaded session");
+        Check(Fast([&] { return worker.CancelPreparedPlayer(generation, 1); }), "the host could not cancel the retained observation");
+        wait([&] { return receive() && state.phase == P::Phase::Idle; }, "the release Core did not retire the loaded clock");
+        Check(report.status == Result::Ok && state.runtimeGeneration == coreGeneration && state.transaction == transaction && !state.paired && !frame.frame &&
+                  !state.script.localPedHandle && !worker.RequestPreparedPlayer(generation, 1, 14000, true),
+              "the same transaction must finish without publishing or replaying a stale pair");
+        StopPreparedPlayerWorker(worker, generation, deadline);
+        Check(read(R::CoreSampleStage) == static_cast<std::uint32_t>(R::CoreStage::Stopped) && !read(R::CleanupPending) && !read(R::NetworkStarted) &&
+                  !read(R::GameplayReady) && !read(R::FullMtaReady) && !GetModuleHandleW(L"xmll.dll") && !GetModuleHandleW(L"pthread.dll"),
+              "the hidden handoff must retire all frontend dependencies without starting gameplay");
+    }
+
     void TestPreparedPlayerWorker(deonline::CoreStartupReference& worker, const std::filesystem::path& root, const std::wstring& mode,
                                   const wchar_t* fixturePath)
     {
@@ -845,17 +987,7 @@ namespace
                   "a previous cancellation cannot affect a new preparation");
         }
         // Stop also has to drain a live preparation before Core shutdown.
-        AdmitRuntimeCommand(worker, generation, 1, R::Command::Stop);
-        while (worker.PollFrontendRuntime() == 0)
-        {
-            worker.HeartbeatFrontendRuntime(generation);
-            Check(GetTickCount64() < deadline, "prepared player retirement exceeded the host budget");
-            Sleep(5);
-        }
-        Check(worker.CaptureFrontendRuntime() && read(R::WorkerPhase) == static_cast<std::uint32_t>(R::Phase::Stopped) && !read(R::LastFailure) &&
-                  read(R::CleanupComplete) && read(R::CoreStoppedVerified) && read(R::CoreReleasedVerified) && read(R::CoreUnloadedVerified) &&
-                  !read(R::ViewAttempts) && !worker.LocalPlayerReceipt() && !GetModuleHandleW(L"core.dll") && !GetModuleHandleW(L"game_de.dll"),
-              "prepared player completion must retire the original hidden Core without opening a view");
+        StopPreparedPlayerWorker(worker, generation, deadline);
         if (fixture)
             Check(fixture->counters[44] == 1 && fixture->counters[48] == (available ? 2 : 1) && fixture->counters[49] == 1 && !fixture->counters[2] &&
                       fixture->counters[1] == fixture->counters[0] && !fixture->counters[47] && !fixture->counters[54] && !fixture->counters[55] &&
@@ -2515,6 +2647,11 @@ int wmain(int argc, wchar_t** argv)
         {
             Check(argc == 4, "native host fixture requires its controlled Core DLL");
             TestNativeFrontendHost(worker, root, argv[2], argv[3]);
+        }
+        else if (std::wstring(argv[2]) == L"actual-prepared-handoff")
+        {
+            Check(argc == 3, "the release Core handoff requires the staged host root only");
+            TestActualPreparedHandoff(worker);
         }
         else if (std::wstring(argv[2]) == L"prepared-player-hidden" || std::wstring(argv[2]) == L"prepared-player-missing" ||
                  std::wstring(argv[2]) == L"actual-prepared-player")

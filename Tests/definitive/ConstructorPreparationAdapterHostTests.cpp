@@ -34,6 +34,13 @@ namespace
     DWORD                    producer = 0;
     bool                     pending = false;
     std::uint32_t            factories = 0, initializes = 0, beforeConfigure = 0;
+    #if defined(MTA_WORKER_HANDOFF_PROVIDER)
+    // The host never writes this state from the controller thread. The
+    // fixture progresses only when the real retained Core drives its ABI.
+    ConstructorFixtureStats workerStats;
+    bool                    renewed = false;
+    std::uint64_t           observedFrames = 0;
+    #endif
 
     class FixtureAdapter final : public IGameAdapter
     {
@@ -43,11 +50,20 @@ namespace
             if (!owner)
                 return Status::InvalidArgument;
             producer = GetCurrentThreadId();
+    #if defined(MTA_WORKER_HANDOFF_PROVIDER)
+            stats = &workerStats;
+            stats->allowInputBinding = true;
+    #endif
             ++initializes;
             return Status::Ok;
         }
         Status Pulse() noexcept override
         {
+    #if defined(MTA_WORKER_HANDOFF_PROVIDER)
+            if (producer != GetCurrentThreadId() || (pending && !renewed))
+                return Status::InvalidArgument;
+            renewed = false;
+    #endif
             if (stats)
                 ++stats->pulses;
             return Status::Ok;
@@ -194,6 +210,17 @@ namespace mta::game_de
         next.completedRows = stats->completed;
         next.registeredRows = stats->registered;
         next.flags = stats->flags;
+    #if defined(MTA_WORKER_HANDOFF_PROVIDER)
+        if (generation != 17 || renewed || !stats->renewals)
+            return Status::InvalidArgument;
+        // Publish progress once before announcing completion. This makes
+        // starting a second clock without an intervening pulse observable.
+        if (stats->reads > 1)
+        {
+            next.completedRows = next.registeredRows = next.totalRows;
+            next.flags = ConstructorPreparationComplete | ConstructorPreparationReadyNotified;
+        }
+    #endif
         switch (stats->badRead)
         {
             case 1:
@@ -246,6 +273,10 @@ namespace mta::game_de
     {
         if (version != SessionPreparationVersionV1)
             return Status::InvalidArgument;
+    #if defined(MTA_WORKER_HANDOFF_PROVIDER)
+        if (!Owner(adapter) || pending || stats->begins != 1 || stats->ends != 1 || stats->reads < 2 || !clockState.restored)
+            return Status::InvalidArgument;
+    #endif
         if (stats)
             ++stats->sessionBegins;
         return BeginGameConstructorPreparationV1(ConstructorPreparationVersionV1, adapter, request, output);
@@ -262,6 +293,27 @@ namespace mta::game_de
         next.phase = SessionPreparationPhase::Retained;
         next.result = ClockResult::Ok;
         next.missingProviders = MissingPlayerMotion | MissingGameLifecycle | MissingCameraSession | MissingSettingsSession | MissingPhysicalEntities;
+    #if defined(MTA_WORKER_HANDOFF_PROVIDER)
+        if (generation != 18 || renewed || stats->sessionBegins != 1)
+            return Status::InvalidArgument;
+        next.frames = ++observedFrames;
+        const auto& sample = stats->sample;
+        stats->frame = {};
+        if (sample.localPedHandle)
+        {
+            auto& frame = stats->frame;
+            next.playerResult = ClockResult::Ok;
+            next.frontendGeneration = frame.frontendGeneration = sample.generation;
+            next.sampleSequence = frame.sampleSequence = sample.sequence;
+            frame.generation = generation;
+            frame.frame = next.frames;
+            frame.sampleAtMs = sample.sampleAtMs;
+            frame.scriptModel = sample.modelId;
+            frame.nativeModel = 72;
+            frame.position[0] = 31.5f;
+            frame.velocity[1] = 0.125f;
+        }
+    #endif
         switch (stats->badRead)
         {
             case 1:
@@ -360,6 +412,11 @@ namespace mta::game_de
         if (!Owner(adapter) || version != ClockServiceVersionV1 || !pending || generation != clockState.generation)
             return Status::InvalidArgument;
         ++stats->renewals;
+    #if defined(MTA_WORKER_HANDOFF_PROVIDER)
+        if (renewed)
+            return Status::InvalidArgument;
+        renewed = true;
+    #endif
         return stats->renewStatus;
     }
     extern "C" Status ReadGameClockServiceV1(std::uint32_t version, IGameAdapter* adapter, ClockServiceStateV1* output) noexcept

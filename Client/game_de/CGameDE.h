@@ -16,6 +16,7 @@
 #include <game/CGameModelQuery.h>
 #include <game/CGameModelVisibleTime.h>
 #include "WeaponFireHandlerAccess.h"
+#include <game/CWorldCheatPolicy.h>
 #include <functional>
 #include <map>
 #include <memory>
@@ -105,6 +106,10 @@ namespace mta::game_de
         // Historical unprepared constructor routes keep their existing policy.
         void          RequirePreparedServiceBinding(const char* operation);
         ClockResult   PreparedServiceBindingStatus() const noexcept;
+        bool          IsSessionRetired() const noexcept { return sessionRetired; }
+        void          RetireSession() noexcept;
+        bool          CheckWorldCheats() const noexcept;
+        void          ClearExpectedWorldCheats() noexcept { expectedCheats.fill(false); }
         std::uint64_t PreparedServiceGeneration() const noexcept { return preparedServices.generation; }
 
         enum class ConstructorServices : unsigned char
@@ -146,6 +151,8 @@ namespace mta::game_de
         NativeStreamingFileIds               RequireStreamingLayout() const;
         const NativeGameConstructorServices& RequirePreparedServices(const char* operation);
 
+        std::array<bool, MtaGame::CWorldCheatPolicy::Members.size()>                       expectedCheats{};
+        bool                                                                               sessionRetired = false;
         NativeGameConstructorServices                                                      preparedServices;
         CWeaponStatManager*                                                                preparedWeaponManager = nullptr;
         CClockDE&                                                                          clock;

@@ -3,7 +3,7 @@
  * LICENSE: See LICENSE in the repository root
  * PURPOSE: Apply local spawn and skin changes to the registered game actor
  ****************************************************************************/
-#include "CPlayerPedCompositionDE.h"
+#include "CPlayerOperationDE.h"
 #include "CPoolsDE.h"
 #include "NativeGameTimingAccess.h"
 #include <game/CGame.h>
@@ -27,25 +27,10 @@ namespace mta::game_de
     // Keep the original client claim across the entire operation. A save change
     // or a nested callback can replace the selected player or transfer the same
     // wrapper to another client between two successful engine calls.
-    class CPlayerPedCompositionDE::SpawnOperation
+    class CPlayerPedCompositionDE::SpawnOperation : public PlayerOperation
     {
     public:
-        explicit SpawnOperation(const CPlayerPedCompositionDE& player)
-            : access(dynamic_cast<NativePlayerSpawnAccess*>(&player.playerOwner)),
-              token(player.ReferenceToken()),
-              player(player),
-              claim(player.PedRegistry().LocalPlayerClaimVersion(player))
-        {
-            if (!access)
-                RequireSpawnResult(ClockResult::NotInitialized, "spawn services");
-            RequireCurrentClaim();
-        }
-
-        void Check(ClockResult result, const char* operation) const
-        {
-            RequireSpawnResult(result, operation);
-            RequireCurrentClaim();
-        }
+        explicit SpawnOperation(const CPlayerPedCompositionDE& player) : PlayerOperation(player), access(&Access<NativePlayerSpawnAccess>()) {}
 
         bool ReadFlag(PlayerFlag flag) const
         {
@@ -106,21 +91,6 @@ namespace mta::game_de
         }
 
         NativePlayerSpawnAccess* const access;
-        const NativePedReferenceToken  token;
-
-    private:
-        void RequireCurrentClaim() const
-        {
-            auto& activePools = player.PedRegistry();
-            if (!claim || player.GameSession().GetPools() != &activePools)
-                RequireSpawnResult(ClockResult::BindingChanged, "game pool");
-            auto* row = activePools.GetLocalPlayerRow();
-            if (player.GameSession().GetPools() != &activePools || !row || row->pEntity != &player || activePools.LocalPlayerClaimVersion(player) != claim)
-                RequireSpawnResult(ClockResult::BindingChanged, "local player claim");
-        }
-
-        const CPlayerPedCompositionDE& player;
-        const std::uint64_t            claim;
     };
 
     void CPlayerPedCompositionDE::SetLanding(bool value)

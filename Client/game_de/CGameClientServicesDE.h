@@ -6,12 +6,14 @@
 #pragma once
 #include "CGameCameraAudioDE.h"
 #include "CCameraCamsDE.h"
+#include "NativeGameEnvironmentAccess.h"
 
 namespace mta::game_de
 {
     class CGameSettingsDE;
     class CAnimManagerDE;
     class CWorldSessionDE;
+    struct CGameClientManagersDE;
 
     class CGameClientServicesDE : public CGameCameraAudioDE
     {
@@ -23,8 +25,82 @@ namespace mta::game_de
         CObjectGroupPhysicalProperties* GetObjectGroupPhysicalProperties(unsigned char group) override;
         CPools*        GetPools() const noexcept override;
         bool           InitLocalPlayer(CClientEntity* client) override;
+        bool                            IsRandomFoliageEnabled() override;
+        void                            SetRandomFoliageEnabled(bool enabled) override;
+        bool                            IsMoonEasterEggEnabled() override;
+        void                            SetMoonEasterEggEnabled(bool enabled) override;
+        bool                            IsExtraAirResistanceEnabled() override;
+        void                            SetExtraAirResistanceEnabled(bool enabled) override;
+        bool                            IsUnderWorldWarpEnabled() override;
+        void                            SetUnderWorldWarpEnabled(bool enabled) override;
+        void                            SetVehicleSunGlareEnabled(bool enabled) override;
+        bool                            IsVehicleSunGlareEnabled() override;
+        void                            SetCoronaZTestEnabled(bool enabled) override;
+        bool                            IsCoronaZTestEnabled() const noexcept override;
+        bool                            IsWaterCreaturesEnabled() const noexcept override;
+        void                            SetWaterCreaturesEnabled(bool enabled) override;
+        bool                            IsBurnFlippedCarsEnabled() const noexcept override;
+        void                            SetBurnFlippedCarsEnabled(bool enabled) override;
+        bool                            IsFireballDestructEnabled() const noexcept override;
+        void                            SetFireballDestructEnabled(bool enabled) override;
+        bool                            IsExtendedWaterCannonsEnabled() const noexcept override;
+        void                            SetExtendedWaterCannonsEnabled(bool enabled) override;
+        bool                            IsRoadSignsTextEnabled() const noexcept override;
+        void                            SetRoadSignsTextEnabled(bool enabled) override;
+        bool                            IsTunnelWeatherBlendEnabled() const noexcept override;
+        void                            SetTunnelWeatherBlendEnabled(bool enabled) override;
+        bool                            IsIgnoreFireStateEnabled() const noexcept override;
+        void                            SetIgnoreFireStateEnabled(bool enabled) override;
+        bool                            IsVehicleBurnExplosionsEnabled() const noexcept override;
+        void                            SetVehicleBurnExplosionsEnabled(bool enabled) override;
+
+        unsigned char                 GetBlurLevel() override;
+        void                          SetBlurLevel(unsigned char level) override;
+        void                          SetGravity(float gravity) override;
+        CProjectileInfo*              GetProjectileInfo() override;
+        CRadar*                       GetRadar() override;
+        CCheckpoints*                 GetCheckpoints() override;
+        CCoronas*                     GetCoronas() override;
+        CEventList*                   GetEventList() override;
+        CFireManager*                 GetFireManager() override;
+        CExplosionManager*            GetExplosionManager() override;
+        CHud*                         GetHud() override;
+        CPickups*                     GetPickups() override;
+        C3DMarkers*                   Get3DMarkers() override;
+        CPad*                         GetPad() override;
+        CAERadioTrackManager*         GetAERadioTrackManager() override;
+        CAEAudioHardware*             GetAEAudioHardware() override;
+        CTasks*                       GetTasks() override;
+        CCarEnterExit*                GetCarEnterExit() override;
+        CControllerConfigManager*     GetControllerConfigManager() override;
+        CRenderWare*                  GetRenderWare() override;
+        CHandlingManager*             GetHandlingManager() const noexcept override;
+        CVisibilityPlugins*           GetVisibilityPlugins() override;
+        CFx*                          GetFx() override;
+        CFxManager*                   GetFxManager() override;
+        CWaterManager*                GetWaterManager() override;
+        CPointLights*                 GetPointLights() override;
+        CBuildingRemoval*             GetBuildingRemoval() override;
+        CRenderer*                    GetRenderer() const noexcept override;
+        CVehicleAudioSettingsManager* GetVehicleAudioSettingsManager() const noexcept override;
+        void                          Terminate() override;
+        void                          ResetCheats() override;
+        bool                          PerformChecks() override;
+        void                          FlushPendingRestreamIPL() override;
+        CWeapon*                      CreateWeapon() override;
+        void                          SetWeaponRenderEnabled(bool enabled) override;
+        bool                          IsWeaponRenderEnabled() const override;
+        void                          DisableVSync() override;
 
     protected:
+        void PrepareClientManagers();
+        void BindClientManagers(CGameClientManagersDE directory);
+        void BindPresentation(const NativePresentationPolicyBorrow& borrow);
+        void RequireResetReady() override;
+        void RequireWorldLifecycleReady() override;
+        void RemoveWorldPlants() override;
+        void DestroyWorldStencilShadows() override;
+        void DropWorldBuildingCaches() override;
         void ResetModelTextureDictionaries() override;
         void RestoreDefaultObjectGroupProperties() override;
 
@@ -57,6 +133,22 @@ namespace mta::game_de
 
     private:
         friend class CWorldSessionDE;
+        template <typename Callback>
+        ClockResult InvokeEnvironment(Callback&& callback) const noexcept;
+        ClockResult ReadEnvironmentBoolean(NativeGameEnvironmentBoolean property, bool& value) const noexcept;
+        ClockResult WriteEnvironmentBoolean(NativeGameEnvironmentBoolean property, bool value) noexcept;
+        bool        ReadEnvironmentBooleanNoThrow(NativeGameEnvironmentBoolean property) const noexcept;
+        ClockResult ReadEnvironmentBlurLevel(std::uint8_t& value) noexcept;
+        ClockResult WriteEnvironmentBlurLevel(std::uint8_t value) noexcept;
+        ClockResult WriteEnvironmentGravity(float value) noexcept;
+
+        mutable bool environmentOperation = false;
+        template <class T>
+        T*                                              RequireManager(std::shared_ptr<T> CGameClientManagersDE::* field, const char* operation);
+        std::shared_ptr<const CGameClientManagersDE>    managers;
+        std::unique_ptr<NativePresentationPolicyAccess> presentation;
+        class LifecycleOperation;
+        mutable bool     lifecycleBusy = false;
         void             RequirePoolOwner() const;
         CAnimManagerDE*  ValidateAnimationManager(CAnimManagerDE* manager, const char* operation);
         CGameSettingsDE& settings;
@@ -71,6 +163,20 @@ namespace mta::game_de
         bool                                  objectGroupOperation = false;
     };
 
-    using CGameClientPresentationDE = CGamePresentationPolicyMixinDE<CGameClientServicesDE>;
-    static_assert(std::is_abstract_v<CGameClientPresentationDE> && std::is_convertible_v<CGameClientPresentationDE*, CGame*>);
+    // The Core-facing constructor consumes a real presentation borrow. The
+    // service-only constructor remains available to controlled SDK hosts.
+    class CGameClientPresentationDE final : public CGameClientServicesDE
+    {
+    public:
+        template <typename... Args>
+        CGameClientPresentationDE(const NativePresentationPolicyBorrow& borrow, Args&&... args) : CGameClientServicesDE(std::forward<Args>(args)...)
+        {
+            PrepareClientManagers();
+            BindPresentation(borrow);
+        }
+        using CGameClientServicesDE::BindAnimationManager;
+        using CGameClientServicesDE::BindWorld;
+    };
+    static_assert(!std::is_abstract_v<CGameClientServicesDE> && !std::is_abstract_v<CGameClientPresentationDE>);
+    static_assert(std::is_convertible_v<CGameClientPresentationDE*, CGame*>);
 }

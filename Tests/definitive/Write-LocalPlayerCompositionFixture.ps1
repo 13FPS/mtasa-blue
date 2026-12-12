@@ -9,24 +9,9 @@ function Write-LocalPlayerCompositionFixture([string]$RepositoryRoot,[string]$Ou
     $begin=$text.IndexOf('class PedRebuildFixture final :')
     if($begin -lt 0){throw 'Strict rebuild class is missing.'}
     $prefix=$text.Substring(0,$begin).Replace('namespace ped_rebuild_fixture {',"namespace local_player_composition_fixture {`n[[noreturn]] inline void Unqualified(const char*) noexcept {std::abort();}")
-    $class=$text.Substring($begin)
-    $lines=@($class -split '\r?\n' | Where-Object {$_ -match '\s+override\b'})
-    $pedRejectors=@($lines | Where-Object {
-        $_ -notmatch '\b(?:GetInterface|GetPedInterface|GetRpClump|GetOccupiedSeat|SetOccupiedSeat|ClearWeapons|AddProjectile|GetDistanceFromCentreOfMassToBaseOfModel|IsPlayingAnimation|SetFrozen|GetContactEntity|IsStandingOnEntity|SetIsStanding|GetMoveState|GetPedState|SetPedState)\s*\(' -and
-        $_ -notmatch '\b(?:SetLanding|IsBackfaceCulled|SetBackfaceCulled|SetUpdateMetricsRequired|IsStaticWaitingForCollision|SetStaticWaitingForCollision|IsStatic|SetStatic|GetUnderwater|SetUnderwater)\s*\(' -and
-        $_ -notmatch '\b(?:GetTargetRotation|SetTargetRotation|GetFootBlood|SetFootBlood|SetModelIndex|Respawn)\s*\(' -and
-        $_ -notmatch '\bGetWeapon\s*\(eWeapon(?:Type|Slot)\b' -and $_ -notmatch '\b(?:GetPedSound|GetVoice|SetVoice|ResetVoice|HasPedIntelligence|GetPedIntelligence)\s*\('
-    })
-    if($lines.Count -ne 101 -or $pedRejectors.Count -ne 59){throw "Expected 101 total and 59 remaining ped/backend overrides; got $($lines.Count) and $($pedRejectors.Count)."}
-    $player=[IO.File]::ReadAllText((Join-Path $RepositoryRoot 'Client/sdk/game/CPlayerPed.h'))
-    $playerRejectors=@(foreach($match in [regex]::Matches($player,'virtual\s+(?<signature>[^;{}]+?)\s*=\s*0\s*;')) {
-        $signature=[regex]::Replace($match.Groups['signature'].Value,'\s+',' ').Trim()
-        if($signature -notmatch '\b(?:GetWanted|GetMoveAnim|SetMoveAnim|SetInitialState|GetTargetedEntity|SetTargetedEntity)\s*\('){$signature+' override {Unqualified("Player");}'}
-    })
-    if($playerRejectors.Count -ne 0){throw 'Strict remaining player surface changed.'}
-    $rejectors=@($pedRejectors)+@($playerRejectors)
-    $declarations=@($rejectors | ForEach-Object {([regex]::Replace($_,'\s+override\b.*$',' override;')).Replace('protected:','').Trim()})
-    if($declarations.Count -ne 59){throw 'Expected 58 SDK methods and one backend hook.'}
+    # The production composition now supplies every SDK and physics override.
+    # This fixture adds instrumentation only. Any new pure slot must fail the
+    # compiler check, never acquire a generated abort implementation.
     $animationHeader=[IO.File]::ReadAllText((Join-Path $RepositoryRoot 'Client/sdk/game/CAnimManager.h'))
     $animationHeader=[regex]::Replace($animationHeader,'(?s)/\*.*?\*/|//[^\r\n]*','')
     $animationManagerRejectors=@(foreach($match in [regex]::Matches($animationHeader,'virtual\s+(?<signature>[^;{}]+?)\s*=\s*0\s*;')) {
@@ -53,20 +38,12 @@ function Write-LocalPlayerCompositionFixture([string]$RepositoryRoot,[string]$Ou
         'const mta::game_de::NativePedReferenceToken* FixtureTokenAddress() const noexcept {return &ReferenceToken();}',
         'void FixtureCustomMoveAnim(int value) noexcept {m_iCustomMoveAnim=value;}',
         'using CPlayerPedCompositionDE::BindWeaponSlots;',
-        'using CPlayerPedCompositionDE::BindPedSound;')+@($rejectors)+@(
+        'using CPlayerPedCompositionDE::BindPedSound;',
         'private:unsigned* destructionCount;','};',
+        'static_assert(!std::is_abstract_v<mta::game_de::CPlayerPedCompositionDE>);',
         'static_assert(!std::is_abstract_v<Player>);',
         'static_assert(std::is_convertible_v<Player*,CPed*> && std::is_convertible_v<Player*,CPlayerPed*>);',
         'static_assert(std::is_convertible_v<Player*,mta::game_de::CPedVitalsDE*>);')
-    # Each probe omits one actual remaining override while declaring all peers.
-    # No probe is instantiated or linked; this proves every missing contract
-    # remains mandatory without replaying any inherited-method test matrix.
-    for($omit=0;$omit -lt $declarations.Count;++$omit) {
-        $body+='class Missing'+$omit+' : public mta::game_de::CPlayerPedCompositionDE {public:'
-        for($index=0;$index -lt $declarations.Count;++$index){if($index -ne $omit){$body+=$declarations[$index]}}
-        $body+='};'
-        $body+='static_assert(std::is_abstract_v<Missing'+$omit+'>);'
-    }
     $body+='}'
     $poolPath=Join-Path $directory 'PedPoolRegistryFixture.generated.h'
     $poolReceipt=Write-PedPoolRegistryFixture $RepositoryRoot $poolPath
@@ -79,7 +56,7 @@ function Write-LocalPlayerCompositionFixture([string]$RepositoryRoot,[string]$Ou
     $body=@('#pragma once','#if defined(_MSC_VER)','#pragma warning(push)','#pragma warning(disable : 4100 4250)','#endif')+$body+@('#if defined(_MSC_VER)','#pragma warning(pop)','#endif')
     [IO.File]::WriteAllLines($OutputPath,$body,[Text.UTF8Encoding]::new($false))
     [ordered]@{path=$OutputPath;sha256=(Get-FileHash -LiteralPath $OutputPath -Algorithm SHA256).Hash.ToLowerInvariant();
-        inheritedSdkSignatures=111;rejectingPedSdkSignatures=58;rejectingPlayerSdkSignatures=0;rejectingBackendHooks=1;
-        pureOmissionProbes=59;animationManagerRejectors=$animationManagerRejectors.Count;historicalTestsExecuted=$false;productionFactoryPublished=$false;
+        inheritedSdkSignatures=169;rejectingPedSdkSignatures=0;rejectingPlayerSdkSignatures=0;rejectingBackendHooks=0;
+        pureOmissionProbes=0;animationManagerRejectors=$animationManagerRejectors.Count;historicalTestsExecuted=$false;productionFactoryPublished=$false;
         parentRebuild=$parent;parentPools=$poolReceipt}
 }

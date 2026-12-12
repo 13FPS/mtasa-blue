@@ -260,7 +260,10 @@ namespace mta::game_de
 
     const NativeGameConstructorServices& CGameDE::RequirePreparedServices(const char* operation)
     {
-        RequireNativeWrite(NativeWrites().ValidateConstructorServices(preparedServices), operation);
+        if (sessionRetired)
+            RequireNativeWrite(ClockResult::Stopped, operation);
+        const auto status = NativeWrites().ValidateConstructorServices(preparedServices);
+        RequireNativeWrite(sessionRetired ? ClockResult::Stopped : status, operation);
         return preparedServices;
     }
 
@@ -271,7 +274,11 @@ namespace mta::game_de
 
     ClockResult CGameDE::PreparedServiceBindingStatus() const noexcept
     {
-        return preparedServices.generation ? NativeWrites().ValidateConstructorServices(preparedServices) : ClockResult::Ok;
+        if (sessionRetired)
+            return ClockResult::Stopped;
+        const auto status = preparedServices.generation ? NativeWrites().ValidateConstructorServices(preparedServices) : ClockResult::Ok;
+        // A validation callback can retire this same facade before returning.
+        return sessionRetired ? ClockResult::Stopped : status;
     }
 
     CWeaponInfo* CGameDE::ResolveWeaponInfoSlot(std::size_t slot)
@@ -557,6 +564,33 @@ namespace mta::game_de
         return verified;
     }
 
+    void CGameDE::RetireSession() noexcept
+    {
+        // The adapter owns the facade. Close its borrows and callbacks without
+        // deleting the object from inside a virtual call on that same object.
+        sessionRetired = true;
+        pedContext = nullptr;
+        preWeaponFireHandler = nullptr;
+        postWeaponFireHandler = nullptr;
+        taskSimpleBeHitHandler = nullptr;
+    }
+
+    bool CGameDE::CheckWorldCheats() const noexcept
+    {
+        if (!PreparedServiceGeneration() || PreparedServiceBindingStatus() != ClockResult::Ok)
+            return false;
+        // A partial registry cannot certify a match. Compare every observation
+        // to MTA's last accepted intent, never to a baseline learned by reading.
+        for (const auto& member : MtaGame::CWorldCheatPolicy::Members)
+        {
+            bool value{};
+            if (NativeWrites().ReadWorldCheat(member.id, value) != ClockResult::Ok || PreparedServiceBindingStatus() != ClockResult::Ok ||
+                value != expectedCheats[static_cast<std::size_t>(member.id)])
+                return false;
+        }
+        return true;
+    }
+
     bool CGameDE::IsCheatEnabled(const char* name)
     {
         MtaGame::CWorldCheatPolicy::Id id;
@@ -565,7 +599,9 @@ namespace mta::game_de
         bool enabled = false;
         // A known but unqualified registry row must refuse explicitly, never
         // look like a successfully observed disabled native cheat.
+        RequirePreparedServiceBinding("IsCheatEnabled");
         RequireNativeWrite(NativeWrites().ReadWorldCheat(id, enabled), "IsCheatEnabled");
+        RequirePreparedServiceBinding("IsCheatEnabled");
         return enabled;
     }
 
@@ -578,9 +614,10 @@ namespace mta::game_de
         // These four properties are the existing MTA settable registry. The
         // native command dispatcher also performs unrelated actions, so the
         // admitted owner writes only the independently qualified flag byte.
-        // ResetCheats/PerformChecks remain pure until the other registry rows
-        // have genuine DE implementations; this is no anti-cheat certificate.
+        RequirePreparedServiceBinding("SetCheatEnabled");
         RequireNativeWrite(NativeWrites().SetCheatFlag(flag, enabled), "SetCheatEnabled");
+        RequirePreparedServiceBinding("SetCheatEnabled");
+        expectedCheats[static_cast<std::size_t>(id)] = enabled;
         return true;
     }
 

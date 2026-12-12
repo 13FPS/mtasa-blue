@@ -1,5 +1,10 @@
 // Exercise the normal DE game objects with two independent sets of SDK services.
 #include "../../Client/game_de/CGameClientServicesDE.h"
+#include "../../Client/game_de/CGameClientManagersDE.h"
+#include "../../Client/game_de/NativeGameLifecycleAccess.h"
+#include <game/CRenderer.h>
+#include <game/CVisibilityPlugins.h>
+#include <game/CWeapon.h>
 #include "../../Client/game_de/CGameSettingsDE.h"
 #include "../../Client/game_de/CAudioEngineDE.h"
 #include "../../Client/game_de/CCameraTransitionDE.h"
@@ -69,10 +74,39 @@ namespace
         ++checks;
     }
 
+    struct WorldBuildings final : CBuildingsPool
+    {
+        int        capacity = 40;
+        unsigned   removed{}, restored{};
+        CBuilding* AddBuilding(CClientBuilding*, std::uint16_t, CVector*, CVector*, std::uint8_t) override { std::abort(); }
+        void       RemoveBuilding(CBuilding*) override { std::abort(); }
+        bool       HasFreeBuildingSlot() override { std::abort(); }
+        bool       Resize(int size) override
+        {
+            capacity = size;
+            return true;
+        }
+        int  GetSize() const override { return capacity; }
+        void RemoveAllWithBackup() override { ++removed; }
+        void RestoreBackup() override { ++restored; }
+    };
+
+    struct WorldDummies final : CDummyPool
+    {
+        unsigned removed{}, restored{};
+        void     RemoveAllWithBackup() override { ++removed; }
+        void     RestoreBackup() override { ++restored; }
+        void     UpdateBuildingLods(std::uint32_t, std::uintptr_t, std::uintptr_t) override { std::abort(); }
+    };
+
     class Pools final : public CPoolsDE
     {
     public:
         explicit Pools(NativeGameTimingAccess& owner, LocalPlayerFactory* factory = nullptr) : CPoolsDE(owner, factory) {}
+        WorldBuildings  buildings;
+        WorldDummies    dummies;
+        CBuildingsPool& GetBuildingsPool() noexcept override { return buildings; }
+        CDummyPool&     GetDummyPool() noexcept override { return dummies; }
 #include "Pools.generated.inl"
     };
 
@@ -156,13 +190,32 @@ namespace
 #include "Store.generated.inl"
     };
 
+    struct DetachedItem final : CWeapon
+    {
+        explicit DetachedItem(unsigned& count) : disposed(count) {}
+        unsigned&   disposed;
+        eWeaponSlot selected = WEAPONSLOT_MAX;
+        void        Destroy() override
+        {
+            ++disposed;
+            delete this;
+        }
+        CPed*       GetPed() const noexcept override { return nullptr; }
+        eWeaponSlot GetSlot() const noexcept override { return selected; }
+#include "Item.generated.inl"
+    };
+
     class Access final : public NativeGameTimingAccess,
+                         public NativeGameEnvironmentAccess,
+                         public NativeGameLifecycleAccess,
                          public NativeClockAccess,
                          public NativeModelTextureDictionaryAccess,
                          public NativeCollisionStoreAccess,
                          public NativeObjectGroupResourceAccess
     {
     public:
+#include "GameEnvironmentOwner.inl"
+#include "GameClientLifecycleOwner.inl"
         using ObjectGroupRow = std::array<std::uint32_t, static_cast<std::size_t>(NativeObjectGroupProperty::Count)>;
         static constexpr std::size_t ObjectGroupCount = NativeObjectGroupPropertiesProfile::BuiltinRows;
 
@@ -725,13 +778,14 @@ namespace
         {
         }
         using CGameClientServicesDE::BindAnimationManager;
+        using CGameClientServicesDE::BindClientManagers;
         using CGameClientServicesDE::BindWorld;
+        using CGameClientServicesDE::RequireResetReady;
         using CGameClientServicesDE::ResetModelTextureDictionaries;
+        using CGameClientServicesDE::RestoreDefaultObjectGroupProperties;
         using CGameDE::BindModelInfoFactory;
         using CGameDE::BindModelInfoStore;
         using CGameDE::BindStockPlayerModels;
-        CFxManager* GetFxManager() override { return nullptr; }
-        using CGameClientServicesDE::RestoreDefaultObjectGroupProperties;
         using CGameObjectGroupResetDE::RestoreObjectModelGroups;
         std::uint32_t fileCount = 2, firstTxd = 2;
         unsigned      fileCountReads{}, changeOnFileCountRead{};
@@ -742,7 +796,6 @@ namespace
             return fileCount;
         }
         std::uint32_t GetBaseIDforTXD() override { return firstTxd; }
-#include "Game.generated.inl"
     };
 
     struct AnimManager final : CAnimManagerDE
@@ -1550,6 +1603,13 @@ int main(int argc, char** argv)
         services.weapons.fill(static_cast<CWeaponInfo*>(identity));
 
         CheckObjectGroups();
+        {
+            Game   client(settings, camera, audio, timing, clock, owner, streaming, state, services);
+            CGame& sdk = client;
+#include "GameEnvironmentChecks.inl"
+#include "GameClientLifecycleChecks.inl"
+#include "GamePresentationChecks.inl"
+        }
         {
             Game   menu(settings, camera, audio, timing, clock, owner, streaming, state, services);
             CGame& sdk = menu;

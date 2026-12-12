@@ -73,6 +73,7 @@ def main():
     if not all(obj.is_file() for obj in objects) or not any(project_objects(command) == expected_paths for command in link_commands):
         parser.error("the normal Game DE link did not include the current object set")
     required_objects = {"CGameClientServicesDE.obj", "CGameCameraAudioDE.obj", "CCameraCamsDE.obj", "CCameraTransitionDE.obj",
+                        "CGameClientManagersDE.obj", "CGameClientLifecycleDE.obj", "CGameEnvironmentDE.obj",
                         "CPoolsDE.obj", "CGameDE.obj", "CGameStockPlayerModelsDE.obj", "GameSdkStrings.obj", "CGameObjectGroupResetDE.obj",
                         "CWorldSessionDE.obj", "CWorldGroundDE.obj", "CWorldLineDE.obj", "CWorldAreaDE.obj", "CWorldJetpackHeightDE.obj",
                         "CWorldIgnoreEntityDE.obj", "CAnimManagerDE.obj", "CModelInfoCJDE.obj",
@@ -104,11 +105,9 @@ def main():
         types = {"Game": "mta::game_de::CGameClientServicesDE", "Settings": "mta::game_de::CGameSettingsDE", "Audio": "mta::game_de::CAudioEngineDE",
                  "Camera": "mta::game_de::CCameraTransitionDE", "Pools": "mta::game_de::CPoolsDE", "World": "mta::game_de::CWorldSessionDE",
                  "Model": "mta::game_de::CModelInfoRequestDE", "AnimManager": "mta::game_de::CAnimManagerDE",
-                 "LegacyGame": "CGame", "Core": "CCoreInterface", "Streaming": "mta::game_de::CStreamingDE", "Store": "CColStore"}
-        required_methods = {"Game": {"GetCamera", "GetAudioEngine", "GetAESoundManager", "GetSettings", "GetPools", "InitLocalPlayer", "GetModelInfo",
-                                     "GetAnimManager", "GetWorld", "GetCollisionStore", "ResetModelFlags", "ResetAlphaTransparencies", "ResetModelTextureDictionaries",
-                                     "GetObjectGroupPhysicalProperties", "RestoreDefaultObjectGroupProperties", "RestoreObjectModelGroups"},
-                            "World": {"FindGroundZFor3DPosition", "IsLineOfSightClear", "GetCurrentArea", "GetJetpackMaxHeight", "IgnoreEntity",
+                 "LegacyGame": "CGame", "Core": "CCoreInterface", "Streaming": "mta::game_de::CStreamingDE", "Store": "CColStore", "Item": "CWeapon",
+                 "Adapter": "mta::game_de::IGameAdapter", "Hud": "CHud", "Fires": "CFireManager"}
+        required_methods = {"World": {"FindGroundZFor3DPosition", "IsLineOfSightClear", "GetCurrentArea", "GetJetpackMaxHeight", "IgnoreEntity",
                                       "HasCollisionBeenLoaded"},
                             "Model": {"IsValid", "GetInterface", "GetModel", "GetRefCount"},
                             "Settings": {"GetVolumetricShadowsEnabledByVideoSetting", "IsDynamicPedShadowsEnabledByVideoSetting",
@@ -124,19 +123,27 @@ def main():
             probe.write_text('#include "CGameClientServicesDE.h"\n#include "CGameSettingsDE.h"\n#include "CAudioEngineDE.h"\n'
                              '#include "CCameraTransitionDE.h"\n#include "CPoolsDE.h"\n#include "CModelInfoRequestDE.h"\n#include "CStreamingDE.h"\n'
                              '#include "CAnimManagerDE.h"\n#include "CWorldSessionDE.h"\n#include <game/CColStore.h>\n'
+                             '#include <game/CWeapon.h>\n#include <game/CHud.h>\n#include <game/CFireManager.h>\n'
                              + ('#include <SharedUtil.h>\n#include <core/CCoreInterface.h>\n' if label == "Core" else "")
                              + f"struct Receiver : {typename} {{}};\nvoid CheckAbstract(Receiver) {{}}\n")
+            if label == "Game":
+                # A pure slot must fail compilation, even if SDK callers in this
+                # test never invoke the method. No rejecting Game overrides.
+                run("inspect-" + label, ["cl", *options, "/Zs", probe])
+                outstanding[label] = []
+                continue
             methods = missing_methods(run("inspect-" + label, ["cl", *options, "/Zs", probe], check=False))
             remaining = [name for name, _ in methods]
-            if label not in ("LegacyGame", "Core", "Store"):
+            if label not in ("LegacyGame", "Core", "Store", "Item", "Adapter", "Hud", "Fires"):
                 outstanding[label] = remaining
             forbidden = required_methods.get(label, set())
             if forbidden.intersection(remaining):
                 raise RuntimeError(f"missing production {label} methods: {forbidden.intersection(remaining)}")
             (work / f"{label}.generated.inl").write_text("\n".join(sig + " override { std::abort(); }" for name, sig in methods
                                                                    if not (label == "Settings" and name in settings_receivers
-                                                                           or label == "Game" and name == "GetFxManager"
                                                                            or label == "Core" and name == "LogEvent"
+                                                                           or label == "Pools" and name in ("GetBuildingsPool", "GetDummyPool")
+                                                                           or label == "Item" and name in ("Destroy", "GetPed", "GetSlot")
                                                                            or label == "Store" and name in ("AddRef", "RemoveRef", "HasCollisionLoaded")
                                                                            or label == "Model" and name == "GetParentID"
                                                                            or label == "LegacyGame" and name in ("GetBaseIDforTXD", "GetModelInfo"))))
@@ -231,6 +238,13 @@ def main():
                    ROOT / "Client/game_de/NativeObjectGroupPropertiesAccess.h", ROOT / "Client/game_de/NativeObjectGroupPropertiesProfile.h",
                    ROOT / "Client/sdk/game/CObjectGroupPhysicalProperties.h",
                    ROOT / "Client/game_de/CGameClientServicesDE.h", ROOT / "Client/game_de/CGameClientServicesDE.cpp",
+                   *sorted((ROOT / "Client/game_de").glob("CGameClientManagersDE.*")), ROOT / "Client/game_de/CGameClientLifecycleDE.cpp",
+                   ROOT / "Client/game_de/NativeGameLifecycleAccess.h", ROOT / "Client/game_de/NativeGameEnvironmentAccess.h",
+                   *sorted((ROOT / "Client/game_de").glob("CGameEnvironmentDE.*")), HOST.with_name("GameEnvironmentOwner.inl"),
+                   HOST.with_name("GameEnvironmentChecks.inl"), HOST.with_name("GameClientLifecycleChecks.inl"),
+                   HOST.with_name("GameClientLifecycleOwner.inl"), ROOT / "Client/sdk/game/CWorldCheatPolicy.h", ROOT / "Client/sdk/game/CWeapon.h",
+                   HOST.with_name("GamePresentationChecks.inl"), ROOT / "Client/sdk/game/CGamePresentationPolicy.h",
+                   ROOT / "Client/game_de/NativePresentationPolicyAccess.h", ROOT / "Client/sdk/game/CGameAdapter.h",
                    ROOT / "Client/game_de/CAnimManagerDE.h", ROOT / "Client/game_de/CAnimManagerDE.cpp",
                    *sorted((ROOT / "Client/game_de").glob("CWorld*DE.*")), ROOT / "Client/sdk/game/CWorld.h",
                    ROOT / "Client/game_de/NativeCollisionStoreAccess.h", ROOT / "Client/sdk/game/CColStore.h", ROOT / "Client/sdk/game/CPed.h",

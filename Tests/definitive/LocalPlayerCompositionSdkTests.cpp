@@ -1,7 +1,7 @@
 /****************************************************************************
  * PROJECT: Multi Theft Auto
  * LICENSE: See LICENSE in the repository root
- * PURPOSE: Focused actual ped/player composition without a production factory
+ * PURPOSE: Exercise the concrete production player with controlled native services
  ****************************************************************************/
 #include <windows.h>
 #include <SharedUtil.Defines.h>
@@ -17,6 +17,9 @@
 #include <game/CProjectileInfo.h>
 #include <game/CWanted.h>
 #include "../../Client/game_de/CPlayerPedCompositionDE.h"
+#include "../../Client/game_de/NativePlayerInteractionAccess.h"
+#include "../../Client/game_de/NativePlayerMotionAccess.h"
+#include "../../Client/game_de/NativePlayerPoseAccess.h"
 #include "../../Client/game_de/CLocalPlayerFactoryDE.h"
 #include "../../Client/game_de/CPedIntelligenceDE.h"
 #include "../../Client/game_de/CTaskManagerDE.h"
@@ -1021,8 +1024,11 @@ namespace
 
     // Keep engine state separate from the SDK wrapper. A successful return
     // from a writer need not mean the requested state was actually installed.
-    struct SpawnOwner final : Owner, NativePlayerSpawnAccess
+    struct SpawnOwner final : Owner, NativePlayerSpawnAccess, NativePlayerInteractionAccess, NativePlayerMotionAccess, NativePlayerPoseAccess
     {
+#include "PlayerInteractionOwner.inl"
+#include "PlayerMotionOwner.inl"
+#include "PlayerPoseOwner.inl"
         std::array<bool, 9>   flags{};
         PlayerFootprints      footprints{};
         float                 target{}, speed{}, mass{};
@@ -1223,9 +1229,16 @@ namespace
     void CheckDeathmatchSpawn()
     {
         namespace packet = spawn_fixture;
-        SpawnOwner                              owner;
-        Game                                    game;
-        local_player_composition_fixture::Pools pools(owner);
+        SpawnOwner                                                         owner;
+        Game                                                               game;
+        CLocalPlayerFactoryDE<CPlayerPedCompositionDE, CWanted*, unsigned> factory(
+            [&](CGame&, CPoolsDE&, std::uint32_t& handle)
+            {
+                handle = owner.value.handle;
+                return ClockResult::Ok;
+            },
+            nullptr, 7u);
+        local_player_composition_fixture::Pools pools(owner, &factory);
         game.pools = &pools;
         packet::CClientGame   clientGame;
         packet::CClientPlayer client;
@@ -1233,9 +1246,8 @@ namespace
         packet::elementPlayer = packet::playerManager.localPlayer = &client;
         client.m_bIsLocalPlayer = true;
         client.m_localPlayerCleanup = pools.GetClientCleanup();
-        CPedBorrowedFactoryDE<Player> factory(pools);
-        Check(factory.CreateLocalPlayer(owner.value.handle, nullptr, game, pools, nullptr, 7u) == ClockResult::Ok && pools.AssociateLocalPlayer(game, &client),
-              "Deathmatch could not claim the registered SDK player");
+        Check(!pools.GetPedCount() && pools.AssociateLocalPlayer(game, &client) && pools.GetPedCount() == 1 && owner.acquires == 1,
+              "Deathmatch could not create and claim the production SDK player");
         auto* row = pools.GetLocalPlayerRow();
         client.m_pPlayerPed = row ? dynamic_cast<CPlayerPed*>(row->pEntity) : nullptr;
         Check(client.m_pPlayerPed && row->pClientEntity == &client, "spawn received an unrelated SDK actor");
@@ -1329,6 +1341,25 @@ namespace
         packet::elementPlayer = packet::playerManager.localPlayer = nullptr;
         packet::g_pClientGame = nullptr;
         std::puts("Deathmatch spawn packet exercised the registered DE player");
+    }
+
+    void CheckProductionPlayer()
+    {
+        SpawnOwner                              owner;
+        Game                                    game;
+        local_player_composition_fixture::Pools pools(owner);
+        game.pools = &pools;
+        CClientEntity first, second;
+        // No fixture subclass or generated final overriders in this factory.
+        CPedBorrowedFactoryDE<CPlayerPedCompositionDE> factory(pools);
+        Check(factory.CreateLocalPlayer(owner.value.handle, nullptr, game, pools, nullptr, 7u) == ClockResult::Ok, "production player registered");
+        CPlayerPed* player = dynamic_cast<CPlayerPed*>(pools.GetLocalPlayerRow()->pEntity);
+        Check(player && pools.AssociateLocalPlayer(game, &first), "claim production SDK player");
+#include "PlayerMotionChecks.inl"
+#include "PlayerPoseChecks.inl"
+#include "PlayerInteractionChecks.inl"
+        Check(factory.Retire() == ClockResult::Ok && owner.releases == 2 && !pools.GetPedCount(), "both production players released once");
+        std::puts("Concrete production player registered, exercised and retired");
     }
 
     void CheckSpawnOperations()
@@ -1512,7 +1543,7 @@ int main()
 {
     try
     {
-        static_assert(std::is_abstract_v<CPlayerPedCompositionDE> && !std::is_abstract_v<Player>);
+        static_assert(!std::is_abstract_v<CPlayerPedCompositionDE> && !std::is_abstract_v<Player>);
         static_assert(std::is_constructible_v<Player, NativeGameTimingAccess&, const NativePedReferenceToken&, CGame&, CPoolsDE&, CWanted*, std::uint32_t>);
         static_assert(!std::is_copy_constructible_v<Player> && !std::is_move_constructible_v<Player>);
         Owner                                   owner, foreign;
@@ -1542,6 +1573,7 @@ int main()
             Check(!unregistered.GetPedInterface(), "unregistered ped has no native view");
             Check(Refused([&] { unregistered.SetLanding(false); }, ClockResult::NotInitialized), "timing-only owner cannot supply spawn actions");
         }
+        CheckProductionPlayer();
         CheckSpawnOperations();
         CheckDeathmatchSpawn();
         CheckLocalPlayerFactory();
@@ -1711,9 +1743,6 @@ int main()
               "existing typed retirement withdraws CPU registration then destroys the wrapper before one native release");
         Check(factory.Retire() == ClockResult::Ok && destroyed == 1 && owner.releases == 1 && !wantedDestroyed,
               "completed typed retirement is idempotent and does not destroy the borrowed wanted view");
-        Check(std::is_abstract_v<CPlayerPedCompositionDE>, "production composition remains abstract despite the strict test-only complete receiver");
-        Check(!std::is_abstract_v<Player>, "exact 58 SDK and one backend strict declarations close only the fixture");
-        std::puts("All 58 local player SDK methods and one backend hook remain abstract");
         std::puts("Actual local player composition SDK fixture completed");
         std::printf("Passed %u local player composition SDK checks (%zu-bit; no native engine code executed)\n", checks, sizeof(void*) * 8);
         return 0;

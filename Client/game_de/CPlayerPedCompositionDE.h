@@ -21,8 +21,8 @@ namespace mta::game_de
     // These existing chains intentionally share virtual CPed. One complete
     // wrapper therefore has one SDK identity and one physics repair state,
     // while its actual CPlayerPed conversion requires no native pointer cast.
-    // The enclosing typed owner still supplies all remaining abstract methods,
-    // registration lifetime, borrowed services and retirement.
+    // The enclosing owner supplies the registered lifetime and borrowed
+    // services. The SDK wrapper never deletes the game's native actor.
     class CPlayerPedCompositionDE : public CPedRebuildDE, public CPedPooledDE, public CPlayerPedMoveAnimDE
     {
     public:
@@ -60,15 +60,74 @@ namespace mta::game_de
         void               SetInitialState() override;
         void               SetModelIndex(std::uint32_t model) override;
         void               Respawn(CVector* position, bool cameraCut) override;
+        void                    SetDoNotRemoveFromGameWhenDeleted(bool preserve) override;
+        CEntity*                GetDamageEntity() override;
+        void                    SetDamageEntity(CEntity* source) override;
+        CEntity*                GetAttachedEntity() override;
+        void                    AttachEntityToEntity(CPhysical& parent, const CVector& position, const CVector& rotation) override;
+        void                    DetachEntityFromEntity(float x, float y, float z, bool apply) override;
+        void                    GetAttachedOffsets(CVector& position, CVector& rotation) override;
+        void                    SetAttachedOffsets(CVector& position, CVector& rotation) override;
+        void                    DetachPedFromEntity() override;
+        CVehicle*               GetVehicle() const override;
+        CEntitySAInterface*     GetTargetedObject() const override;
+        bool                    SetOnFire(bool enabled) override;
+        void                    SetGogglesState(bool enabled) override;
+        void                    RemoveBodyPart(std::uint8_t bone, std::uint8_t direction) override;
+        void                    Say(const ePedSpeechContext& context, float probability) override;
+        void                    RemoveWeaponModel(std::uint32_t model) override;
+        void                    SetCurrentWeaponSlot(eWeaponSlot slot) override;
+        bool                    GetTestForShotInVehicle() const override;
+        void                    SetTestForShotInVehicle(bool enabled) override;
+        void                    AddWeaponAudioEvent(EPedWeaponAudioEventType event) override;
+        void                    GetAttachedSatchels(std::vector<SSatchelsData>& output) const override;
+        eEntityStatus           GetEntityStatus() override;
+        void                    SetEntityStatus(eEntityStatus status) override;
+        float                   GetBuoyancyConstant() override;
+        void                    SetBuoyancyConstant(float constant) override;
+        float                   GetDamageImpulseMagnitude() override;
+        void                    SetDamageImpulseMagnitude(float magnitude) override;
+        float                   GetLighting() override;
+        void                    SetLighting(float lighting) override;
+        void                    ResetLastDamage() override;
+        void                    ProcessControl() override;
+        void                    ProcessCollision() override;
+        void                    AddToMovingList() override;
+        void                    FixBoatOrientation() override;
+        void                    SetMatrix(CMatrix* matrix) override;
+        void                    MatrixConvertFromEulerAngles(float x, float y, float z, int unknown) override;
+        void                    MatrixConvertToEulerAngles(float* x, float* y, float* z, int unknown) override;
+        void                    UpdateRpHAnim() override;
+        bool                    SetScaleInternal(const CVector& scale) override;
+        void                    SetupLighting() override;
+        void                    Render() override;
+        bool                    IsFullyVisible() override;
+        RwFrame*                GetFrameFromId(int id) override;
+        RwMatrix*               GetLTMFromId(int id) override;
+        void                    SetAlpha(DWORD alpha) override;
+        RwMatrix*               GetBoneRwMatrix(eBone bone) override;
+        bool                    SetBoneMatrix(eBone bone, const CMatrix& matrix) override;
+        bool                    GetBoneRotation(eBone bone, float& yaw, float& pitch, float& roll) override;
+        bool                    GetBoneRotationQuat(eBone bone, float& x, float& y, float& z, float& w) override;
+        bool                    SetBoneRotation(eBone bone, float yaw, float pitch, float roll) override;
+        bool                    SetBoneRotationQuat(eBone bone, float x, float y, float z, float w) override;
+        bool                    GetBonePosition(eBone bone, CVector& position) override;
+        bool                    SetBonePosition(eBone bone, const CVector& position) override;
+        CVector*                GetBonePosition(eBone bone, CVector* position) override;
+        CVector*                GetTransformedBonePosition(eBone bone, CVector* position) override;
+        CPedIKSAInterface*      GetPedIKInterface() override;
+        void*                   GetPedNodeInterface(std::int32_t nodeId) override;
+        std::unique_ptr<CPedIK> GetPedIK() override;
 
-    protected:
-        // Match CPedBorrowedFactoryDE's owner/token constructor prefix. Copying
-        // the already-issued identity does not acquire another native reference
-        // or register this still-abstract wrapper in the pool.
+        // Construction alone does not publish an SDK identity. Only the
+        // borrowed factory can register the original issued token.
         CPlayerPedCompositionDE(NativeGameTimingAccess& owner, const NativePedReferenceToken& token, CGame& game, CPoolsDE& pools, CWanted* wanted,
                                 std::uint32_t wrapperType);
         CPlayerPedCompositionDE(NativeGameTimingAccess& owner, const NativePedReferenceToken& token, CGame& game, CPoolsDE& pools, CWanted* wanted,
                                 std::uint32_t wrapperType, CAnimManagerDE& animations);
+
+    protected:
+        ClockResult RepairLastGoodPhysicsState(const CMatrix& repairMatrix) noexcept override;
         // A complete player can construct its intelligence and task manager from
         // its issued token, then bind them before publishing itself in the pool.
         // Both must outlive SDK access to this player.
@@ -83,6 +142,8 @@ namespace mta::game_de
     private:
         static NativeGameTimingAccess& RequirePoolOwner(CPoolsDE&, NativeGameTimingAccess&);
         bool                           IsSelectedLocalPlayer() const noexcept;
+        class PlayerOperation;
+        class Interaction;
         class SpawnOperation;
         NativeGameTimingAccess&        playerOwner;
         CPedIntelligenceDE*            intelligence = nullptr;
@@ -94,8 +155,7 @@ namespace mta::game_de
 #if defined(_MSC_VER)
     #pragma warning(pop)
 #endif
-    // The inherited ped, physical and entity surfaces still need a backend.
-    static_assert(std::is_abstract_v<CPlayerPedCompositionDE>);
+    static_assert(!std::is_abstract_v<CPlayerPedCompositionDE>);
     static_assert(std::is_convertible_v<CPlayerPedCompositionDE*, CPlayerPed*>);
     static_assert(std::is_convertible_v<CPlayerPedCompositionDE*, CPed*>);
     static_assert(std::is_convertible_v<CPlayerPedCompositionDE*, CPedVitalsDE*>);

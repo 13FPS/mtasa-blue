@@ -1,6 +1,6 @@
 #!/usr/bin/env pwsh
 #requires -Version 7.0
-# Focused actual ped/player composition, with unchanged inherited code linked only.
+# Exercise the production player and Deathmatch dispatch with controlled engine services.
 [CmdletBinding()]
 # The composed DE owner requires 64-bit pointers. Explicit x86 remains available for ABI diagnostics.
 param([ValidateNotNullOrEmpty()][ValidateSet('x86','x64')][string[]]$Architectures=@('x64'),[string]$GameDeDll)
@@ -14,10 +14,10 @@ $scratchRoot=Join-Path $taskRoot ('Build/tmp/playercomp-'+$id)
 [IO.Directory]::CreateDirectory($scratchRoot)|Out-Null
 $previousEnvironment=@{}
 foreach($name in @('TEMP','TMP','VCToolsInstallDir','INCLUDE','LIB','LIBPATH','PATH')){$previousEnvironment[$name]=[Environment]::GetEnvironmentVariable($name,'Process')}
-$markers=@('localPlayerCompositionSdkTested','localPlayerCompositionSingleBaseTested','localPlayerCompositionOwnerTested','localPlayerCompositionDispatchTested','localPlayerCompositionPureSurfaceTested','deathmatchSpawnTested')
+$markers=@('localPlayerCompositionSdkTested','localPlayerCompositionSingleBaseTested','localPlayerCompositionOwnerTested','localPlayerCompositionDispatchTested','localPlayerProductionFactoryTested','deathmatchSpawnTested')
 $record=[ordered]@{schema='mta_local_player_composition_sdk_tests_v1';directory=$outputRoot;success=$false;recordedAt=[DateTimeOffset]::Now.ToString('o');
     sourceHashes=@();sourcesUnchanged=$true;generatedFixture=$null;results=@();failure=$null;scratchDirectory=$scratchRoot;scratchRemoved=$false;
-    scope='Production Deathmatch spawn methods with a registered SDK player and controlled client and engine services. Tests also cover model readback, player state, contact, animation and 59 pure omission probes.';
+    scope='Concrete production player through the borrowed factory, Deathmatch spawn, movement, pose and interactions with controlled engine services.';
     nativeEngineCodeExecuted=$false;gameLaunched=$false;gameAttached=$false;installationChanged=$false;completeCGameReady=$false;completePedReady=$false;fullMtaReady=$false;productionFactoryPublished=$false}
 foreach($marker in $markers){$record[$marker]=$false}
 function Sha([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
@@ -68,6 +68,7 @@ try {
     $productionSources=@('Client/game_de/CPedVitalsDE.cpp','Client/game_de/CPedMetadataDE.cpp','Client/game_de/CPedMutationDE.cpp','Client/game_de/CPedPhysicsDE.cpp','Client/game_de/CPedRotationDE.cpp','Client/game_de/CPedStateDE.cpp','Client/game_de/CPedFlagsDE.cpp','Client/game_de/CPedBehaviorDE.cpp','Client/game_de/CPedCombatDE.cpp','Client/game_de/CPedWeaponSelectionDE.cpp','Client/game_de/CPedPoseDE.cpp','Client/game_de/CPedWeaponStatsDE.cpp','Client/game_de/CPedWaterDE.cpp','Client/game_de/CPedOrientationDE.cpp','Client/game_de/CPedAreaDE.cpp','Client/game_de/CPedFireDE.cpp','Client/game_de/CPedCollisionDE.cpp','Client/game_de/CPedTasksDE.cpp','Client/game_de/CPedGogglesDE.cpp','Client/game_de/CPedVisibilityDE.cpp','Client/game_de/CPedOnScreenDE.cpp','Client/game_de/CPedGiveWeaponDE.cpp','Client/game_de/CPedClearWeaponDE.cpp','Client/game_de/CPedClothesDE.cpp','Client/game_de/CPedRebuildDE.cpp','Client/game_de/CPlayerPedMoveAnimDE.cpp','Client/game_de/CPedPooledDE.cpp','Client/game_de/CPoolsDE.cpp','Client/game_de/CPlayerPedCompositionDE.cpp')
     $productionSources+=@('Client/game_de/CAnimBlockDE.cpp','Client/game_de/CAnimBlockRequestDE.cpp','Client/game_de/CAnimManagerDE.cpp','Client/game_de/CAnimBlendStaticAssociationDE.cpp','Client/game_de/CKeyGenDE.cpp','Client/game_de/CStreamingDE.cpp','Client/game_de/CAnimBlendAssocGroupDE.cpp','Client/game_de/CAnimBlendAssociationDE.cpp','Client/game_de/CAnimBlendHierarchyDE.cpp','Client/game_de/CAnimBlendSequenceDE.cpp','Client/game_de/NativeClassicAnimationNameHash.cpp')
     $productionSources+=@('Client/game_de/CPedIntelligenceDE.cpp','Client/game_de/CTaskManagerDE.cpp','Client/game_de/CPlayerPedSpawnDE.cpp')
+    $productionSources+=@('Client/game_de/CPlayerInteractionDE.cpp','Client/game_de/CPlayerPoseDE.cpp','Client/game_de/CPlayerMotionDE.cpp')
     $sourceNames=$productionSources+@('Tests/definitive/LocalPlayerCompositionSdkTests.cpp','Tests/definitive/test_local_player_composition_sdk.ps1','Tests/definitive/Write-LocalPlayerCompositionFixture.ps1','Tests/definitive/Write-PedIntelligenceFixture.ps1',
         'Tests/definitive/Write-PedRebuildFixture.ps1','Tests/definitive/Write-PedClothesFixture.ps1','Tests/definitive/Write-PedClearWeaponFixture.ps1','Tests/definitive/Write-PedPoolRegistryFixture.ps1',
         'Client/sdk/game/CPlayerPed.h','Client/sdk/game/CGame.h','Client/sdk/game/CPools.h')
@@ -135,7 +136,7 @@ try {
         $exe=Join-Path $directory 'local_player_composition_sdk_tests.exe'
         $compileFlags=@()
         $importLibraries=@()
-        $expectedChecks=191
+        $expectedChecks=275
         if ($GameDeDll) {
             if ($architecture -ne 'x64') { throw 'The supplied Game DE module requires the x64 fixture.' }
             $module=(Resolve-Path -LiteralPath $GameDeDll).Path
@@ -147,13 +148,13 @@ try {
             $importLibraries=@($import)
             $expectedChecks+=7
         }
-        $arguments=$compileFlags+@('/nologo','/std:c++17','/EHsc','/W4','/WX','/O2','/MD','/DWIN32','/DNOMINMAX','/DWIN32_LEAN_AND_MEAN',
+        $arguments=$compileFlags+@('/nologo','/MP4','/std:c++17','/EHsc','/W4','/WX','/O2','/MD','/DWIN32','/DNOMINMAX','/DWIN32_LEAN_AND_MEAN',
             ('/I'+(Join-Path $taskRoot 'Shared/sdk')),('/I'+(Join-Path $taskRoot 'Client/sdk')),('/I'+$scratchRoot),
             (Join-Path $PSScriptRoot 'LocalPlayerCompositionSdkTests.cpp'))+@($productionSources|ForEach-Object{Join-Path $taskRoot $_})+
             @(('/Fo'+$scratchRoot+[IO.Path]::DirectorySeparatorChar),('/Fd'+(Join-Path $scratchRoot 'compiler.pdb')),('/Fe'+$exe),'/link','bcrypt.lib')+$importLibraries
         $result=[ordered]@{architecture=$architecture;environment=$environment;compile=$null;test=$null;checks=0;pointerBits=$null;executable=$exe;executableSha256=$null}
         $record.results+=@($result)
-        $result.compile=RunOwned $compiler $arguments $directory 'compile' 60000
+        $result.compile=RunOwned $compiler $arguments $directory 'compile' 120000
         if($result.compile.exitCode -ne 0 -or $result.compile.timedOut){throw "$architecture composition SDK compilation failed."}
         $result.executableSha256=Sha $exe
         $result.test=RunOwned $exe @() $directory 'test' 10000
@@ -164,7 +165,7 @@ try {
         $result['localPlayerCompositionSingleBaseTested']=$stdout.Contains('Actual local player composition single base fixture completed')
         $result['localPlayerCompositionOwnerTested']=$stdout.Contains('Actual local player composition owner admission fixture completed')
         $result['localPlayerCompositionDispatchTested']=$stdout.Contains('Actual local player composition inherited dispatch fixture completed')
-        $result['localPlayerCompositionPureSurfaceTested']=$stdout.Contains('All 58 local player SDK methods and one backend hook remain abstract')
+        $result['localPlayerProductionFactoryTested']=$stdout.Contains('Concrete production player registered, exercised and retired')
         $result['deathmatchSpawnTested']=$stdout.Contains('Deathmatch spawn packet exercised the registered DE player')
         $bits=if($architecture -eq 'x86'){32}else{64}
         if($result.test.exitCode -ne 0 -or $result.test.timedOut -or $result.checks -ne $expectedChecks -or $result.pointerBits -ne $bits){throw "$architecture composition SDK checks failed."}

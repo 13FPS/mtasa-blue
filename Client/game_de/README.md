@@ -5,12 +5,22 @@ MTA Core owns its loading, initialization, pulse, reset, shutdown and release
 through `CGameAdapterModule` and the versioned SDK `game/CGameAdapter.h`.
 The module provides no separate transport or script-host lifecycle.
 
-The actual SDK implementation is assembled in the still-abstract `CGameDE`:
-eight native timing getters, the existing owner's `CClockDE` and the complete
-four-method `CKeyGenDE`. Native DE CRC evidence and an address-matched classic
-SDK reference establish the hash behavior; no game function or new library is
-needed for hashing. Missing game subsystems remain pure virtual methods, so
-the factory cannot return an incomplete `CGame` as a playable backend.
+The shared `CGameDE` base implements timing, the native owner's `CClockDE`
+and MTA's four-method `CKeyGenDE`. The client classes `CGameClientServicesDE`
+and `CGameClientPresentationDE` implement every remaining virtual method.
+The adapter still returns null from `GetGameInterface()`. A live game needs
+qualified native providers for the session, its managers and the player.
+The production timing owner does not yet supply those providers. Connecting
+the x64 network module alone cannot enable gameplay.
+
+`CGameClientPresentationDE` asks the lifecycle owner to prepare the session's
+26 typed manager entries before consuming the Core presentation borrow.
+The game retains the concrete manager owners because Core and Deathmatch
+cache SDK pointers. A missing required service refuses the call. The nullable
+renderer, handling, vehicle audio and FX manager queries can return null.
+The environment provider must return an observed value for settings and
+writes, including gravity. The timing reader's shared gravity coefficient
+does not authorize a write.
 
 `CGameCameraAudioDE` adds the camera, audio engine and sound manager getters to
 the DE game. The session owner supplies the camera and audio engine and keeps
@@ -72,9 +82,9 @@ receipt identifies the generation and sequence Core accepted. When GTA reloads
 a save, the next mission script resumes that sequence in the same generation
 after the previous publisher thread exits.
 
-The player wrapper implements the methods declared directly by `CPlayerPed`.
-It still has 58 inherited SDK methods and a physics repair hook to implement.
-Each spawn operation checks the current actor and the version of its client
+The pool factory can construct `CPlayerPedCompositionDE` directly. It
+implements the complete SDK player surface and the physics repair hook.
+Spawn, motion, pose and interactions check the actor and version of its client
 claim across callbacks. Losing and reacquiring the same client address
 invalidates an in-progress operation. Entity selection supports registered
 peds and clearing the target. An unknown target cannot be reported as empty.
@@ -82,8 +92,18 @@ The player can report stable contact even when the object lacks a registered
 wrapper. A contact entity lookup requires a registered ped. The standing
 transition and movement state are independent of contact. Unfreezing keeps
 friction disabled at the static mass threshold.
-The retail owner must implement `NativePlayerSpawnAccess` to apply the
-landing flag, initial movement state, skin and resurrection operations.
+The retail owner must implement `NativePlayerSpawnAccess`,
+`NativePlayerMotionAccess`, `NativePlayerPoseAccess` and
+`NativePlayerInteractionAccess` for the same retained player token.
+Attachment and damage references carry their own registration identity.
+Bone Euler angles use degrees. The SDK returns IK wrappers by owning pointer,
+so `CPedIK` now has a virtual destructor. Rebuild consumers and providers
+together when updating the SDK.
+
+Run `pwsh -File Tests/definitive/test_local_player_composition_sdk.ps1 -GameDeDll <path-to-game_de.dll>`
+to exercise on-demand registration, Deathmatch packet dispatch, movement,
+rendering, IK ownership and interaction retirement with controlled native
+services. The adapter sample comes from the supplied x64 module.
 The player can retain its SDK weapon slots and ped sound service. Slot lookup
 checks the selected actor, and voice reset restores the type and ID captured
 from that actor when its sound service was bound.
@@ -123,8 +143,8 @@ for DE transition dispatch and pose tests. Run
 
 To exercise the getters offline, build the Release x64 Game DE target and run
 `python Tests/definitive/test_game_camera_audio_de.py "<Game DE object directory>"`
-from the repository root. The host links the normal production objects and
-supplies test receivers for the remaining abstract methods. Through the SDK
+from the repository root. The host links production objects, requires a
+concrete game and supplies controlled engine dependencies. Through the SDK
 getters it checks a rolled DE camera transition, a refused camera sample,
 world-sound cancellation, shadow resets and FOV application across two games
 with different Core profiles. It also checks player lookup, cross-owner camera
@@ -186,8 +206,7 @@ is retained until cleared. Both game backends share the jetpack weapon
 permission policy. Its storage starts disabled, matching the classic factory's
 `ZERO_ON_NEW` allocation and making that initialization explicit for both
 backends while preserving the classic member's size and alignment.
-Map/reset packets continue to select the allowed weapons. The game class remains
-abstract while the remaining native providers are unfinished.
+Map/reset packets continue to select the allowed weapons.
 
 The existing `IsCheatEnabled` and `SetCheatEnabled` SDK methods now cover MTA's
 four settable world properties: `hovercars`, `aircars`, `extrabunny` and
@@ -195,8 +214,10 @@ four settable world properties: `hovercars`, `aircars`, `extrabunny` and
 consumers establish each DE flag independently. Reads and single-byte atomic
 writes borrow the timing owner's admitted engine callback; unknown names return
 false and unavailable native access refuses explicitly. These persistent
-settings are not rewound at timing cleanup. The remaining cheat registry,
-`ResetCheats` and `PerformChecks` are still unfinished.
+settings persist across timing cleanup. `PerformChecks` compares all 19
+registry entries with the game's accepted settings. Any unreadable entry
+fails the check. `ResetCheats` requires a generation-bound reset followed
+by a complete readback. The live owner still lacks full registry coverage.
 
 Classic and DE also share the SDK's weapon-info slot selector: 47 standard
 wrappers and three eleven-slot skill rows. DE's actual `GetWeaponInfo` override

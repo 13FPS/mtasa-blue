@@ -24,4 +24,8 @@ public:
     virtual void ClearFlag(DWORD flag) = 0;
     virtual bool IsFlagSet(DWORD flag) = 0;
     virtual void RotateTorso(void* bone, LimbOrientation* orientation, bool flag) = 0;
+
+    // CPed::GetPedIK transfers ownership through std::unique_ptr<CPedIK>.
+    // Destroy the actual wrapper even when a session change rejects delivery.
+    virtual ~CPedIK() = default;
 };

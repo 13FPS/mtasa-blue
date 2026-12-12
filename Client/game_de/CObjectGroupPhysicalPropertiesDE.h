@@ -57,6 +57,10 @@ namespace mta::game_de
 
     protected:
         CObjectGroupPhysicalPropertiesDE(std::uint8_t group, NativeObjectGroupPropertiesAccess& owner);
+        // A successful game-wide reset clears the owner's original-value map.
+        // The next edit on this same cached wrapper must capture a new default.
+        void  AcknowledgeGroupReset() noexcept { modified = false; }
+        bool& ModificationFlag() noexcept { return modified; }
 
     private:
         const std::uint8_t                 group;

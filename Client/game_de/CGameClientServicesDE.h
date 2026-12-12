@@ -20,11 +20,13 @@ namespace mta::game_de
         CAnimManager*  GetAnimManager() override;
         CWorld*        GetWorld() override;
         CColStore*     GetCollisionStore() override;
+        CObjectGroupPhysicalProperties* GetObjectGroupPhysicalProperties(unsigned char group) override;
         CPools*        GetPools() const noexcept override;
         bool           InitLocalPlayer(CClientEntity* client) override;
 
     protected:
         void ResetModelTextureDictionaries() override;
+        void RestoreDefaultObjectGroupProperties() override;
 
         // Animation products must use this session's native manager and block
         // owner and retain a currently admitted generation before publication.
@@ -64,6 +66,9 @@ namespace mta::game_de
         bool             collisionStoreOperation = false;
         CAnimManagerDE*  animationManager = nullptr;
         bool             animationManagerOperation = false;
+        class ObjectGroupDirectory;
+        std::shared_ptr<ObjectGroupDirectory> objectGroups;
+        bool                                  objectGroupOperation = false;
     };
 
     using CGameClientPresentationDE = CGamePresentationPolicyMixinDE<CGameClientServicesDE>;

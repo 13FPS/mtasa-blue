@@ -416,7 +416,11 @@ namespace mta::game_de
         // The normal native menu request owns additional UI/loading effects.
         // Delegate it only through the explicit startup-frame owner; a state
         // write or an observation callback cannot impersonate that transaction.
+        // A menu callback may outlive its prepared game or replace it
+        // synchronously. An old receiver must never start the next session.
+        RequirePreparedServiceBinding("StartGame");
         RequireNativeWrite(NativeWrites().StartGame(), "StartGame");
+        RequirePreparedServiceBinding("StartGame");
     }
 
     void CGameDE::SetAsyncLoadingFromScript(bool enabled, bool forced)
@@ -503,6 +507,7 @@ namespace mta::game_de
 
     SystemState::Enum CGameDE::GetSystemState()
     {
+        RequirePreparedServiceBinding("GetSystemState");
         SystemState::Enum state;
         const auto        result = gameState.Read(state);
         // DE startup indices are not a portable enum contract. Unknown early
@@ -510,11 +515,13 @@ namespace mta::game_de
         // using an unproved cast or an old snapshot from another native state.
         if (result != Status::Ok)
             throw std::runtime_error("DE CGame system state unavailable (status " + std::to_string(static_cast<std::uint32_t>(result)) + ")");
+        RequirePreparedServiceBinding("GetSystemState");
         return state;
     }
 
     bool CGameDE::IsAtMenu()
     {
+        RequirePreparedServiceBinding("IsAtMenu");
         bool       visible;
         const auto result = gameState.ReadMenu(visible);
         // DE pause menus have a managed widget owner as well as the legacy
@@ -522,6 +529,7 @@ namespace mta::game_de
         // gameplay or chat paths by returning a guessed false menu state.
         if (result != Status::Ok)
             throw std::runtime_error("DE CGame menu state unavailable (status " + std::to_string(static_cast<std::uint32_t>(result)) + ")");
+        RequirePreparedServiceBinding("IsAtMenu");
         return visible;
     }
 
@@ -530,7 +538,9 @@ namespace mta::game_de
         // Use the same native generation and engine-thread owner as timing.
         // A scalar dispatcher request does not perform the additional native
         // frontend teardown and loading operations required by StartGame.
+        RequirePreparedServiceBinding("SetSystemState");
         RequireNativeWrite(NativeWrites().SetSystemState(state), "SetSystemState");
+        RequirePreparedServiceBinding("SetSystemState");
     }
 
     bool CGameDE::VerifySADataFileNames()

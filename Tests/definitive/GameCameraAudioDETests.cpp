@@ -3,17 +3,22 @@
 #include "../../Client/game_de/CGameSettingsDE.h"
 #include "../../Client/game_de/CAudioEngineDE.h"
 #include "../../Client/game_de/CCameraTransitionDE.h"
+#include "../../Client/game_de/CObjectGroupPhysicalPropertiesDE.h"
 #include "../../Client/game_de/CPoolsDE.h"
 #include "../../Client/game_de/CModelInfoRequestDE.h"
 #include "../../Client/game_de/CModelInfoCJDE.h"
 #include "../../Client/game_de/NativeModelBackingReferenceController.h"
 #include "../../Client/game_de/CModelInfoFlagResetDE.h"
+#include "../../Client/game_de/NativeObjectGroupPropertiesProfile.h"
+#include "../../Client/game_de/NativeObjectGroupResourceAccess.h"
 #include "../../Client/game_de/CStreamingDE.h"
 #include "../../Client/game_de/CAnimManagerDE.h"
 #include "../../Client/game_de/CWorldSessionDE.h"
 #include "../../Client/game_de/NativeCollisionStoreAccess.h"
 #include <CMatrix.h>
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -31,6 +36,7 @@ extern "C" __declspec(dllimport) bool                         CanUseObjectModel(
 extern "C" __declspec(dllimport) bool                         CanUseVehicleModel(CGame* game, DWORD model);
 extern "C" __declspec(dllimport) bool                         ModelMetadataMatches(CGame* game, DWORD model, MtaGame::ModelKind kind);
 extern "C" __declspec(dllimport) bool                         CheckLuaPedCatalog(CGame* game, bool includeCustom, const unsigned* expected, std::size_t count);
+extern "C" __declspec(dllimport) bool                         CheckLuaObjectGroups(CGame* game, bool available);
 extern "C" __declspec(dllimport) bool                         CheckModelVisibleTime(CGame* game, DWORD id, int expectedOn, int expectedOff);
 extern "C" __declspec(dllimport) bool                         ReadClientModelBounds(CGame* game, DWORD model, CBoundingBox* output);
 extern "C" __declspec(dllimport) MtaGame::CLocalPlayerPool* FindSelectedPool(CPools* pools);
@@ -41,6 +47,20 @@ extern "C" __declspec(dllimport) bool                       ProbeClientPedGround
 namespace
 {
     unsigned checks = 0;
+
+    std::uint32_t ObjectGroupFloatBits(float value)
+    {
+        std::uint32_t bits{};
+        std::memcpy(&bits, &value, sizeof(bits));
+        return bits;
+    }
+
+    float ObjectGroupFloatFromBits(std::uint32_t bits)
+    {
+        float value{};
+        std::memcpy(&value, &bits, sizeof(value));
+        return value;
+    }
 
     void Check(bool passed, const char* message)
     {
@@ -136,9 +156,16 @@ namespace
 #include "Store.generated.inl"
     };
 
-    class Access final : public NativeGameTimingAccess, public NativeClockAccess, public NativeModelTextureDictionaryAccess, public NativeCollisionStoreAccess
+    class Access final : public NativeGameTimingAccess,
+                         public NativeClockAccess,
+                         public NativeModelTextureDictionaryAccess,
+                         public NativeCollisionStoreAccess,
+                         public NativeObjectGroupResourceAccess
     {
     public:
+        using ObjectGroupRow = std::array<std::uint32_t, static_cast<std::size_t>(NativeObjectGroupProperty::Count)>;
+        static constexpr std::size_t ObjectGroupCount = NativeObjectGroupPropertiesProfile::BuiltinRows;
+
         CollisionStore        collisions, otherCollisions;
         CColStore*            selectedStore{};
         std::function<void()> onStore;
@@ -254,7 +281,27 @@ namespace
         }
         ClockResult ValidateConstructorServices(const NativeGameConstructorServices& supplied) noexcept override
         {
+            ++bindingChecks;
             return supplied.Same(current) ? ClockResult::Ok : ClockResult::OwnerConflict;
+        }
+        unsigned          bindingChecks{}, startupCalls{}, stateWrites{};
+        bool              retireDuringDispatch{};
+        ClockResult       startupResult = ClockResult::Ok;
+        SystemState::Enum requestedState{};
+        ClockResult       StartGame() noexcept override
+        {
+            ++startupCalls;
+            if (retireDuringDispatch)
+                ++current.generation;
+            return startupResult;
+        }
+        ClockResult SetSystemState(SystemState::Enum value) noexcept override
+        {
+            ++stateWrites;
+            requestedState = value;
+            if (retireDuringDispatch)
+                ++current.generation;
+            return ClockResult::Ok;
         }
         ClockResult CheckPedPoolAccess() noexcept override { return ClockResult::Ok; }
         ClockResult RestoreAllModelObjectPropertiesGroups() noexcept override
@@ -265,10 +312,212 @@ namespace
         ClockResult RestoreAllObjectGroupProperties() noexcept override
         {
             ++propertyResets;
+            ++objectGroupBulkResets;
             if (retireDuringPropertyReset)
                 ++current.generation;
-            return propertyResetStatus;
+            if (propertyResetStatus != ClockResult::Ok)
+                return propertyResetStatus;
+
+            // Model a retained reset journal: a rejected bulk operation can
+            // leave an applied group prefix for the next explicit retry.
+            if (!objectGroupBulkInProgress)
+            {
+                objectGroupBulkInProgress = true;
+                for (std::size_t group = 0; group != ObjectGroupCount; ++group)
+                    objectGroupResetAcknowledged[group] = false;
+            }
+            unsigned restoredGroups = 0;
+            for (std::size_t group = 0; group != ObjectGroupCount; ++group)
+            {
+                if (!objectGroupOriginalPresent[group] || objectGroupResetAcknowledged[group])
+                    continue;
+                objectGroupRows[group] = objectGroupOriginalRows[group];
+                objectGroupEffects[group] = objectGroupOriginalEffects[group];
+                objectGroupResetAcknowledged[group] = true;
+                ++restoredGroups;
+                if (objectGroupRefuseBulkAfterGroups > 0 && restoredGroups >= static_cast<unsigned>(objectGroupRefuseBulkAfterGroups))
+                {
+                    objectGroupRefuseBulkAfterGroups = 0;
+                    return ClockResult::Busy;
+                }
+            }
+            objectGroupOriginalPresent.fill(false);
+            objectGroupResetAcknowledged.fill(false);
+            objectGroupBulkInProgress = false;
+            return ClockResult::Ok;
         }
+        ClockResult HasOriginalObjectGroupProperties(std::uint8_t group, bool& retained) noexcept override
+        {
+            ++objectGroupConstructionReads;
+            if (group >= ObjectGroupCount)
+                return ClockResult::InvalidArgument;
+            if (objectGroupConstructionBusyOnce)
+            {
+                objectGroupConstructionBusyOnce = false;
+                return ClockResult::Busy;
+            }
+            retained = objectGroupOriginalPresent[group];
+            return ClockResult::Ok;
+        }
+        ClockResult ReadObjectGroupProperty(std::uint8_t group, NativeObjectGroupProperty field, float& value) noexcept override
+        {
+            ++objectGroupScalarReads;
+            if (group >= ObjectGroupCount || field != NativeObjectGroupProperty::Mass)
+                return ClockResult::InvalidArgument;
+            value = ObjectGroupFloatFromBits(objectGroupRows[group][static_cast<std::size_t>(field)]);
+            if (objectGroupRetireDuringRead)
+            {
+                objectGroupRetireDuringRead = false;
+                ++current.generation;
+            }
+            if (auto callback = std::exchange(onObjectGroupRead, {}))
+                callback();
+            return objectGroupReadStatus;
+        }
+        ClockResult SetObjectGroupProperty(std::uint8_t group, NativeObjectGroupProperty field, float value, bool& modified) noexcept override
+        {
+            ++objectGroupScalarWrites;
+            if (group >= ObjectGroupCount || field != NativeObjectGroupProperty::Mass)
+                return ClockResult::InvalidArgument;
+            const auto index = static_cast<std::size_t>(field);
+            const auto before = ObjectGroupFloatFromBits(objectGroupRows[group][index]);
+            if (std::fabs(before - value) < 0.0001f)
+                return ClockResult::Ok;
+            if (modified && !objectGroupOriginalPresent[group])
+                return ClockResult::RestoreFailure;
+            if (!modified)
+            {
+                CaptureObjectGroupOriginal(group);
+                modified = true;
+            }
+            objectGroupResetAcknowledged[group] = false;
+            objectGroupRows[group][index] = ObjectGroupFloatBits(value);
+            return ClockResult::Ok;
+        }
+        ClockResult RestoreObjectGroupProperties(std::uint8_t group, bool& modified) noexcept override
+        {
+            if (group >= ObjectGroupCount)
+                return ClockResult::InvalidArgument;
+            if (!modified)
+                return ClockResult::Ok;
+            if (!objectGroupOriginalPresent[group])
+                return ClockResult::RestoreFailure;
+            objectGroupRows[group] = objectGroupOriginalRows[group];
+            objectGroupEffects[group] = objectGroupOriginalEffects[group];
+            objectGroupResetAcknowledged[group] = true;
+            modified = false;
+            return ClockResult::Ok;
+        }
+        ClockResult ReadObjectGroupPropertyRaw(std::uint8_t group, NativeObjectGroupProperty field, std::uint32_t& value) noexcept override
+        {
+            ++objectGroupRawReads;
+            if (group >= ObjectGroupCount || field != NativeObjectGroupProperty::CollisionDamageEffect)
+                return ClockResult::InvalidArgument;
+            value = objectGroupRows[group][static_cast<std::size_t>(field)] & 0xffu;
+            return ClockResult::Ok;
+        }
+        ClockResult SetObjectGroupPropertyRaw(std::uint8_t group, NativeObjectGroupProperty field, std::uint32_t value, bool& modified) noexcept override
+        {
+            ++objectGroupRawWrites;
+            if (group >= ObjectGroupCount || field != NativeObjectGroupProperty::CollisionDamageEffect || value > 0xffu)
+                return ClockResult::InvalidArgument;
+            const auto index = static_cast<std::size_t>(field);
+            if ((objectGroupRows[group][index] & 0xffu) == value)
+                return ClockResult::Ok;
+            if (modified && !objectGroupOriginalPresent[group])
+                return ClockResult::RestoreFailure;
+            if (!modified)
+            {
+                CaptureObjectGroupOriginal(group);
+                modified = true;
+            }
+            objectGroupResetAcknowledged[group] = false;
+            objectGroupRows[group][index] = value;
+            return ClockResult::Ok;
+        }
+        ClockResult ReadObjectGroupVector(std::uint8_t group, NativeObjectGroupProperty first, NativeObjectGroupVectorBits& value) noexcept override
+        {
+            ++objectGroupVectorReads;
+            if (group >= ObjectGroupCount || first != NativeObjectGroupProperty::FxOffsetX)
+                return ClockResult::InvalidArgument;
+            const auto index = static_cast<std::size_t>(first);
+            std::copy_n(objectGroupRows[group].begin() + index, value.size(), value.begin());
+            return ClockResult::Ok;
+        }
+        ClockResult SetObjectGroupVector(std::uint8_t group, NativeObjectGroupProperty first, const NativeObjectGroupVectorBits& value,
+                                         bool& modified) noexcept override
+        {
+            ++objectGroupVectorWrites;
+            if (group >= ObjectGroupCount || first != NativeObjectGroupProperty::FxOffsetX)
+                return ClockResult::InvalidArgument;
+            const auto    index = static_cast<std::size_t>(first);
+            const CVector before(ObjectGroupFloatFromBits(objectGroupRows[group][index]), ObjectGroupFloatFromBits(objectGroupRows[group][index + 1]),
+                                 ObjectGroupFloatFromBits(objectGroupRows[group][index + 2]));
+            const CVector desired(ObjectGroupFloatFromBits(value[0]), ObjectGroupFloatFromBits(value[1]), ObjectGroupFloatFromBits(value[2]));
+            if (before == desired)
+                return ClockResult::Ok;
+            if (modified && !objectGroupOriginalPresent[group])
+                return ClockResult::RestoreFailure;
+            if (!modified)
+            {
+                CaptureObjectGroupOriginal(group);
+                modified = true;
+            }
+            objectGroupResetAcknowledged[group] = false;
+            std::copy(value.begin(), value.end(), objectGroupRows[group].begin() + index);
+            return ClockResult::Ok;
+        }
+        ClockResult GetObjectGroupInterface(std::uint64_t generation, std::uint8_t group, CObjectGroupPhysicalPropertiesSAInterface*& tag) noexcept override
+        {
+            ++objectGroupTagReads;
+            if (!generation || generation != current.generation)
+                return ClockResult::OwnerConflict;
+            if (group >= ObjectGroupCount)
+                return ClockResult::InvalidArgument;
+            tag = reinterpret_cast<CObjectGroupPhysicalPropertiesSAInterface*>(&objectGroupTags[group]);
+            if (auto callback = std::exchange(onObjectGroupTag, {}))
+                callback();
+            return ClockResult::Ok;
+        }
+        ClockResult ChangeObjectGroupEffect(std::uint64_t generation, std::uint8_t group, CFxSystemBPSAInterface* blueprint, bool& modified,
+                                            bool& accepted) noexcept override
+        {
+            ++objectGroupEffectCalls;
+            accepted = false;
+            if (!generation || generation != current.generation)
+                return ClockResult::OwnerConflict;
+            if (group >= ObjectGroupCount)
+                return ClockResult::InvalidArgument;
+            if (blueprint && blueprint != objectGroupExpectedBlueprint)
+                return ClockResult::Ok;
+            if (blueprint != objectGroupEffects[group])
+            {
+                if (modified && !objectGroupOriginalPresent[group])
+                    return ClockResult::RestoreFailure;
+                if (!modified)
+                {
+                    CaptureObjectGroupOriginal(group);
+                    modified = true;
+                }
+                objectGroupResetAcknowledged[group] = false;
+                objectGroupEffects[group] = blueprint;
+            }
+            accepted = true;
+            return ClockResult::Ok;
+        }
+        void CaptureObjectGroupOriginal(std::uint8_t group) noexcept
+        {
+            if (!objectGroupOriginalPresent[group])
+            {
+                objectGroupOriginalRows[group] = objectGroupRows[group];
+                objectGroupOriginalEffects[group] = objectGroupEffects[group];
+                objectGroupOriginalPresent[group] = true;
+            }
+        }
+        struct ObjectGroupTagStorage
+        {
+            std::uintptr_t words[2]{};
+        };
         ClockResult ReadModelInterface(std::uint32_t slot, std::uintptr_t& out) noexcept override
         {
             ++modelReads;
@@ -374,6 +623,20 @@ namespace
         unsigned                      assignmentResets = 0, propertyResets = 0;
         bool                          retireDuringPropertyReset = false;
         ClockResult                   propertyResetStatus = ClockResult::Ok;
+        std::array<ObjectGroupRow, ObjectGroupCount>          objectGroupRows{};
+        std::array<ObjectGroupRow, ObjectGroupCount>          objectGroupOriginalRows{};
+        std::array<bool, ObjectGroupCount>                    objectGroupOriginalPresent{};
+        std::array<bool, ObjectGroupCount>                    objectGroupResetAcknowledged{};
+        std::array<CFxSystemBPSAInterface*, ObjectGroupCount> objectGroupEffects{}, objectGroupOriginalEffects{};
+        std::array<ObjectGroupTagStorage, ObjectGroupCount>   objectGroupTags{};
+        CFxSystemBPSAInterface*                               objectGroupExpectedBlueprint{};
+        unsigned    objectGroupConstructionReads{}, objectGroupScalarReads{}, objectGroupScalarWrites{}, objectGroupRawReads{}, objectGroupRawWrites{};
+        unsigned    objectGroupVectorReads{}, objectGroupVectorWrites{}, objectGroupTagReads{}, objectGroupEffectCalls{};
+        unsigned    objectGroupBulkResets{};
+        bool        objectGroupConstructionBusyOnce{}, objectGroupBulkInProgress{}, objectGroupRetireDuringRead{};
+        unsigned    objectGroupRefuseBulkAfterGroups{};
+        ClockResult objectGroupReadStatus = ClockResult::Ok;
+        std::function<void()>         onObjectGroupRead, onObjectGroupTag;
         unsigned                      localPedLookups = 0;
         bool                          retireDuringLookup = false;
         bool                          retireDuringModelRead = false;
@@ -467,7 +730,8 @@ namespace
         using CGameDE::BindModelInfoFactory;
         using CGameDE::BindModelInfoStore;
         using CGameDE::BindStockPlayerModels;
-        using CGameObjectGroupResetDE::RestoreDefaultObjectGroupProperties;
+        CFxManager* GetFxManager() override { return nullptr; }
+        using CGameClientServicesDE::RestoreDefaultObjectGroupProperties;
         using CGameObjectGroupResetDE::RestoreObjectModelGroups;
         std::uint32_t fileCount = 2, firstTxd = 2;
         unsigned      fileCountReads{}, changeOnFileCountRead{};
@@ -1022,6 +1286,138 @@ namespace
                   !sdk.IsUnsafeResolution(800, 600),
               "a destroyed game window published its previous monitor's modes");
     }
+
+    void CheckObjectGroups()
+    {
+        Access                             owner;
+        CClockDE                           clock(owner);
+        const NativeGameTimingReader       timing;
+        const NativeStreamingFileIdsReader streaming;
+        const NativeGameStateReader        state;
+        Pools                              pools(owner);
+        Transition                         transition;
+        Camera                             camera(pools, owner, transition);
+        SoundManager                       soundManager;
+        Audio                              audio(soundManager);
+        Profile                            profile(false, false, 90.f);
+        Settings                           settings(profile);
+
+        NativeGameConstructorServices services;
+        services.generation = 31;
+        services.clock = &clock;
+        services.stats = reinterpret_cast<CStats*>(&owner);
+        services.playerInfo = reinterpret_cast<CPlayerInfo*>(&owner);
+        services.wanted = reinterpret_cast<CWanted*>(&owner);
+        services.ropes = reinterpret_cast<CRopes*>(&owner);
+        services.weather = reinterpret_cast<CWeather*>(&owner);
+        services.weaponManager = reinterpret_cast<CWeaponStatManager*>(&owner);
+        services.weapons.fill(reinterpret_cast<CWeaponInfo*>(&owner));
+        owner.current = services;
+
+        // The fixture keeps one first row and one untouched row so reset retry
+        // can prove both its accepted prefix and its remaining original.
+        using Property = NativeObjectGroupProperty;
+        auto& firstRow = owner.objectGroupRows[0];
+        auto& nextRow = owner.objectGroupRows[1];
+        firstRow[static_cast<std::size_t>(Property::Mass)] = ObjectGroupFloatBits(10.f);
+        firstRow[static_cast<std::size_t>(Property::CollisionDamageEffect)] = ObjectGroupPhysicalProperties::NO_EFFECT;
+        firstRow[static_cast<std::size_t>(Property::FxOffsetX)] = ObjectGroupFloatBits(0.f);
+        firstRow[static_cast<std::size_t>(Property::FxOffsetY)] = ObjectGroupFloatBits(0.f);
+        firstRow[static_cast<std::size_t>(Property::FxOffsetZ)] = ObjectGroupFloatBits(0.f);
+        nextRow[static_cast<std::size_t>(Property::Mass)] = ObjectGroupFloatBits(20.f);
+
+        Game  game(settings, camera, audio, timing, clock, owner, streaming, state, services);
+        auto& sdk = static_cast<CGame&>(game);
+
+        owner.objectGroupConstructionBusyOnce = true;
+        const auto constructionReads = owner.objectGroupConstructionReads;
+        Check(Refused([&] { (void)sdk.GetObjectGroupPhysicalProperties(0); }) && owner.objectGroupConstructionReads == constructionReads + 1,
+              "a refused row construction published a partial group wrapper");
+        auto* group = sdk.GetObjectGroupPhysicalProperties(0);
+        Check(group && group->GetGroup() == 0 && owner.objectGroupConstructionReads == constructionReads + 2,
+              "a failed group wrapper construction could not retry cleanly");
+        const auto repeatedReads = owner.objectGroupConstructionReads;
+        Check(sdk.GetObjectGroupPhysicalProperties(0) == group && owner.objectGroupConstructionReads == repeatedReads + 1,
+              "the prepared game did not return its cached group pointer");
+
+        const auto unsupportedReads = owner.objectGroupConstructionReads;
+        Check(!sdk.GetObjectGroupPhysicalProperties(5) && !sdk.GetObjectGroupPhysicalProperties(255) && owner.objectGroupConstructionReads == unsupportedReads,
+              "dynamic or out-of-range groups reached the native owner");
+
+        bool reentryRejected = false;
+        owner.onObjectGroupTag = [&] { reentryRejected = Refused([&] { (void)sdk.GetObjectGroupPhysicalProperties(1); }); };
+        auto* tag = group->GetInterface();
+        Check(tag && reentryRejected && owner.objectGroupTagReads == 1, "object-group interface lookup exposed a reentrant directory mutation");
+        Check(group->GetInterface() == tag && owner.objectGroupTagReads == 2, "the group interface was not a stable opaque session tag");
+
+        Check(group->GetMass() == 10.f, "group mass read missed the selected builtin row");
+        group->SetMass(12.5f);
+        Check(group->GetMass() == 12.5f && owner.objectGroupOriginalPresent[0] &&
+                  owner.objectGroupOriginalRows[0][static_cast<std::size_t>(Property::Mass)] == ObjectGroupFloatBits(10.f),
+              "mass editing did not retain the first row value");
+        group->SetCollisionDamageEffect(ObjectGroupPhysicalProperties::BREAKABLE);
+        Check(group->GetCollisionDamageEffect() == ObjectGroupPhysicalProperties::BREAKABLE && owner.objectGroupRawWrites == 1,
+              "raw damage-effect dispatch changed the wrong property");
+        group->SetFxOffset(CVector(1.f, 2.f, 3.f));
+        Check(group->GetFxOffset() == CVector(1.f, 2.f, 3.f) && owner.objectGroupVectorWrites == 1, "vector property dispatch lost a component");
+
+        int blueprintStorage{}, foreignBlueprintStorage{};
+        owner.objectGroupExpectedBlueprint = reinterpret_cast<CFxSystemBPSAInterface*>(&blueprintStorage);
+        auto* foreignBlueprint = reinterpret_cast<CFxSystemBPSAInterface*>(&foreignBlueprintStorage);
+        Check(group->SetFxParticleSystem(owner.objectGroupExpectedBlueprint) && owner.objectGroupEffects[0] == owner.objectGroupExpectedBlueprint &&
+                  owner.objectGroupEffectCalls == 1,
+              "a qualified FX blueprint was not forwarded to the session resource owner");
+        Check(!group->SetFxParticleSystem(foreignBlueprint) && owner.objectGroupEffects[0] == owner.objectGroupExpectedBlueprint &&
+                  owner.objectGroupEffectCalls == 2,
+              "an unqualified FX blueprint replaced the retained resource");
+        group->RemoveFxParticleSystem();
+        Check(!owner.objectGroupEffects[0] && owner.objectGroupEffectCalls == 3, "FX removal did not use the resource owner's null-blueprint path");
+
+        auto* nextGroup = sdk.GetObjectGroupPhysicalProperties(1);
+        Check(nextGroup && nextGroup->GetMass() == 20.f, "second builtin row was not independently addressable");
+        nextGroup->SetMass(30.f);
+        owner.objectGroupRefuseBulkAfterGroups = 1;
+        const auto bulkResets = owner.objectGroupBulkResets;
+        Check(Refused([&] { game.RestoreDefaultObjectGroupProperties(); }) && owner.objectGroupBulkResets == bulkResets + 1 && group->GetMass() == 10.f &&
+                  nextGroup->GetMass() == 30.f && owner.objectGroupOriginalPresent[0] && owner.objectGroupOriginalPresent[1],
+              "a refused bulk reset lost its accepted prefix or remaining original");
+        game.RestoreDefaultObjectGroupProperties();
+        Check(owner.objectGroupBulkResets == bulkResets + 2 && group->GetMass() == 10.f && nextGroup->GetMass() == 20.f &&
+                  !owner.objectGroupOriginalPresent[0] && !owner.objectGroupOriginalPresent[1],
+              "bulk-reset retry did not finish and release the group originals");
+
+        // After a successful game-wide reset the same cached SDK wrapper must
+        // be allowed to start a new edit journal at the newly restored value.
+        group->SetMass(8.f);
+        Check(group->GetMass() == 8.f && owner.objectGroupOriginalPresent[0] &&
+                  owner.objectGroupOriginalRows[0][static_cast<std::size_t>(Property::Mass)] == ObjectGroupFloatBits(10.f),
+              "the cached wrapper kept its pre-reset modified flag");
+        group->RestoreDefault();
+        group->SetMass(9.f);
+        group->RestoreDefault();
+        Check(group->GetMass() == 10.f && owner.objectGroupOriginalPresent[0], "single-row restore did not retain the first default for a subsequent edit");
+        game.RestoreDefaultObjectGroupProperties();
+
+        const auto staleGeneration = owner.current.generation;
+        auto       renewedServices = services;
+        ++renewedServices.generation;
+        owner.current = renewedServices;
+        Game       renewed(settings, camera, audio, timing, clock, owner, streaming, state, renewedServices);
+        const auto readsBeforeStale = owner.objectGroupScalarReads;
+        Check(Refused([&] { (void)group->GetMass(); }) && owner.objectGroupScalarReads == readsBeforeStale,
+              "a cached wrapper from the retired game reached the native row");
+        auto* renewedGroup = renewed.GetObjectGroupPhysicalProperties(0);
+        Check(renewedGroup && renewedGroup != group, "a new game inherited the previous group's cached wrapper");
+
+        owner.objectGroupRetireDuringRead = true;
+        const auto readsBeforeRetirement = owner.objectGroupScalarReads;
+        Check(Refused([&] { (void)renewedGroup->GetMass(); }) && owner.objectGroupScalarReads == readsBeforeRetirement + 1 &&
+                  owner.current.generation == staleGeneration + 2,
+              "a generation retired during a mass read but its value was accepted");
+        const auto readsAfterRetirement = owner.objectGroupScalarReads;
+        Check(Refused([&] { (void)renewedGroup->GetMass(); }) && owner.objectGroupScalarReads == readsAfterRetirement,
+              "a cached group wrapper remained usable after its generation retired");
+    }
 }
 
 int main(int argc, char** argv)
@@ -1045,6 +1441,9 @@ int main(int argc, char** argv)
         Game     first(settings, camera, audio, timing, clock, owner, streaming, state);
         CGame&   game = first;
 
+        const auto coldGroupLookups = owner.objectGroupConstructionReads;
+        Check(Refused([&] { (void)game.GetObjectGroupPhysicalProperties(0); }) && owner.objectGroupConstructionReads == coldGroupLookups,
+              "an unprepared game published an object-group wrapper");
         Check(game.GetCamera() == &camera && game.GetAudioEngine() == &audio && game.GetAESoundManager() == &manager, "wrong initial provider");
         Check(game.GetClock() == &clock && game.GetGameVersion() == VERSION_DE, "wrong underlying game");
         Check(game.GetPools() == &pools && game.GetPools()->GetPedCount() == 0, "game lost its camera's pool registry");
@@ -1150,6 +1549,33 @@ int main(int argc, char** argv)
         services.weaponManager = static_cast<CWeaponStatManager*>(identity);
         services.weapons.fill(static_cast<CWeaponInfo*>(identity));
 
+        CheckObjectGroups();
+        {
+            Game   menu(settings, camera, audio, timing, clock, owner, streaming, state, services);
+            CGame& sdk = menu;
+            Check(CheckLuaObjectGroups(&sdk, true), "Lua failed to edit, read or restore a group through the prepared game");
+            Check(CheckLuaObjectGroups(nullptr, false), "Lua accepted a request without a game");
+            sdk.SetSystemState(SystemState::GS_FRONTEND);
+            Check(owner.stateWrites == 1 && owner.requestedState == SystemState::GS_FRONTEND && !owner.startupCalls,
+                  "system state was confused with frontend launch");
+            owner.startupResult = ClockResult::NotInitialized;
+            Check(Refused([&] { sdk.StartGame(); }) && owner.startupCalls == 1, "an unavailable startup service succeeded or replayed");
+            owner.startupResult = ClockResult::Ok;
+            owner.retireDuringDispatch = true;
+            Check(Refused([&] { sdk.StartGame(); }) && owner.startupCalls == 2, "launch acknowledged a replacement game");
+            Check(Refused([&] { sdk.StartGame(); }) && Refused([&] { sdk.SetSystemState(SystemState::GS_FRONTEND); }) && owner.startupCalls == 2 &&
+                      owner.stateWrites == 1,
+                  "retired menu dispatched to a replacement game");
+            const auto before = owner.bindingChecks;
+            Check(Refused([&] { sdk.GetSystemState(); }) && Refused([&] { sdk.IsAtMenu(); }) && owner.bindingChecks == before + 2,
+                  "retired menu read through an unvalidated binding");
+            Check(CheckLuaObjectGroups(&sdk, false), "an expired Lua group leaked a result or exception");
+
+            Game replacement(settings, camera, audio, timing, clock, owner, streaming, state, services);
+            Check(Refused([&] { replacement.SetSystemState(SystemState::GS_FRONTEND); }) && owner.stateWrites == 2,
+                  "state change acknowledged a replacement game");
+            owner.retireDuringDispatch = false;
+        }
         Game   prepared(settings, camera, audio, timing, clock, owner, streaming, state, services);
         CGame& bound = prepared;
         prepared.RestoreObjectModelGroups();

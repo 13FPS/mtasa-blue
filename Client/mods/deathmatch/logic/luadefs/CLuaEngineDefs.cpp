@@ -2130,7 +2130,17 @@ std::unordered_map<ObjectGroupPhysicalProperties::Modifiable, std::function<void
      [](CObjectGroupPhysicalProperties* pGroup, CVector vecValue) { pGroup->SetBreakVelocity(vecValue); }},
 };
 
+// A game session can disappear between looking up a group and using
+// the returned receiver. Preserve argument errors, but return the Lua
+// failure value when the SDK cannot perform a valid request.
+static int ObjectGroupUnavailable(lua_State* luaVM)
+{
+    lua_pushboolean(luaVM, false);
+    return 1;
+}
+
 int CLuaEngineDefs::EngineSetObjectGroupPhysicalProperty(lua_State* luaVM)
+try
 {
     //  bool engineSetObjectGroupPhysicalProperty ( int groupID, string property, ...)
     int                                       iGivenGroup;
@@ -2149,6 +2159,8 @@ int CLuaEngineDefs::EngineSetObjectGroupPhysicalProperty(lua_State* luaVM)
         return luaL_error(luaVM, argStream.GetFullErrorMessage());
     }
 
+    if (!g_pGame)
+        return ObjectGroupUnavailable(luaVM);
     auto pGroup = g_pGame->GetObjectGroupPhysicalProperties(static_cast<unsigned char>(iGivenGroup));
     if (!pGroup)
     {
@@ -2269,13 +2281,18 @@ int CLuaEngineDefs::EngineSetObjectGroupPhysicalProperty(lua_State* luaVM)
                 if (argStream.HasErrors())
                     break;
 
-                if (!g_pGame->GetFxManager()->IsValidFxSystemBlueprintName(sName))
+                auto* fxManager = g_pGame->GetFxManager();
+                if (!fxManager)
+                    return ObjectGroupUnavailable(luaVM);
+                if (!fxManager->IsValidFxSystemBlueprintName(sName))
                 {
                     argStream.SetCustomError("Expected valid fx system name at argument 3");
                     break;
                 }
 
-                CFxSystemBPSAInterface* pBlueprint = g_pGame->GetFxManager()->GetFxSystemBlueprintByName(sName);
+                CFxSystemBPSAInterface* pBlueprint = fxManager->GetFxSystemBlueprintByName(sName);
+                if (!pBlueprint)
+                    return ObjectGroupUnavailable(luaVM);
                 if (pGroup->SetFxParticleSystem(pBlueprint))
                 {
                     lua_pushboolean(luaVM, true);
@@ -2291,6 +2308,10 @@ int CLuaEngineDefs::EngineSetObjectGroupPhysicalProperty(lua_State* luaVM)
     }
 
     return luaL_error(luaVM, argStream.GetFullErrorMessage());
+}
+catch (const std::runtime_error&)
+{
+    return ObjectGroupUnavailable(luaVM);
 }
 
 std::unordered_map<ObjectGroupPhysicalProperties::Modifiable, std::function<float(CObjectGroupPhysicalProperties*)>> g_GroupPropertiesGettersFloat{
@@ -2315,6 +2336,7 @@ std::unordered_map<ObjectGroupPhysicalProperties::Modifiable, std::function<CVec
     {ObjectGroupPhysicalProperties::Modifiable::BREAKVELOCITY, [](CObjectGroupPhysicalProperties* pGroup) { return pGroup->GetBreakVelocity(); }},
 };
 int CLuaEngineDefs::EngineGetObjectGroupPhysicalProperty(lua_State* luaVM)
+try
 {
     //  bool engineGetObjectGroupPhysicalProperty ( int groupID, string property )
     int                                       iGivenGroup;
@@ -2333,6 +2355,8 @@ int CLuaEngineDefs::EngineGetObjectGroupPhysicalProperty(lua_State* luaVM)
         return luaL_error(luaVM, argStream.GetFullErrorMessage());
     }
 
+    if (!g_pGame)
+        return ObjectGroupUnavailable(luaVM);
     auto pGroup = g_pGame->GetObjectGroupPhysicalProperties(static_cast<unsigned char>(iGivenGroup));
     if (!pGroup)
     {
@@ -2416,8 +2440,13 @@ int CLuaEngineDefs::EngineGetObjectGroupPhysicalProperty(lua_State* luaVM)
 
     return luaL_error(luaVM, argStream.GetFullErrorMessage());
 }
+catch (const std::runtime_error&)
+{
+    return ObjectGroupUnavailable(luaVM);
+}
 
 int CLuaEngineDefs::EngineRestoreObjectGroupPhysicalProperties(lua_State* luaVM)
+try
 {
     //  bool engineRestoreObjectGroupPhysicalProperties ( int groupID )
     int iGivenGroup;
@@ -2434,6 +2463,8 @@ int CLuaEngineDefs::EngineRestoreObjectGroupPhysicalProperties(lua_State* luaVM)
         return luaL_error(luaVM, argStream.GetFullErrorMessage());
     }
 
+    if (!g_pGame)
+        return ObjectGroupUnavailable(luaVM);
     auto pGroup = g_pGame->GetObjectGroupPhysicalProperties(static_cast<unsigned char>(iGivenGroup));
     if (!pGroup)
     {
@@ -2444,6 +2475,10 @@ int CLuaEngineDefs::EngineRestoreObjectGroupPhysicalProperties(lua_State* luaVM)
     pGroup->RestoreDefault();
     lua_pushboolean(luaVM, true);
     return 1;
+}
+catch (const std::runtime_error&)
+{
+    return ObjectGroupUnavailable(luaVM);
 }
 
 uint CLuaEngineDefs::EngineGetModelFlags(uint uiModelId)

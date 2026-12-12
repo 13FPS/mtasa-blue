@@ -75,7 +75,8 @@ def main():
     required_objects = {"CGameClientServicesDE.obj", "CGameCameraAudioDE.obj", "CCameraCamsDE.obj", "CCameraTransitionDE.obj",
                         "CPoolsDE.obj", "CGameDE.obj", "CGameStockPlayerModelsDE.obj", "GameSdkStrings.obj", "CGameObjectGroupResetDE.obj",
                         "CWorldSessionDE.obj", "CWorldGroundDE.obj", "CWorldLineDE.obj", "CWorldAreaDE.obj", "CWorldJetpackHeightDE.obj",
-                        "CWorldIgnoreEntityDE.obj", "CAnimManagerDE.obj", "CModelInfoCJDE.obj"}
+                        "CWorldIgnoreEntityDE.obj", "CAnimManagerDE.obj", "CModelInfoCJDE.obj",
+                        "CGameObjectGroupsDE.obj", "CObjectGroupPhysicalPropertiesDE.obj"}
     if required_objects.difference(obj.name for obj in objects):
         parser.error("build the current Game DE Release x64 project first")
     output = ROOT / "Build/definitive-recovery" / ("game-camera-audio-" + uuid4().hex)
@@ -106,7 +107,7 @@ def main():
                  "LegacyGame": "CGame", "Core": "CCoreInterface", "Streaming": "mta::game_de::CStreamingDE", "Store": "CColStore"}
         required_methods = {"Game": {"GetCamera", "GetAudioEngine", "GetAESoundManager", "GetSettings", "GetPools", "InitLocalPlayer", "GetModelInfo",
                                      "GetAnimManager", "GetWorld", "GetCollisionStore", "ResetModelFlags", "ResetAlphaTransparencies", "ResetModelTextureDictionaries",
-                                     "RestoreDefaultObjectGroupProperties", "RestoreObjectModelGroups"},
+                                     "GetObjectGroupPhysicalProperties", "RestoreDefaultObjectGroupProperties", "RestoreObjectModelGroups"},
                             "World": {"FindGroundZFor3DPosition", "IsLineOfSightClear", "GetCurrentArea", "GetJetpackMaxHeight", "IgnoreEntity",
                                       "HasCollisionBeenLoaded"},
                             "Model": {"IsValid", "GetInterface", "GetModel", "GetRefCount"},
@@ -134,6 +135,7 @@ def main():
                 raise RuntimeError(f"missing production {label} methods: {forbidden.intersection(remaining)}")
             (work / f"{label}.generated.inl").write_text("\n".join(sig + " override { std::abort(); }" for name, sig in methods
                                                                    if not (label == "Settings" and name in settings_receivers
+                                                                           or label == "Game" and name == "GetFxManager"
                                                                            or label == "Core" and name == "LogEvent"
                                                                            or label == "Store" and name in ("AddRef", "RemoveRef", "HasCollisionLoaded")
                                                                            or label == "Model" and name == "GetParentID"
@@ -152,6 +154,12 @@ def main():
         start = engine_source.index("std::variant<bool, CLuaMultiReturn<char, char>> CLuaEngineDefs::EngineGetModelVisibleTime(")
         (work / "get-model-visible-time.inl").write_text(engine_source[start:engine_source.index("\n}", start) + 2])
         catalog_fixture = HOST.with_name("LuaPedModelCatalogFixture.h")
+        object_fixture = HOST.with_name("LuaObjectGroupFixture.h")
+        enum_source = lua_callback.with_name("CLuaFunctionParseHelpers.cpp")
+        names = [line for line in enum_source.read_text().splitlines() if line.startswith("ADD_ENUM(ObjectGroupPhysicalProperties::Modifiable::")]
+        (work / "object-group-names.inl").write_text("\n".join(names) + "\n")
+        start = engine_source.rindex("\n", 0, engine_source.index(" g_GroupPropertiesSettersFloat{")) + 1
+        (work / "object-groups.inl").write_text(engine_source[start:engine_source.index("uint CLuaEngineDefs::EngineGetModelFlags(", start)])
         lua_dir = ROOT / "Bin/mods/deathmatch/x64"
         lua_dll, lua_lib = lua_dir / "lua5.1c.dll", lua_dir / "lua5.1c.lib"
         shutil.copy2(lua_dll, work / lua_dll.name)
@@ -207,7 +215,7 @@ def main():
                          '    return dynamic_cast<const CCameraTransitionFOV*>(camera);\n}\n'
                          'extern "C" __declspec(dllexport) const CCameraTransitionView* FindViewService(const CCamera* camera) {\n'
                          '    return dynamic_cast<const CCameraTransitionView*>(camera);\n}\n'
-                         '#include "LuaPedModelCatalogFixture.h"\n')
+                         '#include "LuaPedModelCatalogFixture.h"\n#include "LuaObjectGroupFixture.h"\n')
         run("client-dll", ["cl", *options, "/I" + str(ROOT / "vendor/lua/src"), "/I" + str(HOST.parent), "/LD", probe, "/Fe:camera_client.dll",
                            "/link", lua_lib])
         run("compile", ["cl", *options, HOST, "/Fe:host.exe", "/link", "game.lib", "camera_client.lib", "bcrypt.lib", "dxgi.lib",
@@ -218,6 +226,10 @@ def main():
         checks = int(re.search(r"^Passed (\d+) DE game service checks\s*$", execution, re.M).group(1))
         sources = [HOST, Path(__file__), ROOT / "Client/game_de/CGameCameraAudioDE.h", ROOT / "Client/game_de/CGameCameraAudioDE.cpp",
                    ROOT / "Client/game_de/CGameObjectGroupResetDE.h", ROOT / "Client/game_de/CGameObjectGroupResetDE.cpp",
+                   ROOT / "Client/game_de/CGameObjectGroupsDE.cpp", ROOT / "Client/game_de/NativeObjectGroupResourceAccess.h",
+                   ROOT / "Client/game_de/CObjectGroupPhysicalPropertiesDE.h", ROOT / "Client/game_de/CObjectGroupPhysicalPropertiesDE.cpp",
+                   ROOT / "Client/game_de/NativeObjectGroupPropertiesAccess.h", ROOT / "Client/game_de/NativeObjectGroupPropertiesProfile.h",
+                   ROOT / "Client/sdk/game/CObjectGroupPhysicalProperties.h",
                    ROOT / "Client/game_de/CGameClientServicesDE.h", ROOT / "Client/game_de/CGameClientServicesDE.cpp",
                    ROOT / "Client/game_de/CAnimManagerDE.h", ROOT / "Client/game_de/CAnimManagerDE.cpp",
                    *sorted((ROOT / "Client/game_de").glob("CWorld*DE.*")), ROOT / "Client/sdk/game/CWorld.h",
@@ -240,7 +252,9 @@ def main():
                    ROOT / "Shared/mods/deathmatch/logic/lua/CLuaMultiReturn.h", engine_defs, *managers, ROOT / "Shared/sdk/CMatrix.h",
                    ped_source_path, ROOT / "Shared/sdk/SharedUtil.Math.h", ROOT / "Shared/sdk/CVector.h", ROOT / "Shared/sdk/CVector2D.h",
                    ROOT / "Client/sdk/game/CGame.h",
-                   lua_callback, catalog_fixture, lua_dll, lua_lib, *(ROOT / "vendor/lua/src" / h for h in ("lua.h", "luaconf.h", "lauxlib.h"))]
+                   object_fixture, enum_source, ROOT / "Client/sdk/game/CFxManager.h", ROOT / "Client/sdk/game/CObjectGroupPhysicalProperties.h",
+                   ROOT / "Shared/sdk/enums/ObjectGroupPhysicalProperties.h", lua_callback, catalog_fixture,
+                   lua_dll, lua_lib, *(ROOT / "vendor/lua/src" / h for h in ("lua.h", "luaconf.h", "lauxlib.h"))]
         record = {"success": True, "checks": checks, "abstractMethods": outstanding, "normalObjects": str(object_dir), "normalObjectCount": len(objects),
                   "retailAudioRoot": env["MTA_DE_AUDIO_ROOT"] if args.cooked_root else None,
                   "linkTraceSha256": hashlib.sha256(link_logs[0].read_bytes()).hexdigest(),

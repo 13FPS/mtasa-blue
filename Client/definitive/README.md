@@ -64,6 +64,15 @@ An empty mask only establishes that each interface exists. The backend must
 still qualify its operations on the current frame. A successful `playerResult` means
 that a fresh script handle matched the native local player, pool identity and
 transform during that frame. No player reference is acquired for this check.
+While waiting for the client services or stock models, Core can call
+`ReadNativeLocalPlayerFrame(generation, frame, script)` on the producer thread.
+The call returns the script sample and engine frame together only when the
+frontend generation, sequence, timestamp and script skin agree. If a newer
+sample is waiting for its first engine callback, both outputs stay unchanged.
+Compare the two positions and model IDs separately because the player can
+move or change skins between observations. The two-argument overload reads
+only the engine frame and does not require the script sample exports.
+
 The current native owner implements physical entity lookup through the
 registered ped pool. It can inspect and change registered ped membership,
 read player state and camera observations, and supply camera transitions.

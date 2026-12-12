@@ -92,6 +92,7 @@ public:
     bool BeginNativeClientFrames(const mta::game_de::ClockServiceRequestV1&, mta::game_de::ClockServiceStateV1&, const mta::game_de::GameClientFrameSinkV1&);
     bool                 ReadNativeSessionPreparation(std::uint64_t generation, mta::game_de::SessionPreparationStateV1& state);
     bool                 ReadNativeLocalPlayerFrame(std::uint64_t generation, mta::game_de::LocalPlayerFrameV1& state);
+    bool                 ReadNativeLocalPlayerFrame(std::uint64_t generation, mta::game_de::LocalPlayerFrameV1& state, DefinitiveLocalPlayer::SampleV1& script);
     bool                 HasGameTimeService() const noexcept;
     mta::game_de::Status ReadGameTimeState(mta::game_de::GameTimeStateV1& state) noexcept;
     mta::game_de::Status ReadFrontendAdmission(mta::game_de::FrontendAdmissionStateV1& state) noexcept;
@@ -132,6 +133,7 @@ private:
     bool RequireClockRetired();
     bool BeginPreparation(const mta::game_de::ClockServiceRequestV1&, mta::game_de::ClockServiceStateV1&, bool loadedSession,
                           const mta::game_de::GameClientFrameSinkV1* frames = nullptr);
+    bool ReadLocalPlayerFrame(std::uint64_t generation, mta::game_de::LocalPlayerFrameV1& state, DefinitiveLocalPlayer::SampleV1* script);
     bool RequireLocalInputRetired();
     bool StartNativeRenderDispatchObservation(mta::game_de::RenderObservationRoute route, bool captureDevice, bool captureWindow = false);
     bool RecordStatus(mta::game_de::Status status, const char* operation);

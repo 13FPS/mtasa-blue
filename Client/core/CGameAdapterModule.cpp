@@ -1128,6 +1128,16 @@ bool CGameAdapterModule::ReadNativeSessionPreparation(std::uint64_t generation, 
 
 bool CGameAdapterModule::ReadNativeLocalPlayerFrame(std::uint64_t generation, mta::game_de::LocalPlayerFrameV1& state)
 {
+    return ReadLocalPlayerFrame(generation, state, nullptr);
+}
+
+bool CGameAdapterModule::ReadNativeLocalPlayerFrame(std::uint64_t generation, mta::game_de::LocalPlayerFrameV1& state, DefinitiveLocalPlayer::SampleV1& script)
+{
+    return ReadLocalPlayerFrame(generation, state, &script);
+}
+
+bool CGameAdapterModule::ReadLocalPlayerFrame(std::uint64_t generation, mta::game_de::LocalPlayerFrameV1& state, DefinitiveLocalPlayer::SampleV1* script)
+{
     using namespace mta::game_de;
     if (!RequireOwnerThread("ReadNativeLocalPlayerFrame"))
         return false;
@@ -1136,15 +1146,44 @@ bool CGameAdapterModule::ReadNativeLocalPlayerFrame(std::uint64_t generation, mt
         SetError("Player frame requires an active loaded session and its optional reader");
         return false;
     }
+    // The mission handle and heading belong to one producer publication.
+    // Read it first so the final native read can reject a replacement or a
+    // withdrawal, including one that happens while the actor is unchanged.
+    DefinitiveLocalPlayer::SampleV1 sample;
+    if (script)
+    {
+        if (!RecordStatus(ReadLocalPlayerSample(sample), "ReadLocalPlayerSample"))
+            return false;
+        if (!DefinitiveLocalPlayer::IsValidSample(sample) || !sample.localPedHandle || !m_localPlayerFrameRead || !m_sessionPreparationReadable ||
+            !m_clockAttemptPending || generation != m_sessionPreparationGeneration)
+        {
+            SetError("Missing or invalid script player for the loaded session");
+            return false;
+        }
+    }
+
     // The loaded session may advance between receipt and frame reads. Check
     // this frame on its own and never publish a partially filled response.
     LocalPlayerFrameV1 next;
     if (!RecordStatus(m_localPlayerFrameRead(LocalPlayerFrameVersionV1, m_adapter, generation, &next), "ReadNativeLocalPlayerFrame"))
         return false;
-    if (!m_sessionPreparationReadable || generation != m_sessionPreparationGeneration || !ValidLocalPlayerFrame(next, generation, GetTickCount64()))
+    if (!m_sessionPreparationReadable || !m_clockAttemptPending || generation != m_sessionPreparationGeneration ||
+        !ValidLocalPlayerFrame(next, generation, GetTickCount64()))
     {
         SetError("Invalid or stale loaded player frame");
         return false;
+    }
+    if (script)
+    {
+        // A later engine transform or a pending skin change is valid. Only
+        // compare the script identity recorded by the admitted callback.
+        if (sample.generation != next.frontendGeneration || sample.sequence != next.sampleSequence || sample.sampleAtMs != next.sampleAtMs ||
+            sample.modelId != next.scriptModel)
+        {
+            SetError("Script player and native frame refer to different publications");
+            return false;
+        }
+        *script = sample;
     }
     state = next;
     return true;

@@ -113,13 +113,15 @@ try {
     RequireRun $record.providerCompile
     $baseExports=@('CreateGameAdapter','ConfigureConstructorFixture')
     $optionalExports=@('BeginGameConstructorPreparationV1','ReadGameConstructorPreparationV1','RenewGameClockServiceV1','ReadGameClockServiceV1','EndGameClockServiceV1','BeginGameSessionPreparationV1','ReadGameSessionPreparationV1')
-    # Mode 9 has no optional exports. Mode 10 provides the complete older
-    # loaded-session API, which predates the independent player frame reader.
+    # Modes 2 and 3 omit one script sample export each. Mode 9 has no optional
+    # exports, mode 10 has samples without frames, mode 11 frames without samples.
     $providerPaths=@()
-    for ($mode=1;$mode -le 10;++$mode) {
+    for ($mode=1;$mode -le 11;++$mode) {
         $exports=@($baseExports)
         if ($mode -ne 9) {
             if ($mode -ne 10) { $exports+=@('ReadGameLocalPlayerFrameV1') }
+            if ($mode -notin 2,11) { $exports+=@('UpdateGameLocalPlayerSampleV1') }
+            if ($mode -notin 3,11) { $exports+=@('ReadGameLocalPlayerSampleV1') }
             for ($index=0;$index -lt $optionalExports.Count;++$index) {
                 if ($mode -ne ($index+2)) { $exports+=@($optionalExports[$index]) }
             }
@@ -147,8 +149,9 @@ try {
     $record['actualLoadedSessionPreparationTested']=$text.Contains('Core loaded session preparation fixture completed')
     $record['actualLocalPlayerFrameTested']=$text.Contains('Core local player frame fixture completed')
     $record['actualLocalPlayerCameraTargetTested']=$text.Contains('Core local player camera target fixture completed')
+    $record['actualPairedLocalPlayerFrameTested']=$text.Contains('Core paired local player frame fixture completed')
     $record.success=$record.actualCoreConstructorPreparationOwnerTested -and $record.actualLoadedSessionPreparationTested -and
-        $record.actualLocalPlayerFrameTested -and $record.actualLocalPlayerCameraTargetTested
+        $record.actualLocalPlayerFrameTested -and $record.actualLocalPlayerCameraTargetTested -and $record.actualPairedLocalPlayerFrameTested
 } catch {
     $record.failure=$_.Exception.Message
     $record.success=$false

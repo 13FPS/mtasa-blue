@@ -29,6 +29,9 @@ struct ConstructorFixtureStats
     bool           allowCleanup = true;
     std::uint32_t      frameReads = 0;
     LocalPlayerFrameV1 frame;
+    DefinitiveLocalPlayer::SampleV1 sample;
+    Status                          sampleStatus = Status::Ok;
+    std::uint32_t                   sampleReads = 0, sampleWrites = 0, frameReadsAtSample = 0;
 };
 
 #if defined(MTA_CONSTRUCTOR_PROVIDER)
@@ -308,6 +311,23 @@ namespace mta::game_de
         }
         *output = next;
         return stats->readStatus;
+    }
+    extern "C" Status UpdateGameLocalPlayerSampleV1(IGameAdapter* adapter, const DefinitiveLocalPlayer::SampleV1* sample) noexcept
+    {
+        if (!Owner(adapter) || !sample)
+            return Status::InvalidArgument;
+        ++stats->sampleWrites;
+        stats->sample = *sample;
+        return Status::Ok;
+    }
+    extern "C" Status ReadGameLocalPlayerSampleV1(IGameAdapter* adapter, DefinitiveLocalPlayer::SampleV1* output) noexcept
+    {
+        if (!Owner(adapter) || !output || output->size != sizeof(*output) || output->version != 1)
+            return Status::InvalidArgument;
+        ++stats->sampleReads;
+        stats->frameReadsAtSample = stats->frameReads;
+        *output = stats->sample;
+        return stats->sampleStatus;
     }
     extern "C" Status ReadGameLocalPlayerFrameV1(std::uint32_t version, IGameAdapter* adapter, std::uint64_t generation, LocalPlayerFrameV1* output) noexcept
     {
@@ -665,7 +685,118 @@ namespace
         Check(host.module.ReadNativeLocalPlayerFrame(17, output) && Same(output, partial) && receipts == host.stats.reads && !host.module.IsGameplayReady(),
               "a fresh partial frame clears prior optional camera and area data while retaining each refusal");
     }
-    void LoadedSessionProvider(const wchar_t* path, bool available, bool hasFrame)
+    void PairedPlayerFrame(Host& host, bool available)
+    {
+        using Sample = DefinitiveLocalPlayer::SampleV1;
+        auto& stats = host.stats;
+        auto& sample = stats.sample;
+        auto& frame = stats.frame;
+        sample.generation = 21;
+        sample.sequence = 35;
+        sample.localPedHandle = 0x502;
+        sample.modelId = 7;
+        sample.heading = 135.5f;
+        sample.velocityY = 3.25f;
+        frame = {};
+        frame.generation = 17;
+        frame.frame = 11;
+        frame.frontendGeneration = 21;
+        frame.sampleSequence = 35;
+        frame.scriptModel = 7;
+        frame.nativeModel = 0;
+        frame.position[1] = -4.5f;
+        frame.velocity[1] = 0.125f;
+        frame.sampleAtMs = sample.sampleAtMs = GetTickCount64();
+        LocalPlayerFrameV1 output;
+        Sample             script;
+        output.frame = 900;
+        script.localPedHandle = 41;
+        const auto initialFrame = output;
+        const auto initialScript = script;
+        const auto reads = stats.frameReads;
+        Check(!stats.sampleReads && !stats.sampleWrites, "frame-only reads consulted the optional script sample");
+        if (!available)
+        {
+            Check(!host.module.ReadNativeLocalPlayerFrame(17, output, script) && Same(output, initialFrame) && Same(script, initialScript) &&
+                      !stats.sampleReads && !stats.sampleWrites && stats.frameReads == reads,
+                  "missing sample or frame exports must refuse the pair before invoking either reader");
+            return;
+        }
+        bool        foreign = false;
+        std::thread worker([&] { foreign = host.module.ReadNativeLocalPlayerFrame(17, output, script); });
+        worker.join();
+        Check(!foreign && !host.module.ReadNativeLocalPlayerFrame(18, output, script) && Same(output, initialFrame) && Same(script, initialScript) &&
+                  !stats.sampleReads && stats.frameReads == reads,
+              "a foreign producer or wrong session cannot read either half of the pair");
+        frame.sampleAtMs = sample.sampleAtMs = GetTickCount64();
+        Check(host.module.ReadNativeLocalPlayerFrame(17, output, script) && Same(output, frame) && Same(script, sample) && stats.sampleReads == 1 &&
+                  stats.frameReadsAtSample == reads && stats.frameReads == reads + 1,
+              "the script is read first and its heading and model survive a different native skin and velocity");
+        const auto validFrame = output;
+        const auto validScript = script;
+        const auto reject = [&](bool reachesFrame, auto change)
+        {
+            frame = validFrame;
+            sample = validScript;
+            ++frame.frame;
+            ++sample.sequence;
+            ++frame.sampleSequence;
+            sample.heading = 90;
+            frame.sampleAtMs = sample.sampleAtMs = GetTickCount64();
+            change(sample, frame);
+            const auto priorSamples = stats.sampleReads, priorFrames = stats.frameReads;
+            Check(!host.module.ReadNativeLocalPlayerFrame(17, output, script) && Same(output, validFrame) && Same(script, validScript) &&
+                      stats.sampleReads == priorSamples + 1 && stats.frameReadsAtSample == priorFrames &&
+                      stats.frameReads == priorFrames + (reachesFrame ? 1u : 0u),
+                  "refused or mismatched samples must preserve both outputs without retrying either reader");
+        };
+        stats.sampleStatus = Status::Busy;
+        reject(false, [](Sample&, LocalPlayerFrameV1&) {});
+        stats.sampleStatus = Status::Ok;
+        reject(false, [](Sample& s, auto&) { --s.size; });
+        reject(false, [](Sample& s, auto&) { ++s.version; });
+        reject(false, [](Sample& s, auto&) { ++s.reserved; });
+        reject(false, [](Sample& s, auto&) { s.localPedHandle = UINT32_MAX; });
+        reject(false, [](Sample& s, auto&) { s.heading = std::numeric_limits<float>::quiet_NaN(); });
+        reject(false, [](Sample& s, auto&) { s.velocityY = std::numeric_limits<float>::infinity(); });
+        reject(false,
+               [](Sample& s, auto& f)
+               {
+                   s.localPedHandle = s.modelId = f.scriptModel = 0;
+                   s.heading = s.velocityY = 0;
+                   Check(DefinitiveLocalPlayer::IsValidSample(s), "withdrawal must use a valid empty publication");
+               });
+        // A replacement may have the same timestamp and skin. Each part of
+        // its publication identity must match independently.
+        reject(true,
+               [](Sample& s, auto&)
+               {
+                   ++s.generation;
+                   ++s.localPedHandle;
+               });
+        reject(true,
+               [](Sample& s, auto&)
+               {
+                   ++s.sequence;
+                   ++s.localPedHandle;
+               });
+        reject(true, [](Sample& s, auto&) { --s.sampleAtMs; });
+        reject(true, [](Sample& s, auto& f) { s.modelId = f.nativeModel; });
+        stats.readStatus = Status::Unsupported;
+        reject(true, [](Sample&, LocalPlayerFrameV1&) {});
+        stats.readStatus = Status::Ok;
+        reject(true, [](Sample&, auto& f) { f.position[0] = std::numeric_limits<float>::infinity(); });
+        reject(true, [](Sample& s, auto& f) { f.sampleAtMs = s.sampleAtMs -= DefinitiveLocalPlayer::MaxAgeMs + 1; });
+
+        frame = validFrame;
+        sample = validScript;
+        frame.scriptModel = sample.modelId = 0;
+        frame.sampleAtMs = sample.sampleAtMs = GetTickCount64();
+        Check(host.module.ReadNativeLocalPlayerFrame(17, output, script) && Same(output, frame) && Same(script, sample) && !stats.sampleWrites &&
+                  !host.module.IsGameplayReady(),
+              "model zero is a valid paired observation and reading it cannot write a sample or grant gameplay");
+    }
+    void LoadedSessionProvider(const wchar_t* path, bool available, bool hasFrame, bool hasPair)
     {
         Host                      host(path);
         ClockServiceStateV1       ownership;
@@ -727,6 +858,7 @@ namespace
                   !host.module.IsGameplayReady(),
               "a retained service receipt never grants a gameplay capability");
         PlayerFrame(host, hasFrame);
+        PairedPlayerFrame(host, hasPair);
         const auto frameReads = host.stats.frameReads;
         host.stats.badRead = 19;
         Check(host.module.ReadNativeSessionPreparation(17, receipt) && receipt.phase == SessionPreparationPhase::Revoked,
@@ -793,16 +925,17 @@ int wmain(int argc, wchar_t** argv)
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     try
     {
-        Check(sizeof(void*) == 8 && argc == 11, "focused loader host requires ten explicit x64 fixture DLLs");
+        Check(sizeof(void*) == 8 && argc == 12, "focused loader host requires eleven explicit x64 fixture DLLs");
         CompleteProvider(argv[1]);
         for (unsigned mode = 1; mode <= 5; ++mode)
             MalformedAdmission(argv[1], mode);
         for (int index = 1; index < argc; ++index)
         {
-            LoadedSessionProvider(argv[index], index <= 3 || index == 10, index <= 3);
+            LoadedSessionProvider(argv[index], index <= 3 || index >= 10, index <= 3 || index == 11, index == 1);
             if ((index >= 2 && index <= 6) || index == 9)
                 MissingGroup(argv[index]);
         }
+        std::cout << "Core paired local player frame fixture completed\n";
         std::cout << "Core local player camera target fixture completed\n";
         std::cout << "Core local player frame fixture completed\n";
         std::cout << "Core loaded session preparation fixture completed\n";

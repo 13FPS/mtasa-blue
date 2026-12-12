@@ -1516,15 +1516,18 @@ bool CStaticFunctionDefinitions::SetElementHealth(CClientEntity& Entity, float f
 
             // If setting health to 0 for local player, clear stale damage data
             // and set proper scripted death parameters for DoWastedCheck
-            if (fHealth == 0.0f && Ped.IsLocalPlayer() && Ped.GetHealth() > 0.0f)
+            try
             {
-                g_pClientGame->SetScriptedDeathData();
+                if (fHealth == 0.0f && Ped.IsLocalPlayer() && Ped.GetHealth() > 0.0f)
+                    g_pClientGame->SetScriptedDeathData();
             }
-
-            // Set the new health
-            Ped.SetHealth(Clamp(0.0f, fHealth, Ped.GetMaxHealth()));
-            return true;
-            break;
+            catch (const std::runtime_error&)
+            {
+                return false;
+            }
+            // SetHealth clamps against the current actor's maximum and can
+            // refuse if the local claim changes during resurrection.
+            return Ped.SetHealth(fHealth);
         }
         case CCLIENTVEHICLE:
         {

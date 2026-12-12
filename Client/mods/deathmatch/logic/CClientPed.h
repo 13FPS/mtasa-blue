@@ -286,8 +286,8 @@ public:
 
     float GetMaxHealth();
     float GetHealth();
-    void  SetHealth(float fHealth);
-    void  InternalSetHealth(float fHealth);
+    bool  SetHealth(float fHealth);
+    bool  InternalSetHealth(float fHealth);
     float GetArmor() const;
     void  SetArmor(float armor);
     float GetOxygenLevel();
@@ -638,7 +638,7 @@ public:
     void ResetVehicleInOut();
     void UpdateVehicleInOut();
 
-    void Respawn(CVector* pvecPosition = NULL, bool bRestoreState = false, bool bCameraCut = false);
+    bool Respawn(CVector* pvecPosition = NULL, bool bRestoreState = false, bool bCameraCut = false);
 
     void Say(const ePedSpeechContext& speechId, float probability = 1.0f);
 
@@ -849,6 +849,7 @@ public:
     unsigned long                 m_unconfirmedSkinId = 0;
     bool                          m_settingLocalSkin = false;
     bool                          m_initializingLocalModel = false;
+    struct HealthOperation;
     std::optional<MtaGame::CLocalPlayerPool::ClientCleanup> m_localPlayerCleanup;
     bool                          m_destroyingPed = false;
 

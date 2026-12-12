@@ -336,15 +336,76 @@ CClientPed::~CClientPed()
     // If this is the local player, give the player full health and put him at a safe location
     if (m_bIsLocalPlayer && m_pPlayerPed)
     {
-        SetHealth(GetMaxHealth());
-        SetPosition(CVector(2488.562f, -1662.40f, 23.335f));
-        SetInterior(0);
-        SetDimension(0);
-        SetVoice("PED_TYPE_PLAYER", "VOICE_PLY_CR");
-        m_pClothes->DefaultClothes(true);
-        SetCanBeKnockedOffBike(true);
-        SetHeadless(false);
-        SetBleeding(false);
+        // Resetting the retained actor can call into DE services that refuse
+        // an expired or reassigned local-player claim. Snapshot that claim so
+        // a reentrant replacement cannot receive the remainder of this reset.
+        CPlayerPed* const player = m_pPlayerPed;
+        const auto        cleanupClaim = m_localPlayerCleanup;
+        const auto        stillOwnsPlayer = [&]
+        {
+            if (m_pPlayerPed != player || cleanupClaim.has_value() != m_localPlayerCleanup.has_value())
+                return false;
+            // Classic's retained player reset does not depend on the DE
+            // cleanup handle. DE must still have its original live claim.
+            return g_pGame && (!cleanupClaim || (*cleanupClaim && *m_localPlayerCleanup && HasLocalModel()));
+        };
+
+        try
+        {
+            bool ready = stillOwnsPlayer();
+            if (ready)
+            {
+                const float maxHealth = GetMaxHealth();
+                if (stillOwnsPlayer())
+                {
+                    const bool healthReset = SetHealth(maxHealth);
+                    ready = stillOwnsPlayer() && (healthReset || m_bHealthLocked);
+                }
+                else
+                    ready = false;
+            }
+            if (ready)
+            {
+                SetPosition(CVector(2488.562f, -1662.40f, 23.335f));
+                ready = stillOwnsPlayer();
+            }
+            if (ready)
+            {
+                SetInterior(0);
+                ready = stillOwnsPlayer();
+            }
+            if (ready)
+            {
+                SetDimension(0);
+                ready = stillOwnsPlayer();
+            }
+            if (ready)
+            {
+                SetVoice("PED_TYPE_PLAYER", "VOICE_PLY_CR");
+                ready = stillOwnsPlayer();
+            }
+            if (ready)
+            {
+                m_pClothes->DefaultClothes(true);
+                ready = stillOwnsPlayer();
+            }
+            if (ready)
+            {
+                SetCanBeKnockedOffBike(true);
+                ready = stillOwnsPlayer();
+            }
+            if (ready)
+            {
+                SetHeadless(false);
+                ready = stillOwnsPlayer();
+            }
+            if (ready)
+                SetBleeding(false);
+        }
+        catch ([[maybe_unused]] const std::runtime_error& error)
+        {
+            OutputDebugLine(error.what());
+        }
     }
     else if (!m_bIsLocalPlayer)
     {
@@ -877,8 +938,7 @@ bool CClientPed::Spawn(const CVector& vecPosition, float fRotation, unsigned sho
         const float maxHealth = GetMaxHealth();
         if (!isSpawnStillCurrent())
             return false;
-        SetHealth(maxHealth);
-        if (!isSpawnStillCurrent())
+        if (!SetHealth(maxHealth) || !isSpawnStillCurrent())
             return false;
         RemoveAllWeapons();
         if (!isSpawnStillCurrent())
@@ -1924,37 +1984,81 @@ float CClientPed::GetHealth()
     return m_fHealth;
 }
 
-void CClientPed::SetHealth(float fHealth)
+// A synchronous game callback can replace the claim even when the new
+// player and client occupy the same addresses. Keep a copy that the old
+// pool invalidates at withdrawal, including during local model setup.
+struct CClientPed::HealthOperation
+{
+    explicit HealthOperation(const CClientPed& ped)
+        : ped(ped), player(ped.m_pPlayerPed), claim(ped.m_localPlayerCleanup), modelVersion(ped.m_modelSelectionVersion)
+    {
+    }
+
+    bool Current() const
+    {
+        return !claim ||
+               (*claim && ped.m_localPlayerCleanup && *ped.m_localPlayerCleanup && ped.m_pPlayerPed == player && ped.m_modelSelectionVersion == modelVersion);
+    }
+
+    const CClientPed&                                             ped;
+    CPlayerPed* const                                             player;
+    const std::optional<MtaGame::CLocalPlayerPool::ClientCleanup> claim;
+    const std::uint64_t                                           modelVersion;
+};
+
+bool CClientPed::SetHealth(float fHealth)
+try
 {
     // If our health is locked, dont allow any change
     if (m_bHealthLocked)
-        return;
+        return false;
 
+    const HealthOperation operation(*this);
+    if (!operation.Current())
+        return false;
     fHealth = std::clamp(fHealth, 0.0f, GetMaxHealth());
 
-    InternalSetHealth(fHealth);
+    if (!operation.Current() || !InternalSetHealth(fHealth) || !operation.Current())
+        return false;
     m_fHealth = fHealth;
 
     if (m_fHealth > 0.0f)
         m_bDead = false;
+    return true;
+}
+catch (const std::runtime_error&)
+{
+    return false;
 }
 
-void CClientPed::InternalSetHealth(float fHealth)
+bool CClientPed::InternalSetHealth(float fHealth)
+try
 {
     if (m_pPlayerPed)
     {
-        // If the player is dead, call grab the current vehicle he's in, respawn and put back into the vehicle
-        if (m_pPlayerPed->GetHealth() <= 0.0f && fHealth > 0.0f)
+        const HealthOperation operation(*this);
+        if (!operation.Current())
+            return false;
+        // A dead player can need a vehicle transfer across resurrection.
+        const float previous = m_pPlayerPed->GetHealth();
+        if (!operation.Current())
+            return false;
+        if (previous <= 0.0f && fHealth > 0.0f)
         {
             // Grab the vehicle and eventually warp out of it
             CClientVehicle* pVehicle = GetOccupiedVehicle();
             unsigned int    uiVehicleSeat = m_uiOccupiedVehicleSeat;
+            if (!operation.Current())
+                return false;
             RemoveFromVehicle();
+            if (!operation.Current())
+                return false;
 
             // If it's the local player, call respawn
             if (m_bIsLocalPlayer)
             {
-                Respawn(NULL, false, true);
+                if (!Respawn(nullptr, false, true) || !operation.Current())
+                    return false;
             }
             else
             {
@@ -1971,6 +2075,8 @@ void CClientPed::InternalSetHealth(float fHealth)
             if (pVehicle)
             {
                 WarpIntoVehicle(pVehicle, uiVehicleSeat);
+                if (!operation.Current())
+                    return false;
             }
         }
 
@@ -1979,8 +2085,14 @@ void CClientPed::InternalSetHealth(float fHealth)
         {
             // Set the new health
             m_pPlayerPed->SetHealth(fHealth);
+            return operation.Current();
         }
     }
+    return true;
+}
+catch (const std::runtime_error&)
+{
+    return false;
 }
 
 float CClientPed::GetArmor() const
@@ -2984,7 +3096,8 @@ void CClientPed::StreamedInPulse(bool bDoStandardPulses)
         // Is our health locked?
         if (m_bHealthLocked)
         {
-            InternalSetHealth(m_fHealth);
+            if (!InternalSetHealth(m_fHealth))
+                return;
         }
 
         // Is our armor locked?
@@ -4159,7 +4272,8 @@ void CClientPed::_CreateLocalModel()
         // native defaults before Lua first sees the player.
         const float maxHealth = GetMaxHealth();
         requireOwner();
-        SetHealth(maxHealth);
+        if (!SetHealth(maxHealth))
+            return false;
         requireOwner();
         SetArmor(0);
         requireOwner();
@@ -4234,7 +4348,7 @@ void CClientPed::_CreateLocalModel()
 
 bool CClientPed::HasLocalModel() const
 {
-    if (!m_bIsLocalPlayer || m_initializingLocalModel || !m_pPlayerPed || !m_pLoadedModelInfo)
+    if (!m_bIsLocalPlayer || m_initializingLocalModel || !m_pPlayerPed || !m_pLoadedModelInfo || !g_pGame)
         return false;
     auto* pools = g_pGame->GetPools();
     try
@@ -4410,7 +4524,8 @@ void CClientPed::ReleaseLocalModel()
         m_localPlayerCleanup->Clear(m_pPlayerPed, this);
         m_localPlayerCleanup.reset();
     }
-    else if (auto* pools = g_pGame->GetPools(); pools && !dynamic_cast<MtaGame::CLocalPlayerPool*>(pools) && pools->GetPedClientEntity(m_pPlayerPed) == this)
+    else if (auto* pools = g_pGame ? g_pGame->GetPools() : nullptr;
+             pools && !dynamic_cast<MtaGame::CLocalPlayerPool*>(pools) && pools->GetPedClientEntity(m_pPlayerPed) == this)
     {
         if (m_pPlayerPed->GetStoredPointer() == this)
             m_pPlayerPed->SetStoredPointer(nullptr);
@@ -4521,7 +4636,8 @@ bool CClientPed::_ChangeModel()
             m_pPlayerPed->GetFightingStyle();
 
             // Takes care of clothes/task issues
-            Respawn(NULL, true, false);
+            if (!Respawn(nullptr, true, false))
+                return;
 
             if (!stillOwnsPlayer() || m_ulModel != requestedId || m_pModelInfo != requested || m_clientModel != requestedRegistration)
                 return;
@@ -5821,21 +5937,33 @@ bool CClientPed::IsGettingJacked()
 
 CClientEntity* CClientPed::GetContactEntity()
 {
-    CPools* pPools = g_pGame->GetPools();
-    if (pPools && m_pPlayerPed)
+    if (!g_pGame || !m_pPlayerPed)
+        return nullptr;
+
+    try
     {
-        CEntity* pEntity = m_pPlayerPed->GetContactEntity();
-        if (pEntity)
-        {
-            CEntitySAInterface* pInterface = pEntity->GetInterface();
-            eEntityType         entityType = pInterface ? pEntity->GetEntityType() : ENTITY_TYPE_NOTHING;
-            if (entityType == ENTITY_TYPE_VEHICLE || entityType == ENTITY_TYPE_OBJECT)
-            {
-                return pPools->GetClientEntity((DWORD*)pInterface);
-            }
-        }
+        auto* const game = g_pGame;
+        auto* const pools = game->GetPools();
+        if (!pools)
+            return nullptr;
+        auto* const entity = m_pPlayerPed->GetContactEntity();
+        if (!entity)
+            return nullptr;
+        auto* const nativeInterface = entity->GetInterface();
+        if (!nativeInterface)
+            return nullptr;
+        const auto type = entity->GetEntityType();
+        if ((type != ENTITY_TYPE_VEHICLE && type != ENTITY_TYPE_OBJECT) || g_pGame != game || game->GetPools() != pools)
+            return nullptr;
+        auto* const client = pools->GetClientEntity(reinterpret_cast<DWORD*>(nativeInterface));
+        return g_pGame == game && game->GetPools() == pools ? client : nullptr;
     }
-    return nullptr;
+    catch (const std::runtime_error&)
+    {
+        // A contact may lack a registered wrapper, or expire while its
+        // interface is being translated. This lookup is advisory.
+        return nullptr;
+    }
 }
 
 bool CClientPed::HasAkimboPointingUpwards()
@@ -5903,89 +6031,151 @@ void CClientPed::UpdateAlphaAndVisibility()
     m_pPlayerPed->SetVisible(m_bVisible && effectiveAlpha != 0);
 }
 
-void CClientPed::Respawn(CVector* pvecPosition, bool bRestoreState, bool bCameraCut)
+bool CClientPed::Respawn(CVector* pvecPosition, bool bRestoreState, bool bCameraCut)
+try
 {
-    // We must not call CPed::Respawn for remote players
-    if (m_bIsLocalPlayer)
+    // Only the local actor can be resurrected in place. A callback can
+    // withdraw it at any point, including while restoring saved state.
+    if (!m_bIsLocalPlayer || !m_pPlayerPed || !g_pGame || !m_pManager || !g_pMultiplayer)
+        return false;
+    const HealthOperation operation(*this);
+    auto                  requireCurrent = [&]
     {
-        SetNextAnimationNormal();
-        SetFrozenWaitingForGroundToLoad(true);
-        if (m_pPlayerPed)
-        {
-            // Detach us
-            CClientEntity* pAttachedTo = GetAttachedTo();
-            if (pAttachedTo && pAttachedTo->IsEntityAttached(this))
-                InternalAttachTo(NULL);
+        if (!operation.Current())
+            throw std::runtime_error("Local player changed during respawn");
+    };
+    requireCurrent();
+    auto* world = g_pGame->GetWorld();
+    requireCurrent();
+    auto* camera = m_pManager->GetCamera();
+    requireCurrent();
+    if (!world || !camera)
+        return false;
 
-            // Detach our attached entities
-            for (uint i = 0; i < m_AttachedEntities.size(); i++)
-            {
-                CClientEntity* pEntity = m_AttachedEntities[i];
-                pEntity->InternalAttachTo(NULL);
-            }
-            CVector vecPosition;
-            if (!pvecPosition)
-            {
-                GetPosition(vecPosition);
-                pvecPosition = &vecPosition;
-            }
+    SetNextAnimationNormal();
+    requireCurrent();
+    SetFrozenWaitingForGroundToLoad(true);
+    requireCurrent();
+    // Detach us
+    CClientEntity* pAttachedTo = GetAttachedTo();
+    if (pAttachedTo && pAttachedTo->IsEntityAttached(this))
+        InternalAttachTo(NULL);
+    requireCurrent();
 
-            // Jax: save some info incase we want to restore the old state
-            CVector vecMoveSpeed;
-            GetMoveSpeed(vecMoveSpeed);
-            float         fHealth = GetHealth();
-            float         fArmor = GetArmor();
-            eWeaponSlot   weaponSlot = GetCurrentWeaponSlot();
-            float         fCurrentRotation = GetCurrentRotation();
-            float         fTargetRotation = m_pPlayerPed->GetTargetRotation();
-            unsigned char ucInterior = GetInterior();
-            unsigned char ucCameraInterior = static_cast<unsigned char>(g_pGame->GetWorld()->GetCurrentArea());
-            bool          bOldNightVision = g_pMultiplayer->IsNightVisionEnabled();
-            bool          bOldThermalVision = g_pMultiplayer->IsThermalVisionEnabled();
-
-            // Don't allow any camera movement if we're in fixed mode
-            if (m_pManager->GetCamera()->IsInFixedMode())
-                bCameraCut = false;
-
-            m_pPlayerPed->Respawn(pvecPosition, bCameraCut);
-            SetPosition(*pvecPosition);
-
-            m_pPlayerPed->SetLanding(false);
-
-            // Set it to 0 (Fix #501)
-            SetCurrentWeaponSlot(eWeaponSlot::WEAPONSLOT_TYPE_UNARMED);
-
-            if (bRestoreState)
-            {
-                // Jax: restore all the things we saved
-                SetHealth(fHealth);
-                SetArmor(fArmor);
-                SetCurrentWeaponSlot(weaponSlot);
-                SetCurrentRotation(fCurrentRotation);
-                m_pPlayerPed->SetTargetRotation(fTargetRotation);
-                SetMoveSpeed(vecMoveSpeed);
-                SetHasJetPack(m_bHasJetPack);
-                SetInterior(ucInterior);
-            }
-            // Restore the camera's interior whether we're restoring player states or not
-            g_pGame->GetWorld()->SetCurrentArea(ucCameraInterior);
-
-            // Reset goggle effect
-            g_pMultiplayer->SetNightVisionEnabled(bOldNightVision, false);
-            g_pMultiplayer->SetThermalVisionEnabled(bOldThermalVision, false);
-
-            // Reattach us
-            if (pAttachedTo && pAttachedTo->IsEntityAttached(this))
-                InternalAttachTo(pAttachedTo);
-
-            // Reattach our attached entities
-            for (uint i = 0; i < m_AttachedEntities.size(); i++)
-            {
-                CClientEntity* pEntity = m_AttachedEntities[i];
-                pEntity->InternalAttachTo(this);
-            }
-        }
+    // Detach our attached entities
+    for (uint i = 0; i < m_AttachedEntities.size(); i++)
+    {
+        CClientEntity* pEntity = m_AttachedEntities[i];
+        pEntity->InternalAttachTo(NULL);
+        requireCurrent();
     }
+    CVector vecPosition;
+    if (!pvecPosition)
+    {
+        GetPosition(vecPosition);
+        requireCurrent();
+        pvecPosition = &vecPosition;
+    }
+
+    // Health-only revival does not need the skin-change snapshot.
+    CVector       vecMoveSpeed;
+    float         fHealth{}, fArmor{}, fCurrentRotation{}, fTargetRotation{};
+    eWeaponSlot   weaponSlot{};
+    unsigned char ucInterior{};
+    if (bRestoreState)
+    {
+        GetMoveSpeed(vecMoveSpeed);
+        requireCurrent();
+        fHealth = GetHealth();
+        requireCurrent();
+        fArmor = GetArmor();
+        requireCurrent();
+        weaponSlot = GetCurrentWeaponSlot();
+        requireCurrent();
+        fCurrentRotation = GetCurrentRotation();
+        requireCurrent();
+        fTargetRotation = m_pPlayerPed->GetTargetRotation();
+        requireCurrent();
+        ucInterior = GetInterior();
+        requireCurrent();
+    }
+    unsigned char ucCameraInterior = static_cast<unsigned char>(world->GetCurrentArea());
+    requireCurrent();
+    bool bOldNightVision = g_pMultiplayer->IsNightVisionEnabled();
+    requireCurrent();
+    bool bOldThermalVision = g_pMultiplayer->IsThermalVisionEnabled();
+    requireCurrent();
+
+    // Don't allow any camera movement if we're in fixed mode
+    if (camera->IsInFixedMode())
+        bCameraCut = false;
+    requireCurrent();
+
+    m_pPlayerPed->Respawn(pvecPosition, bCameraCut);
+    requireCurrent();
+    SetPosition(*pvecPosition);
+    requireCurrent();
+
+    m_pPlayerPed->SetLanding(false);
+    requireCurrent();
+
+    // Set it to 0 (Fix #501)
+    SetCurrentWeaponSlot(eWeaponSlot::WEAPONSLOT_TYPE_UNARMED);
+    requireCurrent();
+
+    if (bRestoreState)
+    {
+        // Jax: restore all the things we saved
+        if (!m_bHealthLocked && !SetHealth(fHealth))
+            return false;
+        requireCurrent();
+        SetArmor(fArmor);
+        requireCurrent();
+        SetCurrentWeaponSlot(weaponSlot);
+        requireCurrent();
+        SetCurrentRotation(fCurrentRotation);
+        requireCurrent();
+        m_pPlayerPed->SetTargetRotation(fTargetRotation);
+        requireCurrent();
+        SetMoveSpeed(vecMoveSpeed);
+        requireCurrent();
+        SetHasJetPack(m_bHasJetPack);
+        requireCurrent();
+        SetInterior(ucInterior);
+        requireCurrent();
+    }
+    // Restore the camera's interior whether we're restoring player states or not
+    if (g_pGame->GetWorld() != world)
+        return false;
+    requireCurrent();
+    world->SetCurrentArea(ucCameraInterior);
+    requireCurrent();
+
+    // Reset goggle effect
+    g_pMultiplayer->SetNightVisionEnabled(bOldNightVision, false);
+    requireCurrent();
+    g_pMultiplayer->SetThermalVisionEnabled(bOldThermalVision, false);
+    requireCurrent();
+
+    // Reattach us
+    if (pAttachedTo && pAttachedTo->IsEntityAttached(this))
+        InternalAttachTo(pAttachedTo);
+    requireCurrent();
+
+    // Reattach our attached entities
+    for (uint i = 0; i < m_AttachedEntities.size(); i++)
+    {
+        CClientEntity* pEntity = m_AttachedEntities[i];
+        pEntity->InternalAttachTo(this);
+        requireCurrent();
+    }
+    return true;
+}
+catch (const std::runtime_error&)
+{
+    // An entered resurrection may already have changed the engine. Do not
+    // replay it or carry saved state forward to another selected player.
+    return false;
 }
 
 void CClientPed::Say(const ePedSpeechContext& speechId, float probability)

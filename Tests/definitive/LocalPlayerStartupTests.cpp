@@ -31,6 +31,7 @@ static void Expect(bool value, const char* message)
 struct Scenario
 {
     bool pools = true, init = true, model = true, gameLoaded = true, connected = true;
+    bool                                    healthAccepted = true;
     bool associate = true, matchingSlot = true, hasIntelligence = true, hasTasks = true, withdrawStream = false;
     int references = 0, registrations = 0, invalidations = 0, restored = 0;
     int streamEvents = 0, attemptsRefused = 0, created = 0, deleted = 0, resets = 0;
@@ -379,6 +380,15 @@ struct CStaticFunctionDefinitions
     template<typename... Types> static void SetPedAnimation(CClientPed&, Types...) { ++scenario.animations; }
 };
 using CClientModel = int;
+struct TestClothes
+{
+    std::vector<std::string>* calls = nullptr;
+    void                      DefaultClothes(bool)
+    {
+        calls->push_back("clothes");
+        Configure("clothes");
+    }
+};
 struct CClientPed : CClientStreamElement
 {
     CPlayerPed* m_pPlayerPed = nullptr;
@@ -399,15 +409,59 @@ struct CClientPed : CClientStreamElement
     void _CreateLocalModel();
     void FinishLocalConstructor();
     float GetMaxHealth() { Configure("max-health"); return 100.0f; }
-    void SetHealth(float) { Configure("health"); }
+    bool                 SetHealth(float)
+    {
+        resetCalls.push_back("health");
+        Configure("health");
+        return scenario.healthAccepted && !m_bHealthLocked;
+    }
+    std::vector<std::string> resetCalls;
+    TestClothes              clothes{&resetCalls};
+    TestClothes*             m_pClothes = &clothes;
+    bool                     m_bHealthLocked = false;
     bool m_armorLocked = false;
     float m_armor = 0;
 #include "constructor-ops.inl"
-    void SetPosition(const CVector&, bool, bool) { Configure("position"); }
+    void SetPosition(const CVector&, bool, bool)
+    {
+        resetCalls.push_back("position");
+        Configure("position");
+    }
+    void SetInterior(unsigned char)
+    {
+        resetCalls.push_back("interior");
+        Configure("interior");
+    }
+    void SetDimension(unsigned)
+    {
+        resetCalls.push_back("dimension");
+        Configure("dimension");
+    }
+    void SetVoice(const char*, const char*)
+    {
+        resetCalls.push_back("voice");
+        Configure("voice");
+    }
+    void SetCanBeKnockedOffBike(bool)
+    {
+        resetCalls.push_back("knock-off");
+        Configure("knock-off");
+    }
+    void SetHeadless(bool)
+    {
+        resetCalls.push_back("headless");
+        Configure("headless");
+    }
+    void SetBleeding(bool)
+    {
+        resetCalls.push_back("bleeding");
+        Configure("bleeding");
+    }
     void RemoveAllWeapons() { Configure("weapons"); }
     void _DestroyLocalModel();
     void ReleaseLocalModel();
     bool HasLocalModel() const;
+    void            ResetLocalPlayerForDestruction();
     void BeginDestruction();
     void StreamIn(bool) override;
     void StreamOut() override { if (m_pPlayerPed) _DestroyModel(); }
@@ -496,6 +550,82 @@ static void OutputDebugLine(const char* line) { std::fprintf(stderr, "%s\n", lin
 static void CheckPed(const std::string& name)
 {
     CClientPed ped, previous;
+    if (name.rfind("destructor-reset-", 0) == 0)
+    {
+        CurrentPools selected;
+        const bool   classic = name == "destructor-reset-classic" || name == "destructor-reset-classic-locked-health";
+        activePools = classic ? static_cast<Pools*>(&pools) : static_cast<Pools*>(&selected);
+        pools.row = {&native, nullptr};
+        native.stored = nullptr;
+        ped._CreateLocalModel();
+        Expect(ped.HasLocalModel() && ped.GetGamePlayer() == &native, "destructor reset fixture did not acquire the local player");
+        ped.resetCalls.clear();
+        ped.m_bHealthLocked = name == "destructor-reset-classic-locked-health";
+        scenario.onConfigure = {};
+        scenario.healthAccepted = true;
+
+        if (name == "destructor-reset-refused-health")
+            scenario.healthAccepted = false;
+        else if (name == "destructor-reset-throws-health")
+            scenario.onConfigure = [](const std::string& stage)
+            {
+                if (stage == "health")
+                    throw std::runtime_error("health reset refused");
+            };
+        else if (name == "destructor-reset-throws-clothes")
+            scenario.onConfigure = [](const std::string& stage)
+            {
+                if (stage == "clothes")
+                    throw std::runtime_error("clothes reset refused");
+            };
+        else if (name == "destructor-reset-replaced-during-position")
+            scenario.onConfigure = [&](const std::string& stage)
+            {
+                if (stage == "position")
+                {
+                    selected.row = {&other, &previous};
+                    native.stored = &previous;
+                }
+            };
+        else if (name == "destructor-reset-expired-before-start")
+        {
+            selected.ExpireClientCleanupsForTest();
+            selected.row = {&other, &previous};
+            native.stored = &previous;
+        }
+
+        ped.ResetLocalPlayerForDestruction();
+        if (classic)
+        {
+            Expect(ped.resetCalls ==
+                       std::vector<std::string>{"health", "position", "interior", "dimension", "voice", "clothes", "knock-off", "headless", "bleeding"},
+                   "classic local-player destruction changed its reset sequence");
+        }
+        else if (name == "destructor-reset-refused-health" || name == "destructor-reset-throws-health")
+        {
+            Expect(ped.resetCalls == std::vector<std::string>{"health"}, "destructor reset continued after health refusal");
+        }
+        else if (name == "destructor-reset-throws-clothes")
+        {
+            Expect(ped.resetCalls == std::vector<std::string>{"health", "position", "interior", "dimension", "voice", "clothes"},
+                   "destructor reset continued after clothes refusal");
+        }
+        else if (name == "destructor-reset-replaced-during-position")
+        {
+            Expect(ped.resetCalls == std::vector<std::string>{"health", "position"}, "destructor reset used the replacement actor");
+        }
+        else
+        {
+            Expect(ped.resetCalls.empty(), "destructor reset touched an expired local-player claim");
+        }
+
+        ped._DestroyLocalModel();
+        Expect(!ped.m_pPlayerPed && !ped.m_pTaskManager && !scenario.references, "destructor reset refusal skipped local-player cleanup");
+        if (name == "destructor-reset-expired-before-start" || name == "destructor-reset-replaced-during-position")
+            Expect(selected.row.pEntity == &other && selected.row.pClientEntity == &previous, "destructor cleanup changed the replacement association");
+        activePools = &pools;
+        return;
+    }
     pools.row.pClientEntity = &previous;
     native.stored = &previous;
     if (name.rfind("pool-claim-", 0) == 0)

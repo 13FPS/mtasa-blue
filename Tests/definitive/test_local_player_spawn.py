@@ -19,6 +19,7 @@ CASES = (
     "spawn-packet-success-remote",
     "spawn-packet-success-classic",
     "spawn-packet-refused-skin",
+    "spawn-packet-refused-health",
     "spawn-packet-init-failure",
     "spawn-packet-withdrawn-during-model",
     "spawn-packet-replaced-during-sync",

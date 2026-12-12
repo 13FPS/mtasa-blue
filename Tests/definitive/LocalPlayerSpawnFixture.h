@@ -29,6 +29,7 @@ namespace spawn_fixture
     struct Scenario
     {
         bool                                    modelAccepted = true, localReady = true, installSkinImmediately = true, blockingChangeAccepted = true;
+        bool                                    healthAccepted = true;
         int                                     modelCalls = 0, blockingChanges = 0, spawnMutations = 0, spawnEvents = 0, syncContexts = 0, teamChanges = 0;
         int                                     deathResets = 0, dimensionUpdates = 0, interiorUpdates = 0, returnPositionResets = 0;
         int                                     vehicleResets = 0, puresyncTimes = 0, healthLocks = 0, protocolErrors = 0;
@@ -128,7 +129,11 @@ namespace spawn_fixture
         void  Teleport(const CVector&) { SpawnMutation("teleport"); }
         void  SetCurrentRotationNew(float) { SpawnMutation("rotation"); }
         float GetMaxHealth() const { return 100.0f; }
-        void  SetHealth(float) { SpawnMutation("health"); }
+        bool  SetHealth(float)
+        {
+            SpawnMutation("health");
+            return scenario.healthAccepted;
+        }
         void  RemoveAllWeapons() { SpawnMutation("weapons"); }
         void  SetArmor(float) { SpawnMutation("armor"); }
         void  ResetInterpolation() { SpawnMutation("interpolation"); }

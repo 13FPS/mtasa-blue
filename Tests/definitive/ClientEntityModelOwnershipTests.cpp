@@ -369,7 +369,8 @@ struct CClientPed
     CModelInfo *    m_pModelInfo = game.GetModelInfo(400), *m_pLoadedModelInfo = nullptr;
     void            UpdateSpatialData() {}
     void            SetStat(int, float) {}
-    void            Respawn(void*, bool, bool) {}
+    bool            allowRespawn = true;
+    bool            Respawn(void*, bool, bool) { return allowRespawn; }
     void            SetVoice(short, short) {}
     void            RunAnimationFromCache() {}
     bool            IsAnimationInProgress() { return false; }
@@ -525,6 +526,10 @@ int main(int argc, char** argv)
         Check(!p._ChangeModel() && p.actor.installs == initial && current->refs == 1, "lost actor reached a same-ID repair");
         p.actor.onClump = {};
         p.ownsActor = true;
+        p.allowRespawn = false;
+        Check(!p._ChangeModel() && p.actor.installs == initial && current->refs == 1 && multiplayer.automatic,
+              "refused resurrection installed a skin or lost the model reference");
+        p.allowRespawn = true;
         p.actor.afterSwitch = [&] { p.actor.rendered = true; };
         Check(p._ChangeModel() && p.actor.rendered && p.actor.installs == initial + 1 && current->refs == 1 && multiplayer.automatic,
               "same-ID repair must rebuild the clump and balance the previous reference");

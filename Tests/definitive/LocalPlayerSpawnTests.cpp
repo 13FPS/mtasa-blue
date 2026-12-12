@@ -63,6 +63,7 @@ static void Check(const std::string& name)
     if (player.m_bIsLocalPlayer && name != "spawn-packet-success-classic")
         player.m_localPlayerCleanup = true;
     scenario.modelAccepted = name != "spawn-packet-refused-skin";
+    scenario.healthAccepted = name != "spawn-packet-refused-health";
     if (name == "spawn-packet-empty-clump" || name == "spawn-packet-repaired-clump" || name == "spawn-packet-success-classic")
         player.m_pPlayerPed->rendered = false;
 
@@ -175,7 +176,7 @@ static void Check(const std::string& name)
                "failed model setup changed spawn state or published follow-ups");
     }
     else if (name == "spawn-packet-sdk-throws" || name == "spawn-packet-lost-skin" || name == "spawn-packet-lost-clump" ||
-             name == "spawn-packet-skin-changed-during-clump")
+             name == "spawn-packet-skin-changed-during-clump" || name == "spawn-packet-refused-health")
     {
         Expect(scenario.spawnMutations && !scenario.deathResets && !scenario.dimensionUpdates && !scenario.spawnEvents,
                "native refusal published packet follow-ups");

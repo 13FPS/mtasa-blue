@@ -39,7 +39,10 @@ CASES = ("init-refusal", "missing-pools", "pool-replaced", "missing-ped", "wrong
          "cleanup-vehicle-read", "cleanup-vehicle-remove", "pool-claim-replaced", "pool-claim-replaced-during-lookup",
          "pool-claim-classic-after-destruction", "pool-claim-reused-address", "selected-player-missing-clump-restored",
          "selected-player-missing-clump-absent", "selected-player-clump-lost-during-restore", "classic-player-missing-clump",
-         "selected-player-same-pool-reassigned-during-setup")
+         "selected-player-same-pool-reassigned-during-setup", "destructor-reset-classic", "destructor-reset-classic-locked-health",
+         "destructor-reset-refused-health",
+         "destructor-reset-throws-health", "destructor-reset-throws-clothes", "destructor-reset-replaced-during-position",
+         "destructor-reset-expired-before-start")
 
 
 def method(source, owner, name):
@@ -117,6 +120,8 @@ def main():
     restore = between(remote, "        // Jump straight to the target position", "        // Tell the streamer we created the player")
     parts += [remote.replace(restore, ""), method(ped, "CClientPed", "ReCreateGameEntity")]
     parts += [method(ped, "CClientPed", "ModelRequestCallback")]
+    local_reset = between(ped, "    // If this is the local player, give the player full health", "    else if (!m_bIsLocalPlayer)")
+    parts.append("void CClientPed::ResetLocalPlayerForDestruction()\n{\n" + local_reset + "\n}")
     destructor_start = between(ped, "CClientPed::~CClientPed()", "    g_pClientGame->RemovePedPointerFromSet(this);")
     parts.append(destructor_start.replace("CClientPed::~CClientPed()", "void CClientPed::BeginDestruction()", 1) + "}")
     parts += [event, method(game, "CClientGame", "Event_OnIngameAndConnected"), pulse,

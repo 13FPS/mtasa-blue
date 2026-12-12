@@ -10,10 +10,13 @@
 #include "NativeCameraRowBorrowProfile.h"
 #include "NativeCameraHistoryProfile.h"
 #include "NativeCameraUpdateProfile.h"
+#include "CPlayerCameraObservationDE.h"
 // CVector's inline SDK helpers require the existing shared float constants.
 #include <SharedUtil.Defines.h>
 #include <CVector.h>
 #include <CMatrix.h>
+#include <game/CCameraTransitionPose.h>
+#include <game/CEntityPhysicsState.h>
 #include <intrin.h>
 #include "NativeCameraDataProfile.h"
 #include "NativeStreamingCompletionContext.h"
@@ -171,6 +174,24 @@ namespace mta::game_de::NativeCameraDataMemory
             output = current;
             return ClockResult::Ok;
         }
+
+        void DecodeTransition(const unsigned char* camera, CameraTransitionSample& output) noexcept
+        {
+            static_assert(std::is_trivially_copyable_v<CVector> && sizeof(CVector) == 12);
+            output.state = camera[U::StateOffset];
+            std::memcpy(&output.fov, camera + U::FovOffset, sizeof(output.fov));
+            std::memcpy(&output.source, camera + U::SourceOffset, sizeof(output.source));
+            std::memcpy(&output.target, camera + U::TargetOffset, sizeof(output.target));
+            std::memcpy(&output.up, camera + U::UpOffset, sizeof(output.up));
+        }
+
+        void DecodeMatrix(const unsigned char* matrix, CMatrix& output) noexcept
+        {
+            std::memcpy(&output.vRight, matrix, sizeof(CVector));
+            std::memcpy(&output.vFront, matrix + U::MatrixStride, sizeof(CVector));
+            std::memcpy(&output.vUp, matrix + 2 * U::MatrixStride, sizeof(CVector));
+            std::memcpy(&output.vPos, matrix + 3 * U::MatrixStride, sizeof(CVector));
+        }
     }
 
     ClockResult ReadActive(std::uintptr_t image, CheckOwner owner, std::uint8_t& output) noexcept
@@ -194,16 +215,56 @@ namespace mta::game_de::NativeCameraDataMemory
         // One contiguous copy per observation keeps the transition byte,
         // interpolated FOV and all three vectors on the same camera update.
         // Inactive transitions still expose the actual retained field values.
-        static_assert(std::is_trivially_copyable_v<CVector> && sizeof(CVector) == 12);
         std::array<unsigned char, U::UpOffset + sizeof(CVector)> snapshot{};
         const auto                                               result = ReadStable(image, P::CameraRva, owner, Layout::Update, snapshot);
         if (result != ClockResult::Ok)
             return result;
-        output.state = snapshot[U::StateOffset];
-        std::memcpy(&output.fov, snapshot.data() + U::FovOffset, sizeof(output.fov));
-        std::memcpy(&output.source, snapshot.data() + U::SourceOffset, sizeof(output.source));
-        std::memcpy(&output.target, snapshot.data() + U::TargetOffset, sizeof(output.target));
-        std::memcpy(&output.up, snapshot.data() + U::UpOffset, sizeof(output.up));
+        DecodeTransition(snapshot.data(), output);
+        return ClockResult::Ok;
+    }
+
+    ClockResult ReadPlayerCameraObservation(std::uintptr_t image, CheckOwner owner, PlayerCameraObservation& output) noexcept
+    {
+        // A transition can end and the active row can change in one update.
+        // Confirm the entire camera and world together before selecting a pose.
+        std::array<unsigned char, U::CameraBytes> snapshot{};
+        const auto                                result = ReadStable(image, P::CameraRva, owner, Layout::Update, snapshot);
+        if (result != ClockResult::Ok)
+            return result;
+
+        PlayerCameraObservation next;
+        CMatrix                 pose;
+        next.transitioning = snapshot[U::StateOffset] != 0;
+        if (next.transitioning)
+        {
+            CameraTransitionSample sample{};
+            DecodeTransition(snapshot.data(), sample);
+            // The SDK can render a fallback direction for a missing target.
+            // A read-only observation must have a real direction to report.
+            if ((sample.target - sample.source).LengthSquared() <= FLOAT_EPSILON * FLOAT_EPSILON ||
+                !MtaGame::BuildCameraTransitionMatrix(sample.source, sample.target, sample.up, pose))
+                return ClockResult::ReadFailure;
+            next.fov = sample.fov;
+        }
+        else
+        {
+            const auto row = snapshot[P::ActiveRva - P::CameraRva];
+            if (row >= P::RowCount)
+                return ClockResult::ReadFailure;
+            static_assert(P::ArrayOffset + (P::RowCount - 1) * P::RowBytes + P::FovOffset + sizeof(float) <= U::CameraBytes);
+            std::memcpy(&next.fov, snapshot.data() + P::ArrayOffset + row * P::RowBytes + P::FovOffset, sizeof(next.fov));
+            DecodeMatrix(snapshot.data() + U::MatrixOffset, pose);
+            if (!MtaGame::CEntityPhysicsState::IsValidMatrix(pose) || pose.vFront.Normalize() == 0)
+                return ClockResult::ReadFailure;
+        }
+
+        // CClientCamera::GetFixedTarget reports a point one unit ahead of
+        // the camera. No row pointer, target entity or writable state escapes.
+        next.position = pose.vPos;
+        next.lookAt = pose.vPos + pose.vFront;
+        if (!next.IsValid())
+            return ClockResult::ReadFailure;
+        output = next;
         return ClockResult::Ok;
     }
 
@@ -215,10 +276,7 @@ namespace mta::game_de::NativeCameraDataMemory
         const auto                                                  result = ReadStable(image, P::CameraRva + U::MatrixOffset, owner, Layout::Update, snapshot);
         if (result != ClockResult::Ok)
             return result;
-        std::memcpy(&output.vRight, snapshot.data(), sizeof(CVector));
-        std::memcpy(&output.vFront, snapshot.data() + U::MatrixStride, sizeof(CVector));
-        std::memcpy(&output.vUp, snapshot.data() + 2 * U::MatrixStride, sizeof(CVector));
-        std::memcpy(&output.vPos, snapshot.data() + 3 * U::MatrixStride, sizeof(CVector));
+        DecodeMatrix(snapshot.data(), output);
         published = true;
         return ClockResult::Ok;
     }

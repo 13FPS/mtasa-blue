@@ -126,6 +126,86 @@ namespace CameraBasicsOwnerFixture
         std::puts("Production camera transition matrix and shake observation fixture completed");
     }
 
+    void CheckPlayerCamera(ClockImageFixture& fixture, NativeGameTimingAccess& access, std::uint64_t generation)
+    {
+        const auto put = [&](std::size_t offset, const auto& value) { fixture.Put(P::CameraRva + offset, value); };
+        put(0x5a, std::uint8_t{0});
+        put(0x190, 43.0f);
+        put(0x348, 62.5f);
+        put(0x500, 101.0f);
+        put(0x100, std::numeric_limits<float>::quiet_NaN());
+        put(0x830, CVector(1, 0, 0));
+        put(0x840, CVector(0, 3, 0));
+        put(0x850, CVector(0, 0, 1));
+        put(0x860, CVector(21, 22, 23));
+        PlayerCameraObservation    view;
+        const auto                 read = [&] { return ReadPlayerCameraObservation(access, generation, view); };
+        const std::array<float, 3> fovs{43.0f, 62.5f, 101.0f};
+        for (std::uint8_t row = 0; row != fovs.size(); ++row)
+        {
+            put(0x5b, row);
+            Check(read() == ClockResult::Ok && !view.transitioning && view.position == CVector(21, 22, 23) && view.lookAt == CVector(21, 23, 23) &&
+                      view.fov == fovs[row],
+                  "the current view uses the final camera matrix and the selected row FOV while transition data is inactive");
+        }
+
+        put(0x5b, std::uint8_t{255});
+        put(0x5a, std::uint8_t{2});
+        put(0x100, 79.5f);
+        put(0x7b0, CVector(1, 2, 3));
+        put(0x7bc, CVector(1, 2, -7));
+        put(0x7c8, CVector(0, 1, 0));
+        const auto unchanged = [&] { return view.transitioning && view.position == CVector(1, 2, 3) && view.lookAt == CVector(1, 2, 2) && view.fov == 79.5f; };
+        Check(read() == ClockResult::Ok && unchanged(), "an interpolated view has its own direction and FOV independent of the inactive row");
+        Check(ReadPlayerCameraObservation(access, 0, view) == ClockResult::OwnerConflict &&
+                  ReadPlayerCameraObservation(access, generation + 1, view) == ClockResult::OwnerConflict && unchanged(),
+              "only the qualified camera generation can publish a view");
+        Check(NativeStreamingCompletionContext::TryEnter(), "hold the world operation before player camera observation");
+        Check(read() == ClockResult::Busy && unchanged(), "a busy world refuses the entire player camera view");
+        NativeStreamingCompletionContext::Leave();
+
+        put(0x7bc, CVector(1, 2, 3));
+        Check(read() == ClockResult::ReadFailure && unchanged(), "a missing transition direction cannot become a synthetic player view");
+        put(0x7bc, CVector(9, 2, 3));
+        put(0x7c8, CVector(0, std::numeric_limits<float>::infinity(), 0));
+        Check(read() == ClockResult::ReadFailure && unchanged(), "an unusable interpolation basis cannot fall back to a steady pose");
+        put(0x7c8, CVector(0, 1, 0));
+        put(0x100, std::numeric_limits<float>::quiet_NaN());
+        Check(read() == ClockResult::ReadFailure && unchanged(), "a bad transition FOV cannot publish a new camera direction");
+        put(0x5a, std::uint8_t{0});
+        Check(read() == ClockResult::ReadFailure && unchanged(), "an invalid active selector cannot fall back to another row");
+        put(0x5b, std::uint8_t{1});
+        for (const float invalid : {0.0f, 180.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()})
+        {
+            put(0x348, invalid);
+            Check(read() == ClockResult::ReadFailure && unchanged(), "an unusable perspective angle cannot publish a default player FOV");
+        }
+        put(0x348, 62.5f);
+        put(0x840, CVector());
+        Check(read() == ClockResult::ReadFailure && unchanged(), "a zero camera front cannot supply a look-at point");
+        put(0x840, CVector(0, 1, 0));
+        put(0x860, CVector(16001, 22, 23));
+        Check(read() == ClockResult::ReadFailure && unchanged(), "player observation refuses an invalid matrix without requesting a repair");
+        put(0x860, CVector(21, 22, 23));
+
+        for (const auto offset : {0x348u, 0x860u})
+        {
+            mutateAddress = fixture.image + P::CameraRva + offset;
+            ownerChecks = 0;
+            mutateOn = 3;
+            Check(NativeCameraDataMemory::ReadPlayerCameraObservation(fixture.image, &MutatingOwner, view) == ClockResult::BindingChanged && unchanged(),
+                  "a final FOV or position change refuses the whole camera view");
+        }
+        mutateOn = 0;
+        const auto& pin = U::Pins.back();
+        const auto  changed = static_cast<unsigned char>(pin.bytes[0] ^ 1);
+        fixture.Patch(pin.rva, &changed, 1);
+        const auto unsupported = read();
+        fixture.Patch(pin.rva, pin.bytes, 1);
+        Check(unsupported == ClockResult::UnsupportedBuild && unchanged(), "a changed update cannot supply an apparently valid camera position");
+        std::puts("Production player camera observation fixture completed");
+    }
+
     void CheckShakeForce(ClockImageFixture& fixture, NativeGameTimingAccess& access, std::uint64_t generation)
     {
         namespace W = NativeCameraFovWriteCalls;
@@ -356,6 +436,8 @@ namespace CameraBasicsOwnerFixture
             Check(result != ClockResult::Ok && fov == 0xdeadbeef && !runtime.stopping.load(),
                   "a foreign thread cannot borrow the retained camera owner or modify caller bits");
             callback.action = [&](NativeGameTimingAccess& access) { CheckUpdate(fixture, access, state.generation); };
+            pulse();
+            callback.action = [&](NativeGameTimingAccess& access) { CheckPlayerCamera(fixture, access, state.generation); };
             pulse();
             callback.action = [&](NativeGameTimingAccess& access) { CheckShakeForce(fixture, access, state.generation); };
             pulse();

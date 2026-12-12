@@ -1062,10 +1062,39 @@ namespace
         receipt.frames = 123;
         const auto initial = receipt;
         const auto unchanged = [&] { return std::memcmp(&initial, &receipt, sizeof(initial)) == 0; };
+        static_assert(sizeof(LocalPlayerFrameV1) == 144 && offsetof(LocalPlayerFrameV1, position) == 72 &&
+                      offsetof(LocalPlayerFrameV1, cameraTargetResult) == 128 && offsetof(LocalPlayerFrameV1, reserved) == 136);
+        LocalPlayerFrameV1 playerFrame;
+        playerFrame.nativeModel = 123;
+        const auto initialFrame = playerFrame;
+        const auto frameUntouched = [&] { return std::memcmp(&initialFrame, &playerFrame, sizeof(playerFrame)) == 0; };
+        Check(ReadGameLocalPlayerFrameV1(1, adapter.value, 1, &playerFrame) == Status::NotInitialized && frameUntouched(),
+              "player observation requires the adapter's producer");
         Check(BeginGameSessionPreparationV1(1, adapter.value, &request, &state) == Status::NotInitialized &&
                   ReadGameSessionPreparationV1(1, adapter.value, 1, &receipt) == Status::NotInitialized && unchanged(),
               "session preparation requires an initialized producer");
         Check(adapter.value->Initialize(owner.Get()) == Status::Ok, "initialize production session adapter");
+        Check(ReadGameLocalPlayerFrameV1(0, adapter.value, 1, &playerFrame) == Status::InvalidArgument &&
+                  ReadGameLocalPlayerFrameV1(1, nullptr, 1, &playerFrame) == Status::InvalidArgument &&
+                  ReadGameLocalPlayerFrameV1(1, adapter.value, 0, &playerFrame) == Status::InvalidArgument &&
+                  ReadGameLocalPlayerFrameV1(1, adapter.value, 1, nullptr) == Status::InvalidArgument && frameUntouched(),
+              "player frame rejects a wrong ABI, absent owner, missing generation or missing output");
+        for (auto* field : {&playerFrame.version, &playerFrame.size, &playerFrame.reserved[0], &playerFrame.reserved[1]})
+        {
+            ++*field;
+            const auto prior = playerFrame;
+            Check(ReadGameLocalPlayerFrameV1(1, adapter.value, 1, &playerFrame) == Status::InvalidArgument && !std::memcmp(&playerFrame, &prior, sizeof(prior)),
+                  "a malformed player frame cannot be filled or repaired");
+            --*field;
+        }
+        playerFrame.size = 0;
+        Check(ReadGameLocalPlayerFrameV1(1, adapter.value, 1, &playerFrame) == Status::InvalidArgument && !playerFrame.size,
+              "a zeroed size does not opt into an unchecked player frame copy");
+        playerFrame = initialFrame;
+        playerFrame.version = 0;
+        Check(ReadGameLocalPlayerFrameV1(1, adapter.value, 1, &playerFrame) == Status::InvalidArgument && !playerFrame.version,
+              "an unversioned player frame cannot bypass ABI validation");
+        playerFrame = initialFrame;
         NativePresentationPolicyBorrow presenter;
         Check(BeginGameClientSessionV1(1, adapter.value, &request, &state, nullptr) == Status::InvalidArgument &&
                   BeginGameClientSessionV1(1, adapter.value, &request, &state, &presenter) == Status::InvalidArgument && !state.generation,
@@ -1147,12 +1176,16 @@ namespace
                   ReadGameSessionPreparationV1(1, adapter.value, selected + 1, &receipt) == Status::InvalidArgument &&
                   EndGameClockServiceV1(1, adapter.value, selected + 1) == Status::Unsupported && unchanged(),
               "a foreign generation cannot read or retire the loaded attempt");
-        std::array<Status, 3> foreign{};
+        Check(ReadGameLocalPlayerFrameV1(1, adapter.value, selected, &playerFrame) == Status::NotInitialized &&
+                  ReadGameLocalPlayerFrameV1(1, adapter.value, selected + 1, &playerFrame) == Status::InvalidArgument && frameUntouched(),
+              "failed activation and a foreign generation cannot supply a player frame");
+        std::array<Status, 4> foreign{};
         std::thread           worker(
             [&]
             {
                 foreign = {BeginGameSessionPreparationV1(1, adapter.value, &request, &other),
-                           ReadGameSessionPreparationV1(1, adapter.value, selected, &receipt), EndGameClockServiceV1(1, adapter.value, selected)};
+                           ReadGameSessionPreparationV1(1, adapter.value, selected, &receipt),
+                           ReadGameLocalPlayerFrameV1(1, adapter.value, selected, &playerFrame), EndGameClockServiceV1(1, adapter.value, selected)};
             });
         worker.join();
         Check(std::all_of(foreign.begin(), foreign.end(), [](Status value) { return value == Status::WrongThread; }) && unchanged(),
@@ -1163,6 +1196,8 @@ namespace
                   adapter.value->Reset() == Status::Ok && adapter.value->GetCapabilities() == implementedCapabilities && !adapter.value->GetGameInterface() &&
                   adapter.value->Shutdown() == Status::Ok,
               "retirement and Reset retain the ABI6 gameplay boundary across generation changes");
+        Check(ReadGameLocalPlayerFrameV1(1, adapter.value, selected, &playerFrame) == Status::NotInitialized && frameUntouched(),
+              "shutdown and a refused background read preserve the previous player frame");
         std::cout << "Production loaded session optional adapter contract fixture completed\n";
     }
 

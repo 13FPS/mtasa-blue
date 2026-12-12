@@ -91,6 +91,7 @@ public:
     bool                 BeginNativeSessionPreparation(const mta::game_de::ClockServiceRequestV1& request, mta::game_de::ClockServiceStateV1& state);
     bool BeginNativeClientFrames(const mta::game_de::ClockServiceRequestV1&, mta::game_de::ClockServiceStateV1&, const mta::game_de::GameClientFrameSinkV1&);
     bool                 ReadNativeSessionPreparation(std::uint64_t generation, mta::game_de::SessionPreparationStateV1& state);
+    bool                 ReadNativeLocalPlayerFrame(std::uint64_t generation, mta::game_de::LocalPlayerFrameV1& state);
     bool                 HasGameTimeService() const noexcept;
     mta::game_de::Status ReadGameTimeState(mta::game_de::GameTimeStateV1& state) noexcept;
     mta::game_de::Status ReadFrontendAdmission(mta::game_de::FrontendAdmissionStateV1& state) noexcept;
@@ -165,6 +166,7 @@ private:
     decltype(&mta::game_de::BeginGameClientSessionV1)               m_clientSessionBegin = nullptr;
     decltype(&mta::game_de::BeginGameClientSessionV2)               m_clientFramesBegin = nullptr;
     decltype(&mta::game_de::ReadGameSessionPreparationV1)           m_sessionPreparationRead = nullptr;
+    decltype(&mta::game_de::ReadGameLocalPlayerFrameV1)             m_localPlayerFrameRead = nullptr;
     decltype(&mta::game_de::ReadGameTimeStateV1)                    m_gameTimeRead = nullptr;
     decltype(&mta::game_de::UpdateGameLocalPlayerSampleV1)          m_localPlayerUpdate = nullptr;
     decltype(&mta::game_de::ReadGameLocalPlayerSampleV1)            m_localPlayerRead = nullptr;

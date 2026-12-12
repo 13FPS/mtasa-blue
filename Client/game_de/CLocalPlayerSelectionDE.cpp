@@ -41,8 +41,9 @@ namespace mta::game_de
         const auto observedSequence = sequence.load();
         const auto observedTimestamp = timestamp.load();
         const auto observedHandle = handle.load();
+        const auto observedModel = model.load();
         if (revision.load() != observedRevision || observedGeneration != observed.frontendGeneration || observedSequence != observed.sampleSequence ||
-            observedTimestamp != observed.sampleAtMs || observedHandle != observed.ped.handle)
+            observedTimestamp != observed.sampleAtMs || observedHandle != observed.ped.handle || observedModel != observed.scriptModel)
             return false;
 
         const auto now = GetTickCount64();
@@ -59,6 +60,7 @@ namespace mta::game_de
         sequence.store(present ? sample.sequence : 0);
         timestamp.store(present ? sample.sampleAtMs : 0);
         handle.store(present ? sample.localPedHandle : 0);
+        model.store(present ? sample.modelId : 0);
         ++revision;
     }
 
@@ -230,6 +232,10 @@ namespace mta::game_de
         Observation next;
         next.ped = transform.ped;
         next.position = transform.position;
+        // Keep the physical velocity in SDK units. The script's separately
+        // scaled velocity cannot stand in for the native transform.
+        next.velocity = transform.velocity;
+        next.scriptModel = samples.model.load();
         next.frontendGeneration = frontend;
         next.sampleSequence = selectedSequence;
         next.sampleAtMs = samples.timestamp.load();

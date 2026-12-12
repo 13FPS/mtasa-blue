@@ -110,10 +110,28 @@ The adapter copies those values into its existing local observation and the
 versioned player sample API. A refresh publishes one replacement so the engine
 cannot mistake an intermediate clear for a player withdrawal. A producer
 withdrawal clears both reads. Without a fresh sample, the adapter expires the
-observation after one second. The
-receipt identifies the generation and sequence Core accepted. When GTA reloads
+observation after one second. The receipt identifies the generation and
+sequence Core accepted. When GTA reloads
 a save, the next mission script resumes that sequence in the same generation
 after the previous publisher thread exits.
+
+While the prepared session is waiting for client services or stock models,
+or when running an observation-only session, Core can call
+`ReadNativeLocalPlayerFrame` through the optional `ReadGameLocalPlayerFrameV1`
+export. The engine callback verifies the same script publication, pool
+allocation, native model and render association across the read. The frame
+keeps the script skin separate from the native model and includes the actor's
+position, velocity in SDK units, status and presence of a render link. A new
+publication, an expired sample or a failed actor read invalidates the frame.
+
+Check each optional result before using its values. The area is a full
+32-bit value. The camera reports its position, a point one unit forward,
+transition state and field of view. A separate result tells Core whether the
+stable main camera target matches the selected player. A fixed camera can
+have a valid view without that match. A successful stock check only confirms
+distinct, stable bank entries for models 0 and 7. A missing entry can coexist
+with a valid actor. These observations grant no model references, control
+over the player or permission to publish a game.
 
 The pool factory can construct `CPlayerPedCompositionDE` directly. It
 implements the complete SDK player surface and the physics repair hook.

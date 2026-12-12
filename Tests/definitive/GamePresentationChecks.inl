@@ -380,6 +380,7 @@
                     auto* actor = dynamic_cast<CPlayerPed*>(registry->GetLocalPlayerRow()->pEntity);
                     Check(actor && actor == registry->GetPedFromRef(candidate.localPedHandle), "the game's player differs from its registered actor");
                     native->modelIndex = 7;
+                    native->loaded[0] = true;
                     actor->SetModelIndex(0);
                     CVector spawnPoint(12.f, 3.f, -5.f);
                     actor->Respawn(&spawnPoint, false);

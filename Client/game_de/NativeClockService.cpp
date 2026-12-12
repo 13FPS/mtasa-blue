@@ -12,6 +12,8 @@
 #include "NativeGameTimingAccess.h"
 #include "NativeWorldPedAccess.h"
 #include "NativePlayerStateOwner.h"
+#include "NativeLocalPlayerAppearanceAccess.h"
+#include "CPlayerCameraObservationDE.h"
 #include "NativePlayerMovingListOwner.h"
 #include "NativePreparedGameBorrow.h"
 #include "NativeGameStateMemory.h"
@@ -244,6 +246,8 @@ namespace mta::game_de
                                    public NativeGameTimingAccess,
                                    public NativeWorldPedAccess,
                                    public NativePlayerStateOwner,
+                                   public NativeLocalPlayerAppearanceAccess,
+                                   public NativePlayerCameraObservationAccess,
                                    public NativePlayerMovingListOwner,
                                    public NativeCameraObservationAccess,
                                    public NativeCameraShakeAccess,
@@ -394,6 +398,8 @@ namespace mta::game_de
             ClockResult ReadCameraSphereVisible(const CVector&, float, bool&) noexcept override;
             ClockResult ReadCameraTransition(CameraTransitionSample&) const noexcept override;
             ClockResult ReadCameraMatrix(std::uint64_t, CMatrix&, bool&) noexcept override;
+            ClockResult ReadPlayerCameraObservation(std::uint64_t, PlayerCameraObservation&) noexcept override;
+            ClockResult ReadLocalPlayerAppearance(std::uint64_t, const NativePedPoolReader::Value&, LocalPlayerAppearance&) noexcept override;
             ClockResult ReadCameraShakeForce(std::uint64_t, std::optional<float>&) noexcept override;
             ClockResult SetCameraShakeForce(std::uint64_t, float) noexcept override;
             ClockResult ResetCameraShake(std::uint64_t) noexcept override;
@@ -6784,6 +6790,12 @@ namespace mta::game_de
                 return ClockResult::OwnerConflict;
             return NativeCameraDataMemory::ReadMatrix(runtime.image, &CheckTimingOwner, output, published);
         }
+        ClockResult NativeAccess::ReadPlayerCameraObservation(std::uint64_t generation, PlayerCameraObservation& output) noexcept
+        {
+            if (!generation || generation != runtime.generation.load() || generation != timingCallbackGeneration)
+                return ClockResult::OwnerConflict;
+            return NativeCameraDataMemory::ReadPlayerCameraObservation(runtime.image, &CheckTimingOwner, output);
+        }
         ClockResult NativeAccess::ReadCameraShakeForce(std::uint64_t generation, std::optional<float>& output) noexcept
         {
             if (!generation || generation != runtime.generation.load() || generation != timingCallbackGeneration)
@@ -7530,6 +7542,44 @@ namespace mta::game_de
             output = next;
             return ClockResult::Ok;
         }
+        ClockResult NativeAccess::ReadLocalPlayerAppearance(std::uint64_t generation, const NativePedPoolReader::Value& selected,
+                                                            LocalPlayerAppearance& output) noexcept
+        {
+            // Before SDK registration there is no reference token to borrow.
+            // Resolve the actual local player and recheck the complete pool
+            // identity on both sides of the existing read-only primitives.
+            if (!generation || generation != runtime.generation.load() || generation != timingCallbackGeneration)
+                return ClockResult::OwnerConflict;
+            NativePedPoseMutation pose;
+            if (!pose)
+                return ClockResult::Busy;
+            const auto ped = selected;
+            const auto verify = [&]() noexcept
+            {
+                std::uintptr_t current{};
+                auto           result = ReadLocalPlayerAddress(current);
+                if (result != ClockResult::Ok)
+                    return result;
+                if (!current || current != ped.nativePed || ped.vtable != runtime.image + NativePlayerInfoProfile::PlayerVtableRva)
+                    return ClockResult::BindingChanged;
+                return RecheckPedPoolHandle(ped);
+            };
+            auto result = verify();
+            if (result != ClockResult::Ok)
+                return result;
+            LocalPlayerAppearance observed;
+            result = NativePedMetadataMemory({runtime.image}, &CheckTimingOwner).Read(ped, observed.metadata);
+            if (result != ClockResult::Ok)
+                return result;
+            result = NativePedRenderMemory({runtime.image}, &CheckTimingOwner).Read(ped, observed.render);
+            if (result != ClockResult::Ok || (result = verify()) != ClockResult::Ok)
+                return result;
+            if (!BindPlayerState().Current(ped))
+                return ClockResult::BindingChanged;
+            output = observed;
+            return ClockResult::Ok;
+        }
+
         ClockResult NativeAccess::ReadPedMetadata(const NativePedReferenceToken& token, NativePedMetadata& output) noexcept
         {
             auto result = CheckTimingOwner();

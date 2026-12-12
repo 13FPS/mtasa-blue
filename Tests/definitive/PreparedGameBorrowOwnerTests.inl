@@ -108,6 +108,51 @@ namespace PreparedGameBorrowOwnerFixture
         probe.result = probe.reader.CheckStockModels();
     }
 
+    void InstallLocalFrameSources(ClockImageFixture& fixture, WorldGroundOwnerFixture::Writes& writes)
+    {
+        namespace Camera = NativeCameraDataProfile;
+        const auto code = [&](const auto& pins)
+        {
+            for (const auto& pin : pins)
+                WorldGroundOwnerFixture::Writes::Apply(&writes, pin.rva, pin.bytes, pin.size, PAGE_EXECUTE_READ);
+        };
+        const auto sections = [&](const auto& pins)
+        {
+            for (const auto& pin : pins)
+                WorldGroundOwnerFixture::Writes::Apply(&writes, pin.rva, pin.bytes, pin.size, pin.code ? PAGE_EXECUTE_READ : PAGE_READONLY);
+        };
+        code(NativePedMetadataProfile::Code);
+        code(NativePedRenderProfile::Code);
+        code(NativeStreamingLoadAllProfile::Code);
+        sections(NativeStartupOwnerProfile::pins);
+        sections(NativeStartupWorldProfile::pins);
+        sections(NativeGameStateProfile::pins);
+        code(NativeUObjectMembershipProfile::pins);
+        NativeWorldAreaFixture::Install(fixture.image, &WorldGroundOwnerFixture::Writes::Apply, &writes);
+        writes.Global(NativeWorldAreaProfile::AreaRva, std::uint32_t{0x800000ff});
+        code(Camera::Pins);
+        code(NativeCameraMainTargetProfile::Pins);
+        code(NativeCameraUpdateProfile::Pins);
+        for (const auto& group : Camera::Groups)
+        {
+            writes.Global(group.slotRva, fixture.image + group.entryRva, PAGE_READONLY);
+            writes.Global(group.tableSlotRva, static_cast<std::uint32_t>(group.branchRva), PAGE_EXECUTE_READ);
+        }
+        writes.Global(Camera::CrtPointerRva, fixture.image + Camera::CrtWrapperRva, PAGE_READONLY);
+        // Use the same independently seeded matrix and row layout as the
+        // camera owner checks. Neither the script nor Core supplies this view.
+        std::array<unsigned char, NativeCameraUpdateProfile::CameraBytes> camera{};
+        const auto put = [&](std::size_t offset, const auto& value) { std::memcpy(camera.data() + offset, &value, sizeof(value)); };
+        put(0, fixture.image + Camera::CameraVtableRva);
+        put(0x5b, std::uint8_t{1});
+        put(0x348, 62.5f);
+        put(0x830, CVector(1, 0, 0));
+        put(0x840, CVector(0, 1, 0));
+        put(0x850, CVector(0, 0, 1));
+        put(0x860, CVector(21, 22, 23));
+        WorldGroundOwnerFixture::Writes::Apply(&writes, Camera::CameraRva, camera.data(), camera.size(), PAGE_READWRITE);
+    }
+
     void Run(ClockImageFixture& fixture)
     {
         // Reuse the genuine completed constructor prerequisite. The graph
@@ -385,6 +430,10 @@ namespace PreparedGameBorrowOwnerFixture
         // Use the fixture's qualified player data in an owned pool, allowing
         // script and engine identities to disagree without changing the game.
         namespace Pool = NativePedPoolProfile;
+        InstallLocalFrameSources(fixture, writes);
+        NativeStreamingLoadAllFixture::Graph frameWorld(fixture.image, reinterpret_cast<std::uintptr_t>(fixture.frameOwner.data()),
+                                                        &WorldGroundOwnerFixture::Writes::Apply, &writes);
+        fixture.SetFrameReceiver(fixture.frameOwner.data());
         for (const auto& pin : Pool::Code)
             WorldGroundOwnerFixture::Writes::Apply(&writes, pin.rva, pin.bytes, pin.size, PAGE_EXECUTE_READ);
         for (const auto& pin : NativeModelBankProfile::Code)
@@ -410,6 +459,11 @@ namespace PreparedGameBorrowOwnerFixture
         flags[0] = flags[1] = 1;
         std::memcpy(slots.data(), fixture.statsPed.data(), fixture.statsPed.size());
         std::memcpy(slots.data() + Pool::ObjectStride, fixture.statsPed.data(), fixture.statsPed.size());
+        const auto setField = [&](std::size_t offset, const auto& value) { std::memcpy(slots.data() + offset, &value, sizeof(value)); };
+        setField(NativePedMetadataProfile::TypeOffset, std::uint8_t{3 | (4 << 3)});
+        setField(NativePedMetadataProfile::ModelOffset, std::uint16_t{7});
+        setField(NativePedRenderProfile::RenderOffset, reinterpret_cast<std::uintptr_t>(stockModelInfos.data()));
+        setField(Transform::VelocityOffset, CVector(0.25f, -0.5f, 1.0f));
         struct PoolHeader
         {
             std::uint8_t* objects;
@@ -420,6 +474,8 @@ namespace PreparedGameBorrowOwnerFixture
         static_assert(offsetof(PoolHeader, owns) == Pool::OwnsOffset);
         writes.Global(Pool::RootRva, reinterpret_cast<std::uintptr_t>(&header));
         writes.Global(NativePlayerInfoProfile::BankRva, reinterpret_cast<std::uintptr_t>(slots.data()));
+        constexpr auto mainTargetRva = NativeCameraDataProfile::CameraRva + 0x7f8;
+        fixture.Put(mainTargetRva, reinterpret_cast<std::uintptr_t>(slots.data()));
         const auto stockModelInfoZero = reinterpret_cast<std::uintptr_t>(stockModelInfos.data());
         const auto stockModelInfoSeven = reinterpret_cast<std::uintptr_t>(stockModelInfos.data() + 8);
         const auto stockModelInfoReplacement = reinterpret_cast<std::uintptr_t>(stockModelInfos.data() + 16);
@@ -466,6 +522,8 @@ namespace PreparedGameBorrowOwnerFixture
                 sample.generation = 71;
                 sample.sequence = 8;
                 sample.localPedHandle = 1;
+                sample.x = 111.0f;
+                sample.velocityY = 222.0f;
                 sample.sampleAtMs = GetTickCount64();
                 session.PlayerSamples().Publish(sample);
                 std::uint32_t                   handle = 123;
@@ -484,6 +542,25 @@ namespace PreparedGameBorrowOwnerFixture
 
                 const auto firstObservation = probe.observation;
                 auto&      playerSamples = session.PlayerSamples();
+                LocalPlayerFrameV1 frame;
+                frame.frame = 99;
+                Check(!session.ReadPlayerFrame(selected + 1, frame) && frame.frame == 99, "a foreign clock generation leaves local frame output unchanged");
+                Check(session.ReadPlayerFrame(selected, frame) && frame.generation == selected && frame.frame == receipt.frames &&
+                          frame.frontendGeneration == 71 && frame.sampleSequence == 8 && frame.sampleAtMs == sample.sampleAtMs && frame.scriptModel == 0 &&
+                          frame.nativeModel == 7 && frame.entityStatus == 4 && frame.renderPresent == 1 && frame.position[0] == 0.0f &&
+                          frame.velocity[0] == 0.25f && frame.velocity[1] == -0.5f && frame.velocity[2] == 1.0f,
+                      "a qualified frame distinguishes a pending script skin from the selected ped's actual model, render link and physical velocity");
+                Check(frame.stockResult == ClockResult::Ok && frame.areaResult == ClockResult::Ok && frame.area == 0x800000ff &&
+                          frame.cameraResult == ClockResult::Ok && frame.cameraFov == 62.5f && !frame.cameraTransition && frame.cameraPosition[0] == 21 &&
+                          frame.cameraPosition[1] == 22 && frame.cameraLookAt[1] == 23 && !session.BorrowGame() && !runtime.pedReferences.IsRetained() &&
+                          !runtime.modelBackingReferences.IsRetained(),
+                      "native world area and camera values are copied without publishing a game or borrowing player and model references");
+                Check(frame.cameraTargetResult == ClockResult::Ok && frame.cameraTargetsPlayer == 1 && !runtime.cameraRowBorrows.IsRetained(),
+                      "the main camera targets the selected player without acquiring an active camera row");
+                LocalPlayerAppearance rejected{};
+                rejected.render = 99;
+                Check(runtime.access.ReadLocalPlayerAppearance(selected, firstObservation.ped, rejected) == ClockResult::OwnerConflict && rejected.render == 99,
+                      "an observation cannot be reused as native authority on the producer thread");
                 Check(playerSamples.Matches(firstObservation), "a fresh engine observation matches its exact stable script publication");
                 auto mismatchedObservation = firstObservation;
                 ++mismatchedObservation.frontendGeneration;
@@ -525,40 +602,100 @@ namespace PreparedGameBorrowOwnerFixture
                 // publication, so it cannot keep the earlier observation current.
                 playerSamples.Publish(sample);
                 Check(!playerSamples.Matches(firstObservation), "producer matching rejects same-value republication by revision");
+                const auto oldFrame = frame;
+                Check(!session.ReadPlayerFrame(selected, frame) && !std::memcmp(&oldFrame, &frame, sizeof(frame)),
+                      "same-value republication invalidates the last local frame until the owner runs again");
 
-                // This gate reads the two stock model-bank rows only as opaque
-                // associations. It must not acquire either a ped or model hold.
-                StockModelProbe stockModels(session.PlayerSamples(), runtime.access);
-                sessionObserver.observer = &CheckStockModels;
-                sessionObserver.context = &stockModels;
-                engine.Pulse(loaded, selected);
-                Check(stockModels.result == ClockResult::Ok && !runtime.pedReferences.IsRetained() && !runtime.modelBackingReferences.IsRetained(),
-                      "stock model preflight accepts two present distinct native model rows without acquiring lifetime holds");
-
-                writes.Global(NativeModelBankProfile::BankRva, std::uintptr_t{0});
-                engine.Pulse(loaded, selected);
-                Check(stockModels.result == ClockResult::NotInitialized, "stock model preflight refuses a missing required stock row");
-                writes.Global(NativeModelBankProfile::BankRva, stockModelInfoZero);
-
-                writes.Global(NativeModelBankProfile::BankRva + 7 * NativeModelBankProfile::SlotBytes, stockModelInfoZero);
-                engine.Pulse(loaded, selected);
-                Check(stockModels.result == ClockResult::BindingChanged, "stock model preflight refuses distinct indices aliased to one opaque model info");
-                writes.Global(NativeModelBankProfile::BankRva + 7 * NativeModelBankProfile::SlotBytes, stockModelInfoSeven);
-
-                writes.Global(NativeModelBankProfile::BankRva, stockModelInfoReplacement);
-                engine.Pulse(loaded, selected);
-                Check(stockModels.result == ClockResult::Ok, "stock model preflight re-reads and accepts the current qualified replacement entry");
-                writes.Global(NativeModelBankProfile::BankRva, stockModelInfoZero);
-
-                // The four independent bank checks span multiple real frames.
-                // Publish a fresh sample of the same actor for each later
-                // observation, as the script does in a running game.
+                // Independent checks span real engine frames. Renew the
+                // script sample so an expired publication cannot mask the
+                // bank or appearance condition being exercised.
                 const auto refreshPlayer = [&]
                 {
                     ++sample.sequence;
                     sample.sampleAtMs = GetTickCount64();
                     session.PlayerSamples().Publish(sample);
                 };
+                // The main target can move to another occupied slot or clear
+                // without invalidating the independently qualified camera view.
+                for (const auto target : {reinterpret_cast<std::uintptr_t>(slots.data() + Pool::ObjectStride), std::uintptr_t{0}})
+                {
+                    fixture.Put(mainTargetRva, target);
+                    refreshPlayer();
+                    engine.Pulse(loaded, selected);
+                    Check(session.ReadPlayerFrame(selected, frame) && frame.cameraTargetResult == ClockResult::Ok && !frame.cameraTargetsPlayer &&
+                              frame.cameraResult == ClockResult::Ok && frame.cameraFov == 62.5f && !runtime.cameraRowBorrows.IsRetained(),
+                          "a different or absent camera target is a current negative observation and leaves the pose available");
+                }
+                fixture.Put(mainTargetRva, firstObservation.ped.nativePed);
+                const auto& targetPin = NativeCameraMainTargetProfile::Pins.front();
+                const auto  changedTargetPin = static_cast<unsigned char>(targetPin.bytes[0] ^ 1);
+                fixture.Patch(targetPin.rva, &changedTargetPin, 1);
+                refreshPlayer();
+                engine.Pulse(loaded, selected);
+                fixture.Patch(targetPin.rva, targetPin.bytes, 1);
+                Check(session.ReadPlayerFrame(selected, frame) && frame.cameraTargetResult == ClockResult::UnsupportedBuild && !frame.cameraTargetsPlayer &&
+                          frame.cameraResult == ClockResult::Ok && frame.cameraFov == 62.5f,
+                      "a refused main target has a separate status from a verified camera view");
+
+                // This gate reads the two stock model-bank rows only as opaque
+                // associations. It must not acquire either a ped or model hold.
+                StockModelProbe stockModels(session.PlayerSamples(), runtime.access);
+                sessionObserver.observer = &CheckStockModels;
+                sessionObserver.context = &stockModels;
+                refreshPlayer();
+                engine.Pulse(loaded, selected);
+                Check(stockModels.result == ClockResult::Ok && !runtime.pedReferences.IsRetained() && !runtime.modelBackingReferences.IsRetained(),
+                      "stock model preflight accepts two present distinct native model rows without acquiring lifetime holds");
+
+                writes.Global(NativeModelBankProfile::BankRva, std::uintptr_t{0});
+                refreshPlayer();
+                engine.Pulse(loaded, selected);
+                Check(stockModels.result == ClockResult::NotInitialized, "stock model preflight refuses a missing required stock row");
+                Check(session.ReadPlayerFrame(selected, frame), "a missing stock slot does not invalidate the current native player frame");
+                Check(frame.stockResult == ClockResult::NotInitialized && frame.nativeModel == 7,
+                      "an unloaded stock slot is reported separately from the native player's current model");
+                writes.Global(NativeModelBankProfile::BankRva, stockModelInfoZero);
+
+                writes.Global(NativeModelBankProfile::BankRva + 7 * NativeModelBankProfile::SlotBytes, stockModelInfoZero);
+                refreshPlayer();
+                engine.Pulse(loaded, selected);
+                Check(stockModels.result == ClockResult::BindingChanged, "stock model preflight refuses distinct indices aliased to one opaque model info");
+                writes.Global(NativeModelBankProfile::BankRva + 7 * NativeModelBankProfile::SlotBytes, stockModelInfoSeven);
+
+                writes.Global(NativeModelBankProfile::BankRva, stockModelInfoReplacement);
+                refreshPlayer();
+                engine.Pulse(loaded, selected);
+                Check(stockModels.result == ClockResult::Ok, "stock model preflight re-reads and accepts the current qualified replacement entry");
+                writes.Global(NativeModelBankProfile::BankRva, stockModelInfoZero);
+
+                // A failed observation on the next engine frame must hide the
+                // previous success even if Core has not published a new sample.
+                refreshPlayer();
+                engine.Pulse(loaded, selected);
+                Check(session.ReadPlayerFrame(selected, frame), "a stable new publication has its own frame");
+                const auto savedFrame = frame;
+                setField(NativePedMetadataProfile::ModelOffset, std::uint16_t{0xffff});
+                engine.Pulse(loaded, selected);
+                Check(!session.ReadPlayerFrame(selected, frame) && !std::memcmp(&savedFrame, &frame, sizeof(frame)),
+                      "an invalid native model withdraws a previously readable player frame");
+                setField(NativePedMetadataProfile::ModelOffset, std::uint16_t{0});
+                setField(NativePedRenderProfile::RenderOffset, std::uintptr_t{});
+                fixture.Put(NativeCameraDataProfile::CameraRva + 0x348, 0.0f);
+                refreshPlayer();
+                engine.Pulse(loaded, selected);
+                Check(session.ReadPlayerFrame(selected, frame) && frame.nativeModel == 0 && !frame.renderPresent &&
+                          frame.cameraResult == ClockResult::ReadFailure && frame.cameraFov == 0 && frame.cameraPosition[0] == 0 &&
+                          frame.cameraLookAt[1] == 0 && frame.areaResult == ClockResult::Ok,
+                      "a genuine model zero survives a missing render link and a refused view without reusing stale camera data");
+                Check(frame.cameraTargetResult == ClockResult::Ok && frame.cameraTargetsPlayer == 1,
+                      "a refused camera pose still reports the independently verified main target");
+                fixture.Put(NativeCameraDataProfile::CameraRva + 0x348, 62.5f);
+                sample.modelId = 7;
+                refreshPlayer();
+                engine.Pulse(loaded, selected);
+                Check(session.ReadPlayerFrame(selected, frame) && frame.scriptModel == 7 && frame.nativeModel == 0 && frame.cameraResult == ClockResult::Ok,
+                      "a model update from the script cannot overwrite a native model or pin a failed camera read");
+                std::puts("Loaded local player frame observations completed");
                 refreshPlayer();
                 PinnedHandleProbe pinnedHandle(session.PlayerSamples(), runtime.access, firstObservation);
                 sessionObserver.observer = &ReadPinnedHandle;
@@ -624,6 +761,7 @@ namespace PreparedGameBorrowOwnerFixture
                 Check(session.Read(selected, receipt) && receipt.playerResult == ClockResult::Expired && !receipt.sampleSequence,
                       "stale producer observations expire even when the script is no longer polling");
                 session.PlayerSamples().Clear();
+                Check(!session.ReadPlayerFrame(selected, frame), "withdrawal hides the player frame immediately");
                 engine.Pulse(loaded, selected);
                 Check(session.Read(selected, receipt) && receipt.playerResult == ClockResult::NotInitialized && !receipt.sampleSequence,
                       "withdrawn producer observation stops qualifying before the next engine frame");

@@ -24,8 +24,8 @@ namespace mta::game_de
         struct Observation
         {
             NativePedPoolReader::Value ped{};
-            CVector                    position{};
-            std::uint32_t              frontendGeneration{}, sampleSequence{};
+            CVector                    position{}, velocity{};
+            std::uint32_t              frontendGeneration{}, sampleSequence{}, scriptModel{};
             std::uint64_t              sampleAtMs{}, publicationRevision{};
         };
 
@@ -72,6 +72,6 @@ namespace mta::game_de
 
     private:
         std::atomic<std::uint64_t> revision{0}, timestamp{0};
-        std::atomic<std::uint32_t> generation{0}, sequence{0}, handle{0};
+        std::atomic<std::uint32_t> generation{0}, sequence{0}, handle{0}, model{0};
     };
 }

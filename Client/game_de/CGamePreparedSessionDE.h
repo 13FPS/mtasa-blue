@@ -18,6 +18,7 @@ namespace mta::game_de
     public:
         void                     OnSessionFrame(NativeGameTimingAccess&, CClockDE&, std::uint64_t) noexcept override;
         bool                     Read(std::uint64_t generation, SessionPreparationStateV1& output) noexcept;
+        bool                     ReadPlayerFrame(std::uint64_t generation, LocalPlayerFrameV1& output) noexcept;
         CLocalPlayerSelectionDE& PlayerSamples() noexcept { return samples; }
         bool                     OnSessionStopping(std::uint64_t generation) noexcept override;
         bool                     Install(std::unique_ptr<CGameSessionClientDE> next) noexcept;
@@ -76,6 +77,7 @@ namespace mta::game_de
     private:
         ClockResult                          Update(NativeGameTimingAccess&, CClockDE&, std::uint64_t) noexcept;
         void                                  UpdateClient(CClockDE&) noexcept;
+        void                                  ObservePlayerFrame(CLocalPlayerSelectionDE::Reader&, const CLocalPlayerSelectionDE::Observation&) noexcept;
         ClockResult                           DispatchClientFrame(CLocalPlayerSelectionDE::Reader&) noexcept;
         void                                  Revoke(ClockResult reason) noexcept;
         mutable SRWLOCK                       lock = SRWLOCK_INIT;
@@ -85,6 +87,7 @@ namespace mta::game_de
         NativeGameTimingAccess*              issuer = nullptr;
         CClockDE*                            clock = nullptr;
         SessionPreparationStateV1            receipt;
+        LocalPlayerFrameV1                    playerFrame;
         std::unique_ptr<CGameSessionClientDE> client;
         // The engine assembles an unexposed game. Core can bind presentation
         // only on its own thread, then a later engine frame must confirm it.

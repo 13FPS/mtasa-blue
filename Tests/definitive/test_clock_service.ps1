@@ -979,6 +979,8 @@ $sourceNames += @('Client/game_de/NativeCameraSphereVisibleAccess.h','Client/gam
         'Tests/definitive/BuildingPoolDefaultOwnerTests.inl','Tests/definitive/RowBorrowOwnerTests.inl','Tests/definitive/NativeStreamingLoadAllGraphFixture.h')
     $sourceNames += @('Client/game_de/NativePreparedGameBorrow.h','Client/game_de/CGamePreparedBorrowDE.h','Client/game_de/CGamePreparedBorrowDE.cpp',
         'Client/game_de/CGamePreparedSessionDE.h','Client/game_de/CGamePreparedSessionDE.cpp','Client/sdk/game/CGameSessionPreparation.h',
+        'Client/game_de/NativeLocalPlayerAppearanceAccess.h','Client/game_de/CPlayerCameraObservationDE.h',
+        'Client/sdk/game/CCameraTransitionPose.h','Client/sdk/game/CEntityPhysicsState.h',
         'Client/game_de/CGameSessionClientDE.h','Client/game_de/NativePedEntityAccess.h',
         'Client/game_de/NativeCameraObservationAccess.h','Client/game_de/CameraTransitionSource.h','Client/game_de/NativeCameraUpdateProfile.h',
         'Client/game_de/NativePlayerStateOwner.h','Client/game_de/NativePlayerStateAccess.h','Client/game_de/NativePlayerStateProfile.h',
@@ -3745,6 +3747,8 @@ namespace ClockPrivateHierarchyParentWriteFixture {
         $record['animationSessionCatalogTested']=$text.Contains('Concrete animation session catalog checks completed')
         if(-not $record.animationSessionCatalogTested){throw 'Concrete animation catalog tests missing'}
         $record['nativeLoadedSessionPlayerTested']=$text.Contains('Loaded session script and local player identity checks completed')
+        $record['nativeLocalPlayerFrameTested']=$text.Contains('Loaded local player frame observations completed')
+        if (-not $record.nativeLocalPlayerFrameTested) { throw 'Loaded local player frame observations missing' }
         if(-not $record.nativeLoadedSessionPlayerTested){throw 'Script and player callback validation missing'}
         if(-not $record.nativeLoadedSessionTested){throw 'Loaded session callback and drain missing'}
         $record.nativePreparedGameBorrowOwnerTested=$record.nativePreparedGameBorrowActualRuntimeTested -and $record.nativePreparedGameBorrowRetentionTested -and
@@ -4092,6 +4096,8 @@ namespace ClockPrivateHierarchyParentWriteFixture {
     } elseif($Scope -eq 'CameraBasics'){
         $record['nativeCameraObservationsTested']=$text.Contains('Production camera transition matrix and shake observation fixture completed')
         $record['nativeCameraShakeWriteTested']=$text.Contains('Production camera shake force and reset fixture completed')
+        $record['nativePlayerCameraObservationTested']=$text.Contains('Production player camera observation fixture completed')
+        if (-not $record.nativePlayerCameraObservationTested) { throw 'Player camera observations missing' }
         if (-not $record.nativeCameraShakeWriteTested) { throw 'Camera shake force and reset checks incomplete' }
         if (-not $record.nativeCameraObservationsTested) { throw 'Camera transition, matrix and shake observation checks incomplete' }
         $record.nativeCameraBasicsActualSdkOwnerTested=$text.Contains('Production camera basics actual SDK owner fixture completed')

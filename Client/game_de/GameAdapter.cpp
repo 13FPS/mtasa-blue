@@ -98,6 +98,7 @@ namespace mta::game_de
                 BeginConstructorPreparation,
                 BeginSessionPreparation,
                 ReadSessionPreparation,
+                ReadLocalPlayerFrame,
                 Submit,
                 Renew,
                 Read,
@@ -454,7 +455,8 @@ namespace mta::game_de
             }
             static Status ClockService(IGameAdapter* adapter, ClockAction action, const ClockServiceRequestV1* request, const ClockCommandV1* command,
                                        std::uint64_t generation, ClockServiceStateV1* output, SessionPreparationStateV1* session = nullptr,
-                                       CCoreInterface* clientOwner = nullptr, std::unique_ptr<CGameSessionClientDE> client = {}) noexcept
+                                       CCoreInterface* clientOwner = nullptr, std::unique_ptr<CGameSessionClientDE> client = {},
+                                       LocalPlayerFrameV1* playerFrame = nullptr) noexcept
             {
                 // The same retained-adapter registry prevents optional service
                 // calls from borrowing an arbitrary or already released object.
@@ -532,6 +534,31 @@ namespace mta::game_de
                                 }
                                 *output = next;
                             }
+                            break;
+                        }
+                        case ClockAction::ReadLocalPlayerFrame:
+                        {
+                            if (!playerFrame || playerFrame->size != sizeof(*playerFrame) || playerFrame->version != LocalPlayerFrameVersionV1 ||
+                                (current->sessionGeneration && current->sessionGeneration != generation))
+                            {
+                                result = Status::InvalidArgument;
+                                break;
+                            }
+                            for (auto value : playerFrame->reserved)
+                                if (value)
+                                    result = Status::InvalidArgument;
+                            if (result != Status::Ok)
+                                break;
+                            // Stop can retire the clock before the graph is
+                            // closed. Stage the read until both agree on the
+                            // generation so a failed read leaves output intact.
+                            LocalPlayerFrameV1 next;
+                            completed = current->sessionGeneration && current->nativeClock.IsSessionActive(generation) &&
+                                        current->preparedSession.ReadPlayerFrame(generation, next) && current->nativeClock.IsSessionActive(generation);
+                            if (completed)
+                                *playerFrame = next;
+                            else
+                                result = Status::NotInitialized;
                             break;
                         }
                         case ClockAction::ReadSessionPreparation:
@@ -2391,6 +2418,14 @@ namespace mta::game_de
         if (version != SessionPreparationVersionV1 || !adapter || !generation || !output)
             return Status::InvalidArgument;
         return GameAdapter::ClockService(adapter, GameAdapter::ClockAction::ReadSessionPreparation, nullptr, nullptr, generation, nullptr, output);
+    }
+
+    extern "C" Status ReadGameLocalPlayerFrameV1(std::uint32_t version, IGameAdapter* adapter, std::uint64_t generation, LocalPlayerFrameV1* output) noexcept
+    {
+        if (version != LocalPlayerFrameVersionV1 || !adapter || !generation || !output)
+            return Status::InvalidArgument;
+        return GameAdapter::ClockService(adapter, GameAdapter::ClockAction::ReadLocalPlayerFrame, nullptr, nullptr, generation, nullptr, nullptr, nullptr, {},
+                                         output);
     }
 
     extern "C" Status SubmitGameClockCommandV1(std::uint32_t version, IGameAdapter* adapter, const ClockCommandV1* command) noexcept

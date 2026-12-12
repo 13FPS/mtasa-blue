@@ -22,6 +22,10 @@
 #include "NativePlayerPoseAccess.h"
 #include "NativePlayerSpawnAccess.h"
 #include "NativeClientServiceProviders.h"
+#include "NativeLocalPlayerAppearanceAccess.h"
+#include "NativeModelBankProfile.h"
+#include "CPlayerCameraObservationDE.h"
+#include <cmath>
 
 namespace mta::game_de
 {
@@ -169,6 +173,79 @@ namespace mta::game_de
         return ClockResult::Ok;
     }
 
+    void CGamePreparedSessionDE::ObservePlayerFrame(CLocalPlayerSelectionDE::Reader& reader, const CLocalPlayerSelectionDE::Observation& observation) noexcept
+    {
+        // A producer can inspect the loaded actor before an SDK game exists.
+        // Only values cross that boundary. In particular a successful sample
+        // grants no registration, mutation, or authority to install a skin.
+        auto* appearance = dynamic_cast<NativeLocalPlayerAppearanceAccess*>(issuer);
+        if (!appearance || !samples.Matches(observation))
+            return;
+        LocalPlayerAppearance first{}, last{};
+        if (appearance->ReadLocalPlayerAppearance(receipt.generation, observation.ped, first) != ClockResult::Ok ||
+            first.metadata.entityType != ENTITY_TYPE_PED || first.metadata.entityStatus > 31 || first.metadata.modelIndex >= NativeModelBankProfile::ModelCount)
+            return;
+        LocalPlayerFrameV1 next;
+        next.generation = receipt.generation;
+        next.frame = receipt.frames;
+        next.frontendGeneration = observation.frontendGeneration;
+        next.sampleSequence = observation.sampleSequence;
+        next.sampleAtMs = observation.sampleAtMs;
+        next.scriptModel = observation.scriptModel;
+        next.nativeModel = first.metadata.modelIndex;
+        next.entityStatus = first.metadata.entityStatus;
+        next.renderPresent = first.render != 0;
+        next.stockResult = reader.CheckStockModels();
+        std::uint32_t area{};
+        next.areaResult = issuer->ReadWorldCurrentArea(area);
+        if (next.areaResult == ClockResult::Ok)
+            next.area = area;
+        const auto copy = [](const CVector& source, float (&target)[3]) noexcept
+        {
+            if (!std::isfinite(source.fX) || !std::isfinite(source.fY) || !std::isfinite(source.fZ))
+                return false;
+            target[0] = source.fX;
+            target[1] = source.fY;
+            target[2] = source.fZ;
+            return true;
+        };
+        // The camera can follow a vehicle or have no target at all. Keep
+        // the main target independent of pose, and never resolve or retain
+        // the opaque address beyond this engine callback.
+        std::uintptr_t beforeTarget{}, afterTarget{};
+        next.cameraTargetResult = issuer->ReadCameraMainTarget(beforeTarget);
+        PlayerCameraObservation camera{};
+        next.cameraResult = ReadPlayerCameraObservation(*issuer, receipt.generation, camera);
+        if (next.cameraTargetResult == ClockResult::Ok)
+        {
+            next.cameraTargetResult = issuer->ReadCameraMainTarget(afterTarget);
+            if (next.cameraTargetResult == ClockResult::Ok && beforeTarget != afterTarget)
+                next.cameraTargetResult = ClockResult::BindingChanged;
+        }
+        if (next.cameraResult == ClockResult::Ok)
+        {
+            if (!copy(camera.position, next.cameraPosition) || !copy(camera.lookAt, next.cameraLookAt))
+                return;
+            next.cameraFov = camera.fov;
+            next.cameraTransition = camera.transitioning;
+        }
+
+        // Optional providers can enter other game services. Confirm the
+        // graph, exact script publication, actor, model and render association
+        // again and use the fresh transform from the final observation.
+        NativeGameConstructorServices        verified;
+        CLocalPlayerSelectionDE::Observation confirmed;
+        if (graph->ReadServices(verified) != ClockResult::Ok || reader.Observe(confirmed) != ClockResult::Ok ||
+            confirmed.publicationRevision != observation.publicationRevision || !CLocalPlayerSelectionDE::SameActor(observation, confirmed) ||
+            appearance->ReadLocalPlayerAppearance(receipt.generation, confirmed.ped, last) != ClockResult::Ok || !(first == last) ||
+            !copy(confirmed.position, next.position) || !copy(confirmed.velocity, next.velocity) || !samples.Matches(confirmed) || closing.load() ||
+            graph->PublicationClosed())
+            return;
+        next.cameraTargetsPlayer = next.cameraTargetResult == ClockResult::Ok && afterTarget && afterTarget == confirmed.ped.nativePed;
+        selected = confirmed;
+        playerFrame = next;
+    }
+
     void CGamePreparedSessionDE::UpdateClient(CClockDE& current) noexcept
     {
         CLocalPlayerSelectionDE::Reader      reader(samples, *issuer);
@@ -180,7 +257,11 @@ namespace mta::game_de
             receipt.sampleSequence = observation.sampleSequence;
         }
         if (!client || receipt.missingProviders)
+        {
+            if (receipt.playerResult == ClockResult::Ok && !closing.load())
+                ObservePlayerFrame(reader, observation);
             return;
+        }
 
         if (candidate)
         {
@@ -213,7 +294,12 @@ namespace mta::game_de
         CLocalPlayerSelectionDE::StockModels models;
         const auto                           modelStatus = reader.CheckStockModels(&models);
         if (modelStatus == ClockResult::NotInitialized)
+        {
+            // A loaded actor can precede the second stock model. Preserve
+            // the one-shot startup gate while Core observes that interval.
+            ObservePlayerFrame(reader, observation);
             return;
+        }
         if (modelStatus != ClockResult::Ok)
         {
             receipt.result = modelStatus;
@@ -303,6 +389,9 @@ namespace mta::game_de
                 receipt.missingProviders = MissingProviders(owner);
             }
             ++receipt.frames;
+            // A failed observation on this frame must withdraw the last
+            // successful value, even if the script has not published again.
+            playerFrame = {};
             receipt.result = Update(owner, current, generation);
             receipt.frontendGeneration = receipt.sampleSequence = 0;
             receipt.playerResult = ClockResult::NotInitialized;
@@ -315,6 +404,19 @@ namespace mta::game_de
                 Revoke(receipt.result);
         }
         ReleaseSRWLockExclusive(&lock);
+    }
+
+    bool CGamePreparedSessionDE::ReadPlayerFrame(std::uint64_t generation, LocalPlayerFrameV1& output) noexcept
+    {
+        if (!generation || closing.load() || !TryAcquireSRWLockShared(&lock))
+            return false;
+        const bool available = generation == receipt.generation && playerFrame.generation == generation && playerFrame.frame == receipt.frames &&
+                               receipt.phase == SessionPreparationPhase::Retained && receipt.playerResult == ClockResult::Ok && graph &&
+                               !graph->PublicationClosed() && samples.Matches(selected) && !closing.load();
+        if (available)
+            output = playerFrame;
+        ReleaseSRWLockShared(&lock);
+        return available;
     }
 
     bool CGamePreparedSessionDE::Read(std::uint64_t generation, SessionPreparationStateV1& output) noexcept

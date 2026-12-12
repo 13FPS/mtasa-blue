@@ -113,12 +113,13 @@ try {
     RequireRun $record.providerCompile
     $baseExports=@('CreateGameAdapter','ConfigureConstructorFixture')
     $optionalExports=@('BeginGameConstructorPreparationV1','ReadGameConstructorPreparationV1','RenewGameClockServiceV1','ReadGameClockServiceV1','EndGameClockServiceV1','BeginGameSessionPreparationV1','ReadGameSessionPreparationV1')
-    # Nine small links share one compiled provider object. Each actual DLL has
-    # a different exported contract; no loader or production call is mocked.
+    # Mode 9 has no optional exports. Mode 10 provides the complete older
+    # loaded-session API, which predates the independent player frame reader.
     $providerPaths=@()
-    for ($mode=1;$mode -le 9;++$mode) {
+    for ($mode=1;$mode -le 10;++$mode) {
         $exports=@($baseExports)
         if ($mode -ne 9) {
+            if ($mode -ne 10) { $exports+=@('ReadGameLocalPlayerFrameV1') }
             for ($index=0;$index -lt $optionalExports.Count;++$index) {
                 if ($mode -ne ($index+2)) { $exports+=@($optionalExports[$index]) }
             }
@@ -144,7 +145,10 @@ try {
     $record.actualCoreConstructorPreparationOwnerTested=$record.checks -gt 0 -and $text.Contains('Production Core constructor preparation optional owner fixture completed')
     $record.executable=[ordered]@{path=$hostExecutable;sha256=(Sha $hostExecutable)}
     $record['actualLoadedSessionPreparationTested']=$text.Contains('Core loaded session preparation fixture completed')
-    $record.success=$record.actualCoreConstructorPreparationOwnerTested -and $record.actualLoadedSessionPreparationTested
+    $record['actualLocalPlayerFrameTested']=$text.Contains('Core local player frame fixture completed')
+    $record['actualLocalPlayerCameraTargetTested']=$text.Contains('Core local player camera target fixture completed')
+    $record.success=$record.actualCoreConstructorPreparationOwnerTested -and $record.actualLoadedSessionPreparationTested -and
+        $record.actualLocalPlayerFrameTested -and $record.actualLocalPlayerCameraTargetTested
 } catch {
     $record.failure=$_.Exception.Message
     $record.success=$false

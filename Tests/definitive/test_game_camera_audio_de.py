@@ -112,6 +112,7 @@ def main():
                            "CPlayerPedSpawnDE.cpp", "NativePlayerSpawnAccess.h", "NativePlayerStateAccess.h", "NativePlayerStateOwner.h",
                            "NativePlayerMovingListAccess.h", "NativePlayerMovingListOwner.h", "NativeWorldPedAccess.h",
                            "NativePlayerVehicleAccess.h", "NativePlayerVehicleProfile.h", "NativeCameraFovWrite.h",
+                           "NativeLocalPlayerAppearanceAccess.h", "CPlayerCameraObservationDE.h",
                            "CPlayerInteractionDE.cpp", "CPlayerMotionDE.cpp", "NativePedMetadataAccess.h", "NativePedMetadataMemory.cpp",
                            "NativeCameraSessionAccess.h", "CGameWorldIplDE.cpp", "GameAdapter.cpp",
                            "NativePlayerStateProfile.h", "NativeWorldPedAccess.cpp", "NativeWorldMembershipMemory.cpp", "NativeWorldMembershipMemory.h",

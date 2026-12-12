@@ -141,7 +141,7 @@ try {
         $exe=Join-Path $directory 'local_player_composition_sdk_tests.exe'
         $compileFlags=@()
         $importLibraries=@()
-        $expectedChecks=312
+        $expectedChecks=325
         if ($GameDeDll) {
             if ($architecture -ne 'x64') { throw 'The supplied Game DE module requires the x64 fixture.' }
             $module=(Resolve-Path -LiteralPath $GameDeDll).Path

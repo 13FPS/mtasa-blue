@@ -984,7 +984,30 @@ namespace
     }
 
     // Share the controlled player service callbacks with the integrated owner fixture.
-    using SpawnOwner = local_player_owner_fixture::PlayerServicesAccess<Owner>;
+    struct SpawnOwner : local_player_owner_fixture::PlayerServicesAccess<Owner>
+    {
+        bool        stockPlayer = true, skinLoaded = true, wrongStreamingRow{};
+        ClockResult streamingResult = ClockResult::Ok;
+
+        ClockResult ReadModelPlayerPredicate(std::uint32_t model, bool& result) noexcept override
+        {
+            if (model != requestedModel || (model != 0 && model != 7))
+                return ClockResult::InvalidArgument;
+            result = stockPlayer;
+            return status;
+        }
+
+        ClockResult ReadStreamingModelLoaded(std::uint32_t model, NativeModelLoadedReader::Value& result) noexcept override
+        {
+            if (model != requestedModel || (model != 0 && model != 7))
+                return ClockResult::InvalidArgument;
+            if (streamingResult != ClockResult::Ok)
+                return streamingResult;
+            result.modelIndex = wrongStreamingRow ? model + 1 : model;
+            result.streamedIn = skinLoaded;
+            return status;
+        }
+    };
 
 #ifdef MTA_TEST_LOCAL_PLAYER_ADAPTER
     #include "PlayerVehicleSdkChecks.inl"
@@ -1209,6 +1232,11 @@ namespace
         Check(owner.order == "TFRSF" && owner.speed == 7.5f && !owner.stay && owner.vitalWrites == 1 && owner.health == 100.0f,
               "packet skipped the SDK initial state, health or landing operations");
 
+        owner.skinLoaded = false;
+        spawn(7);
+        Check(events.blockingChanges == 1 && owner.installs == 1 && !owner.modelIndex && !events.spawnMutations && !events.spawnEvents && !events.deathResets,
+              "a nonnull model render could not authorize a queued stock skin before streaming completed");
+        owner.skinLoaded = true;
         owner.ignore = true;
         spawn(7);
         Check(owner.installs == 2 && !owner.modelIndex && !events.spawnMutations && !events.spawnEvents && !events.deathResets,
@@ -1221,7 +1249,7 @@ namespace
             pools.AssociateLocalPlayer(game, &client);
         };
         spawn(0);
-        Check(owner.order == "T" && owner.vitalWrites == 1 && !events.spawnEvents && !events.dimensionUpdates,
+        Check(!events.blockingChanges && owner.installs == 2 && owner.order == "T" && owner.vitalWrites == 1 && !events.spawnEvents && !events.dimensionUpdates,
               "a reclaimed client at the same address inherited a pending spawn");
         owner.onReset = {};
         client.m_localPlayerCleanup = pools.GetClientCleanup();
@@ -1522,6 +1550,27 @@ namespace
         owner.modelRender = 0;
         Check(Refused([&] { player->SetModelIndex(7); }, ClockResult::NotInitialized), "unloaded model cannot replace the old clump");
         owner.modelRender = 101;
+        owner.stockPlayer = false;
+        Check(Refused([&] { player->SetModelIndex(0); }, ClockResult::InvalidArgument) && !owner.installs,
+              "a ped in the CJ slot must still match the stock player predicate");
+        owner.stockPlayer = true;
+        owner.streamingResult = ClockResult::Busy;
+        Check(Refused([&] { player->SetModelIndex(7); }, ClockResult::Busy) && !owner.installs, "a refused stock streaming read preserves the current skin");
+        owner.streamingResult = ClockResult::Ok;
+        owner.wrongStreamingRow = true;
+        Check(Refused([&] { player->SetModelIndex(7); }, ClockResult::BindingChanged) && !owner.installs, "another loaded slot cannot qualify skin 7");
+        owner.wrongStreamingRow = false;
+        owner.onSkinType = [&] { owner.skinLoaded = false; };
+        Check(Refused([&] { player->SetModelIndex(0); }, ClockResult::BindingChanged) && !owner.installs,
+              "unloading CJ during voice selection prevents retirement of the current clump");
+        owner.skinLoaded = true;
+        owner.onSkinType = [&] { owner.stockPlayer = false; };
+        Check(Refused([&] { player->SetModelIndex(7); }, ClockResult::BindingChanged) && !owner.installs,
+              "loss of stock player identity during skin selection stops before the install");
+        owner.stockPlayer = true;
+        owner.onSkinType = [&] { ++owner.modelRender; };
+        Check(Refused([&] { player->SetModelIndex(7); }, ClockResult::BindingChanged) && !owner.installs,
+              "a replaced model render cannot inherit the original source checks");
         owner.onSkinType = [&] { ++owner.allocation; };
         Check(Refused([&] { player->SetModelIndex(7); }, ClockResult::BindingChanged) && !owner.installs, "changed model cannot begin replacement");
         owner.onSkinType = [&] { ++owner.serial; };
@@ -1543,6 +1592,30 @@ namespace
         owner.render = owner.value.objects + 24;
         owner.onInstall = [&] { ++owner.allocation; };
         Check(Refused([&] { player->SetModelIndex(0); }, ClockResult::BindingChanged) && owner.installs == 6, "post-install replacement is never replayed");
+        owner.female = true;
+        const auto previousClump = owner.render;
+        owner.onInstall = [&] { owner.render = owner.value.objects + 32; };
+        player->SetModelIndex(0);
+        Check(owner.installs == 7 && !owner.modelIndex && !owner.female && owner.render != previousClump,
+              "an explicit same-skin install still replaces the live clump and resets the voice");
+        const auto refusedAfterInstall = [&](ClockResult expected)
+        {
+            const auto prior = owner.installs;
+            return Refused([&] { player->SetModelIndex(7); }, expected) && owner.installs == prior + 1;
+        };
+        owner.onInstall = [&] { owner.skinLoaded = false; };
+        Check(refusedAfterInstall(ClockResult::BindingChanged), "a stock skin lost during replacement cannot be reported as loaded or reinstalled");
+        owner.skinLoaded = true;
+        owner.onInstall = [&] { owner.pedModel = false; };
+        Check(refusedAfterInstall(ClockResult::BindingChanged), "the source must still contain a ped after replacement");
+        owner.pedModel = true;
+        owner.onInstall = {};
+        owner.onRenderRead = [&] { ++owner.serial; };
+        Check(refusedAfterInstall(ClockResult::BindingChanged), "a new allocation at the same address cannot certify the installed clump");
+        owner.onRenderRead = [&] { ++owner.render; };
+        Check(refusedAfterInstall(ClockResult::BindingChanged), "a different nonnull clump invalidates the first installed render observation");
+        owner.onRenderRead = [&] { owner.modelIndex = 0; };
+        Check(refusedAfterInstall(ClockResult::WriteFailure), "a skin changed by the clump lookup cannot be acknowledged on the same actor");
         Check(Refused([&] { player->Respawn(nullptr, false); }, ClockResult::InvalidArgument) && !owner.resurrections, "null respawn position");
         CVector position(12.f, 3.f, -5.f);
         owner.wearing = true;

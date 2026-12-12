@@ -11,6 +11,8 @@
 #include <array>
 #include <cstring>
 #include <iostream>
+#include <iterator>
+#include <limits>
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
@@ -25,6 +27,8 @@ struct ConstructorFixtureStats
     std::uintptr_t initializedAdapter = 0, lastAdapter = 0;
     Status         beginStatus = Status::Ok, readStatus = Status::Ok;
     bool           allowCleanup = true;
+    std::uint32_t      frameReads = 0;
+    LocalPlayerFrameV1 frame;
 };
 
 #if defined(MTA_CONSTRUCTOR_PROVIDER)
@@ -305,6 +309,17 @@ namespace mta::game_de
         *output = next;
         return stats->readStatus;
     }
+    extern "C" Status ReadGameLocalPlayerFrameV1(std::uint32_t version, IGameAdapter* adapter, std::uint64_t generation, LocalPlayerFrameV1* output) noexcept
+    {
+        if (stats)
+            ++stats->frameReads;
+        if (!Owner(adapter) || !pending || generation != clockState.generation || version != LocalPlayerFrameVersionV1 || !output ||
+            output->version != LocalPlayerFrameVersionV1 || output->size != sizeof(*output))
+            return Status::InvalidArgument;
+        // Even a refused ABI call can have filled in the temporary output.
+        *output = stats->frame;
+        return stats->readStatus;
+    }
     extern "C" Status RenewGameClockServiceV1(std::uint32_t version, IGameAdapter* adapter, std::uint64_t generation) noexcept
     {
         if (!Owner(adapter) || version != ClockServiceVersionV1 || !pending || generation != clockState.generation)
@@ -501,13 +516,167 @@ namespace
         Check(host.module.EndNativeClockService(19) && host.stats.ends == 3, "later explicit End can discharge the same retained debt");
         host.Close();
     }
-    void LoadedSessionProvider(const wchar_t* path, bool available)
+    void PlayerFrame(Host& host, bool available)
+    {
+        LocalPlayerFrameV1 output;
+        output.frame = 900;
+        const auto  untouched = output;
+        bool        foreign = false;
+        std::thread worker([&] { foreign = host.module.ReadNativeLocalPlayerFrame(17, output); });
+        worker.join();
+        Check(!foreign && !host.module.ReadNativeLocalPlayerFrame(0, output) && !host.module.ReadNativeLocalPlayerFrame(18, output) &&
+                  Same(output, untouched) && !host.stats.frameReads,
+              "only the producer with the current loaded generation can enter a player frame read");
+
+        auto& next = host.stats.frame;
+        next.generation = 17;
+        next.frame = 5;
+        next.sampleAtMs = GetTickCount64();
+        next.frontendGeneration = 3;
+        next.sampleSequence = 6;
+        next.scriptModel = INT32_MAX;
+        next.nativeModel = 19999;
+        next.entityStatus = 31;
+        next.renderPresent = 1;
+        next.position[1] = -12.75f;
+        next.velocity[2] = 0.125f;
+        next.stockResult = next.areaResult = next.cameraResult = ClockResult::Ok;
+        next.area = UINT32_MAX;
+        next.cameraPosition[0] = 9;
+        next.cameraLookAt[0] = 9;
+        next.cameraLookAt[2] = -4;
+        next.cameraFov = 85;
+        next.cameraTransition = 1;
+        next.cameraTargetResult = ClockResult::Ok;
+        next.cameraTargetsPlayer = 1;
+        if (!available)
+        {
+            Check(!host.module.ReadNativeLocalPlayerFrame(17, output) && Same(output, untouched) && !host.stats.frameReads,
+                  "a provider without the optional frame reader keeps session preparation available");
+            return;
+        }
+        const auto receipts = host.stats.reads;
+        Check(host.module.ReadNativeLocalPlayerFrame(17, output) && Same(output, next) && host.stats.frameReads == 1 && receipts == host.stats.reads &&
+                  !host.module.IsGameplayReady(),
+              "an independent newer frame preserves unequal model IDs, full area and camera data without publishing a game");
+        const auto valid = output;
+        const auto reject = [&](auto change)
+        {
+            next = valid;
+            next.sampleAtMs = GetTickCount64();
+            change(next);
+            const auto reads = host.stats.frameReads;
+            Check(!host.module.ReadNativeLocalPlayerFrame(17, output) && Same(output, valid) && host.stats.frameReads == reads + 1,
+                  "a malformed or refused player frame changed the caller or replayed a read");
+        };
+        host.stats.readStatus = Status::Busy;
+        reject([](auto& v) { ++v.frame; });
+        host.stats.readStatus = Status::Ok;
+        reject([](auto& v) { --v.size; });
+        reject([](auto& v) { ++v.version; });
+        reject([](auto& v) { ++v.generation; });
+        reject([](auto& v) { v.frame = 0; });
+        reject([](auto& v) { v.frontendGeneration = 0; });
+        reject([](auto& v) { v.sampleSequence = 0; });
+        reject([](auto& v) { v.sampleAtMs = 0; });
+        reject([](auto& v) { v.sampleAtMs = UINT64_MAX; });
+        reject([](auto& v) { v.sampleAtMs -= DefinitiveLocalPlayer::MaxAgeMs + 1; });
+        reject([](auto& v) { ++v.scriptModel; });
+        reject([](auto& v) { ++v.nativeModel; });
+        reject([](auto& v) { ++v.entityStatus; });
+        reject([](auto& v) { ++v.renderPresent; });
+        for (std::size_t index = 0; index < std::size(next.reserved); ++index)
+            reject([index](auto& v) { v.reserved[index] = 1; });
+        for (unsigned axis = 0; axis < 3; ++axis)
+        {
+            reject([axis](auto& v) { v.position[axis] = std::numeric_limits<float>::quiet_NaN(); });
+            reject([axis](auto& v) { v.velocity[axis] = std::numeric_limits<float>::infinity(); });
+            reject([axis](auto& v) { v.cameraPosition[axis] = -std::numeric_limits<float>::infinity(); });
+            reject([axis](auto& v) { v.cameraLookAt[axis] = std::numeric_limits<float>::quiet_NaN(); });
+        }
+        reject([](auto& v) { v.stockResult = static_cast<ClockResult>(999); });
+        reject([](auto& v) { v.cameraResult = static_cast<ClockResult>(999); });
+        reject([](auto& v) { v.areaResult = static_cast<ClockResult>(999); });
+        reject([](auto& v) { v.areaResult = ClockResult::NotInitialized; });
+        reject([](auto& v) { v.cameraLookAt[2] = 0; });
+        reject([](auto& v) { v.cameraFov = 0; });
+        reject([](auto& v) { v.cameraFov = 180; });
+        reject([](auto& v) { v.cameraFov = std::numeric_limits<float>::quiet_NaN(); });
+        reject([](auto& v) { ++v.cameraTransition; });
+        reject([](auto& v) { ++v.cameraTargetsPlayer; });
+        reject([](auto& v) { v.cameraTargetResult = ClockResult::ReadFailure; });
+        reject(
+            [](auto& v)
+            {
+                v.cameraTargetsPlayer = 0;
+                v.cameraTargetResult = static_cast<ClockResult>(999);
+            });
+
+        LocalPlayerFrameV1 partial;
+        partial.generation = 17;
+        partial.frame = 6;
+        partial.frontendGeneration = 3;
+        partial.sampleSequence = 7;
+        partial.stockResult = ClockResult::Busy;
+        partial.areaResult = ClockResult::ReadFailure;
+        partial.cameraResult = ClockResult::NotInitialized;
+        partial.sampleAtMs = GetTickCount64();
+        reject(
+            [&](auto& v)
+            {
+                v = partial;
+                v.cameraPosition[2] = 1;
+            });
+        reject(
+            [&](auto& v)
+            {
+                v = partial;
+                v.cameraLookAt[0] = 1;
+            });
+        reject(
+            [&](auto& v)
+            {
+                v = partial;
+                v.cameraTransition = 1;
+            });
+        reject(
+            [&](auto& v)
+            {
+                v = partial;
+                v.cameraFov = 90;
+            });
+        next = valid;
+        next.sampleAtMs = GetTickCount64();
+        next.cameraTargetResult = ClockResult::Busy;
+        next.cameraTargetsPlayer = 0;
+        Check(host.module.ReadNativeLocalPlayerFrame(17, output) && Same(output, next),
+              "a failed target lookup clears the previous flag and keeps the valid camera pose");
+        next = partial;
+        next.cameraTargetResult = ClockResult::Ok;
+        for (const auto targetsPlayer : {0u, 1u})
+        {
+            next.cameraTargetsPlayer = targetsPlayer;
+            next.sampleAtMs = GetTickCount64();
+            Check(host.module.ReadNativeLocalPlayerFrame(17, output) && Same(output, next) && !host.module.IsGameplayReady(),
+                  "either observed target state remains valid without a camera pose");
+        }
+        partial.sampleAtMs = GetTickCount64();
+        next = partial;
+        Check(host.module.ReadNativeLocalPlayerFrame(17, output) && Same(output, partial) && receipts == host.stats.reads && !host.module.IsGameplayReady(),
+              "a fresh partial frame clears prior optional camera and area data while retaining each refusal");
+    }
+    void LoadedSessionProvider(const wchar_t* path, bool available, bool hasFrame)
     {
         Host                      host(path);
         ClockServiceStateV1       ownership;
         SessionPreparationStateV1 receipt;
         receipt.frames = 99;
         const auto before = receipt;
+        LocalPlayerFrameV1 player;
+        player.frame = 200;
+        const auto original = player;
+        Check(!host.module.ReadNativeLocalPlayerFrame(17, player) && Same(player, original) && !host.stats.frameReads,
+              "loading the module alone cannot issue a player frame read");
         Check(!host.module.ReadNativeSessionPreparation(17, receipt) && Same(receipt, before) && !host.stats.reads,
               "no session reads without an explicit admitted owner");
         ClockServiceRequestV1 invalid;
@@ -557,6 +726,8 @@ namespace
                       (MissingPlayerMotion | MissingGameLifecycle | MissingCameraSession | MissingSettingsSession | MissingPhysicalEntities) &&
                   !host.module.IsGameplayReady(),
               "a retained service receipt never grants a gameplay capability");
+        PlayerFrame(host, hasFrame);
+        const auto frameReads = host.stats.frameReads;
         host.stats.badRead = 19;
         Check(host.module.ReadNativeSessionPreparation(17, receipt) && receipt.phase == SessionPreparationPhase::Revoked,
               "revocation remains visible before producer cleanup");
@@ -565,14 +736,19 @@ namespace
               "a refused retirement cannot be overwritten by a second loaded owner");
         const auto reads = host.stats.reads;
         Check(!host.module.ReadNativeSessionPreparation(17, receipt) && reads == host.stats.reads, "cleanup retry does not admit new provider reads");
+        Check(!host.module.ReadNativeLocalPlayerFrame(17, player) && Same(player, original) && host.stats.frameReads == frameReads,
+              "a refused end closes frame access while cleanup is pending");
         host.stats.allowCleanup = true;
         Check(host.module.EndNativeClockService(17) && !host.module.ReadNativeSessionPreparation(17, receipt) &&
                   host.module.BeginNativeSessionPreparation({}, ownership) && ownership.generation == 18 && host.module.Reset() &&
                   !host.module.ReadNativeSessionPreparation(18, receipt),
               "End and Reset both invalidate the selected session");
+        Check(!host.module.ReadNativeLocalPlayerFrame(18, player) && Same(player, original) && host.stats.frameReads == frameReads,
+              "reset closes the renewed session's frame reader");
         host.stats.beginStatus = Status::Unsupported;
         Check(!host.module.BeginNativeSessionPreparation({}, ownership) && ownership.generation == 19 &&
-                  !host.module.ReadNativeSessionPreparation(19, receipt) && reads == host.stats.reads && host.module.EndNativeClockService(19),
+                  !host.module.ReadNativeSessionPreparation(19, receipt) && reads == host.stats.reads && !host.module.ReadNativeLocalPlayerFrame(19, player) &&
+                  Same(player, original) && host.stats.frameReads == frameReads && host.module.EndNativeClockService(19),
               "failed admission keeps its exact producer cleanup token");
         host.Close();
     }
@@ -617,16 +793,18 @@ int wmain(int argc, wchar_t** argv)
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     try
     {
-        Check(sizeof(void*) == 8 && argc == 10, "focused loader host requires nine explicit x64 fixture DLLs");
+        Check(sizeof(void*) == 8 && argc == 11, "focused loader host requires ten explicit x64 fixture DLLs");
         CompleteProvider(argv[1]);
         for (unsigned mode = 1; mode <= 5; ++mode)
             MalformedAdmission(argv[1], mode);
         for (int index = 1; index < argc; ++index)
         {
-            LoadedSessionProvider(argv[index], index <= 3);
+            LoadedSessionProvider(argv[index], index <= 3 || index == 10, index <= 3);
             if ((index >= 2 && index <= 6) || index == 9)
                 MissingGroup(argv[index]);
         }
+        std::cout << "Core local player camera target fixture completed\n";
+        std::cout << "Core local player frame fixture completed\n";
         std::cout << "Core loaded session preparation fixture completed\n";
         std::cout << "Production Core constructor preparation optional owner fixture completed\n";
         std::cout << "Passed " << checks << " Core constructor preparation owner checks\n";

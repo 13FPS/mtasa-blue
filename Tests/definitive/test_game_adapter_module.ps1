@@ -42,6 +42,8 @@ $sourceNames = @('Client/sdk/core/DefinitiveLocalPlayerSample.h', 'Client/sdk/ga
     'Client/game_de/NativeImageAccess.h', 'Client/game_de/NativeImageAccess.cpp',
     'Client/game_de/CClockDE.h', 'Client/game_de/CClockDE.cpp', 'Client/sdk/game/CClock.h',
     'Client/game_de/CGamePreparedSessionDE.h','Client/game_de/CGamePreparedSessionDE.cpp','Client/sdk/game/CGameSessionPreparation.h',
+    'Client/game_de/NativeLocalPlayerAppearanceAccess.h','Client/game_de/CPlayerCameraObservationDE.h',
+    'Client/sdk/game/CCameraTransitionPose.h',
     'Client/game_de/CLocalPlayerSelectionDE.h','Client/game_de/CLocalPlayerSelectionDE.cpp',
     'Client/game_de/CGamePreparedBorrowDE.h','Client/game_de/CGamePreparedBorrowDE.cpp','Client/game_de/NativePreparedGameBorrow.h',
     'Client/game_de/NativeGameEnvironmentAccess.h','Client/game_de/NativeGameLifecycleAccess.h','Client/game_de/NativePlayerInteractionAccess.h',

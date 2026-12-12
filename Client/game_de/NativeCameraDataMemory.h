@@ -13,6 +13,10 @@
 #include <optional>
 class CMatrix;
 class CVector;
+namespace mta::game_de
+{
+    struct PlayerCameraObservation;
+}
 namespace mta::game_de::NativeCameraDataMemory
 {
     using CheckOwner = ClockResult (*)() noexcept;
@@ -46,6 +50,7 @@ namespace mta::game_de::NativeCameraDataMemory
     ClockResult ReadActive(std::uintptr_t image, CheckOwner owner, std::uint8_t& output) noexcept;
     ClockResult ReadFov(std::uintptr_t image, std::uint32_t logicalRow, CheckOwner owner, std::uint32_t& rawBits) noexcept;
     ClockResult ReadTransition(std::uintptr_t image, CheckOwner owner, CameraTransitionSample& output) noexcept;
+    ClockResult ReadPlayerCameraObservation(std::uintptr_t image, CheckOwner owner, PlayerCameraObservation& output) noexcept;
     ClockResult ReadMatrix(std::uintptr_t image, CheckOwner owner, CMatrix& output, bool& published) noexcept;
     ClockResult ReadShakeForce(std::uintptr_t image, CheckOwner owner, std::optional<float>& output) noexcept;
 }

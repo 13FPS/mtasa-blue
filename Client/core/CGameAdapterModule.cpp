@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <utility>
@@ -43,6 +44,45 @@ namespace
     constexpr std::uint64_t Capability(mta::game_de::AdapterCapability capability) noexcept
     {
         return static_cast<std::uint64_t>(capability);
+    }
+
+    bool ValidLocalPlayerFrame(const mta::game_de::LocalPlayerFrameV1& value, std::uint64_t generation, std::uint64_t now) noexcept
+    {
+        using namespace mta::game_de;
+        if (value.size != sizeof(value) || value.version != LocalPlayerFrameVersionV1 || value.generation != generation || !value.frame ||
+            !value.frontendGeneration || !value.sampleSequence || !value.sampleAtMs || value.sampleAtMs > now ||
+            now - value.sampleAtMs > DefinitiveLocalPlayer::MaxAgeMs)
+            return false;
+        for (const auto reserved : value.reserved)
+            if (reserved)
+                return false;
+
+        // A skin transition can leave the script observation ahead of the
+        // model bank. Validate each ID against its own source.
+        if (value.scriptModel > INT32_MAX || value.nativeModel >= 20000 || value.entityStatus > 31 || value.renderPresent > 1 ||
+            value.stockResult > ClockResult::OriginalException || value.cameraResult > ClockResult::OriginalException ||
+            value.areaResult > ClockResult::OriginalException || (value.areaResult != ClockResult::Ok && value.area))
+            return false;
+
+        // The target can be observed independently of the camera pose.
+        if (value.cameraTargetResult > ClockResult::OriginalException || value.cameraTargetsPlayer > 1 ||
+            (value.cameraTargetResult != ClockResult::Ok && value.cameraTargetsPlayer))
+            return false;
+
+        const bool camera = value.cameraResult == ClockResult::Ok;
+        bool       distinct = false;
+        for (unsigned axis = 0; axis < 3; ++axis)
+        {
+            if (!std::isfinite(value.position[axis]) || !std::isfinite(value.velocity[axis]))
+                return false;
+            const auto eye = value.cameraPosition[axis], target = value.cameraLookAt[axis];
+            if (!std::isfinite(eye) || !std::isfinite(target) || (!camera && (eye != 0 || target != 0)))
+                return false;
+            distinct |= eye != target;
+        }
+        if (!camera)
+            return value.cameraFov == 0 && !value.cameraTransition;
+        return distinct && std::isfinite(value.cameraFov) && value.cameraFov > 0 && value.cameraFov < 180 && value.cameraTransition <= 1;
     }
 }
 
@@ -170,12 +210,15 @@ bool CGameAdapterModule::Start(CCoreInterface* owner, const std::wstring& absolu
     resolveClock(m_clientSessionBegin, "BeginGameClientSessionV1");
     resolveClock(m_clientFramesBegin, "BeginGameClientSessionV2");
     resolveClock(m_sessionPreparationRead, "ReadGameSessionPreparationV1");
+    // Older providers can prepare a loaded session without frame observations.
+    resolveClock(m_localPlayerFrameRead, "ReadGameLocalPlayerFrameV1");
     if (!m_sessionPreparationBegin || !m_sessionPreparationRead || !m_clockRenew || !m_clockRead || !m_clockEnd)
     {
         m_sessionPreparationBegin = nullptr;
         m_clientSessionBegin = nullptr;
         m_clientFramesBegin = nullptr;
         m_sessionPreparationRead = nullptr;
+        m_localPlayerFrameRead = nullptr;
     }
     resolveClock(m_gameTimeRead, "ReadGameTimeStateV1");
     resolveClock(m_frontendAdmissionRead, "ReadGameFrontendAdmissionV1");
@@ -1077,6 +1120,30 @@ bool CGameAdapterModule::ReadNativeSessionPreparation(std::uint64_t generation, 
         (next.phase == SessionPreparationPhase::Retained) != (next.result == ClockResult::Ok) || (next.missingProviders & ~SessionProviderMask))
     {
         SetError("Invalid loaded session receipt");
+        return false;
+    }
+    state = next;
+    return true;
+}
+
+bool CGameAdapterModule::ReadNativeLocalPlayerFrame(std::uint64_t generation, mta::game_de::LocalPlayerFrameV1& state)
+{
+    using namespace mta::game_de;
+    if (!RequireOwnerThread("ReadNativeLocalPlayerFrame"))
+        return false;
+    if (!m_localPlayerFrameRead || !m_sessionPreparationReadable || !m_clockAttemptPending || !generation || generation != m_sessionPreparationGeneration)
+    {
+        SetError("Player frame requires an active loaded session and its optional reader");
+        return false;
+    }
+    // The loaded session may advance between receipt and frame reads. Check
+    // this frame on its own and never publish a partially filled response.
+    LocalPlayerFrameV1 next;
+    if (!RecordStatus(m_localPlayerFrameRead(LocalPlayerFrameVersionV1, m_adapter, generation, &next), "ReadNativeLocalPlayerFrame"))
+        return false;
+    if (!m_sessionPreparationReadable || generation != m_sessionPreparationGeneration || !ValidLocalPlayerFrame(next, generation, GetTickCount64()))
+    {
+        SetError("Invalid or stale loaded player frame");
         return false;
     }
     state = next;
@@ -2268,6 +2335,7 @@ void CGameAdapterModule::Stop() noexcept
     m_sessionPreparationBegin = nullptr;
     m_sessionPreparationReadable = false;
     m_sessionPreparationRead = nullptr;
+    m_localPlayerFrameRead = nullptr;
     m_gameTimeRead = nullptr;
     m_frontendAdmissionRead = nullptr;
     m_localPlayerUpdate = nullptr;

@@ -4,6 +4,7 @@
  * PURPOSE: Apply local spawn and skin changes to the registered game actor
  ****************************************************************************/
 #include "CPlayerOperationDE.h"
+#include "CModelInfoCJDE.h"
 #include "CPoolsDE.h"
 #include "NativeGameTimingAccess.h"
 #include <game/CGame.h>
@@ -68,6 +69,51 @@ namespace mta::game_de
             PlayerFootprints value;
             Check(access->ReadPlayerFootprints(token, value), "GetFootBlood");
             return value;
+        }
+
+        struct SkinSource
+        {
+            std::uintptr_t allocation{}, render{};
+        };
+
+        SkinSource ReadSkinSource(std::uint32_t model, const SkinSource* expected = nullptr) const
+        {
+            auto&      owner = player.playerOwner;
+            const auto absent = expected ? ClockResult::BindingChanged : ClockResult::NotInitialized;
+            const auto invalid = expected ? ClockResult::BindingChanged : ClockResult::InvalidArgument;
+            SkinSource source;
+            Check(owner.ReadModelInterface(model, source.allocation), "player model allocation");
+            if (!source.allocation || (expected && source.allocation != expected->allocation))
+                RequireSpawnResult(absent, "player model allocation");
+            NativeModelTypeObservation type;
+            Check(owner.ReadModelType(model, type), "player model type");
+            if (!type.hasModel || type.nativeType != static_cast<unsigned char>(eModelInfoType::PED))
+                RequireSpawnResult(invalid, "player model type");
+
+            if (model == CModelInfoCJDE::ModelID || model == CModelInfoSkin7DE::ModelID)
+            {
+                // Match the stock wrappers' player predicate and loaded DFF
+                // checks. A surviving render tag alone says nothing about
+                // streaming, and IsLoaded on a wrapper can acquire a reference.
+                bool stock{};
+                Check(owner.ReadModelPlayerPredicate(model, stock), "stock player model");
+                if (!stock)
+                    RequireSpawnResult(invalid, "stock player model");
+                NativeModelLoadedReader::Value loaded;
+                Check(owner.ReadStreamingModelLoaded(model, loaded), "stock player streaming state");
+                if (loaded.modelIndex != model)
+                    RequireSpawnResult(ClockResult::BindingChanged, "stock player streaming row");
+                if (!loaded.streamedIn)
+                    RequireSpawnResult(absent, "stock player streaming state");
+            }
+            Check(owner.ReadModelRender(model, source.render), "loaded player model");
+            if (!source.render || (expected && source.render != expected->render))
+                RequireSpawnResult(absent, "loaded player model");
+            std::uintptr_t current{};
+            Check(owner.ReadModelInterface(model, current), "player model allocation");
+            if (current != source.allocation)
+                RequireSpawnResult(ClockResult::BindingChanged, "player model allocation");
+            return source;
         }
 
         NativePlayerSpawnAccess* const access;
@@ -310,22 +356,12 @@ namespace mta::game_de
             RequireSpawnResult(ClockResult::InvalidArgument, "player model index");
 
         SpawnOperation op(*this);
-        std::uintptr_t allocation{}, render{};
-        op.Check(playerOwner.ReadModelInterface(model, allocation), "player model allocation");
-        if (!allocation)
-            RequireSpawnResult(ClockResult::NotInitialized, "player model allocation");
-        NativeModelTypeObservation type;
-        op.Check(playerOwner.ReadModelType(model, type), "player model type");
-        if (!type.hasModel || type.nativeType != static_cast<unsigned char>(eModelInfoType::PED))
-            RequireSpawnResult(ClockResult::InvalidArgument, "player model type");
-        op.Check(playerOwner.ReadModelRender(model, render), "loaded player model");
-        if (!render)
-            RequireSpawnResult(ClockResult::NotInitialized, "loaded player model");
-
+        const auto                    source = op.ReadSkinSource(model);
         NativeModelAllocationIdentity selected{};
         std::uint32_t                 pedType{};
         op.Check(op.access->ReadPlayerSkinType(model, selected, pedType), "skin ped type");
-        if (!selected.allocationSerial || selected.ownerGeneration != op.token.ownerGeneration || selected.modelAddress != allocation)
+        if (!selected.ownerGeneration || !selected.allocationSerial || selected.ownerGeneration != op.token.ownerGeneration ||
+            selected.modelAddress != source.allocation)
             RequireSpawnResult(ClockResult::BindingChanged, "player skin identity");
         auto confirmAllocation = [&]
         {
@@ -334,23 +370,34 @@ namespace mta::game_de
             NativeModelAllocationIdentity confirmed{};
             std::uint32_t                 currentType{};
             op.Check(op.access->ReadPlayerSkinType(model, confirmed, currentType), "current skin ped type");
-            std::uintptr_t current{};
-            op.Check(playerOwner.ReadModelInterface(model, current), "player model allocation");
-            if (current != allocation || !SameModelAllocation(selected, confirmed) || pedType != currentType)
+            if (!SameModelAllocation(selected, confirmed) || pedType != currentType)
                 RequireSpawnResult(ClockResult::BindingChanged, "player model allocation");
+            op.ReadSkinSource(model, &source);
         };
         confirmAllocation();
-        // As in CPedSA, both civilian and special female ped types use the
-        // female voice. A failed install may have consumed the old clump.
+        // Explicit SDK installs retire the old clump and reset the voice even
+        // for the same ID. Only the caller knows whether reuse was intended.
         op.Check(op.access->ReplacePlayerSkin(op.token, model, selected, pedType == 5 || pedType == 22), "SetModelIndex");
-        NativePedMetadata installed;
-        op.Check(playerOwner.ReadPedMetadata(op.token, installed), "installed player model");
-        if (installed.modelIndex != model || installed.entityType != ENTITY_TYPE_PED)
-            RequireSpawnResult(ClockResult::WriteFailure, "installed player model");
-        op.Check(playerOwner.ReadPedRender(op.token, render), "installed player clump");
-        if (!render)
+        const auto checkInstalledModel = [&]
+        {
+            NativePedMetadata installed;
+            op.Check(playerOwner.ReadPedMetadata(op.token, installed), "installed player model");
+            if (installed.modelIndex != model || installed.entityType != ENTITY_TYPE_PED)
+                RequireSpawnResult(ClockResult::WriteFailure, "installed player model");
+        };
+        // A clump or model callback can change the skin on the same actor.
+        // Check both sides of the source observations without retrying an
+        // install which may already have released the previous clump.
+        checkInstalledModel();
+        std::uintptr_t clump{}, confirmedClump{};
+        op.Check(playerOwner.ReadPedRender(op.token, clump), "installed player clump");
+        if (!clump)
             RequireSpawnResult(ClockResult::WriteFailure, "installed player clump");
         confirmAllocation();
+        op.Check(playerOwner.ReadPedRender(op.token, confirmedClump), "confirmed player clump");
+        if (confirmedClump != clump)
+            RequireSpawnResult(ClockResult::BindingChanged, "installed player clump");
+        checkInstalledModel();
     }
 
     void CPlayerPedCompositionDE::Respawn(CVector* position, bool cameraCut)

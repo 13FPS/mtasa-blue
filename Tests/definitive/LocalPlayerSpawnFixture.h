@@ -30,6 +30,7 @@ namespace spawn_fixture
     {
         bool                                    modelAccepted = true, localReady = true, installSkinImmediately = true, blockingChangeAccepted = true;
         bool                                    healthAccepted = true;
+        int                                     ordinarySpeedWrites = 0;
         int                                     modelCalls = 0, blockingChanges = 0, spawnMutations = 0, spawnEvents = 0, syncContexts = 0, teamChanges = 0;
         int                                     deathResets = 0, dimensionUpdates = 0, interiorUpdates = 0, returnPositionResets = 0;
         int                                     vehicleResets = 0, puresyncTimes = 0, healthLocks = 0, protocolErrors = 0;
@@ -87,6 +88,7 @@ namespace spawn_fixture
         ElementID            m_ID = 1;
         unsigned long        m_ulModel = 0;
         float                m_fHealth = 100.0f;
+        CVector                      m_vecMoveSpeed{};
         int                  m_iLoadAllModelsCounter = 0;
         bool                 m_bIsLocalPlayer = false, m_bUsesCollision = true;
 
@@ -138,7 +140,12 @@ namespace spawn_fixture
         void  SetArmor(float) { SpawnMutation("armor"); }
         void  ResetInterpolation() { SpawnMutation("interpolation"); }
         void  SetHasJetPack(bool) { SpawnMutation("jetpack"); }
-        void  SetMoveSpeed(const CVector&) { SpawnMutation("move-speed"); }
+        void  SetMoveSpeed(const CVector& value)
+        {
+            ++scenario.ordinarySpeedWrites;
+            SpawnMutation("move-speed");
+            m_vecMoveSpeed = value;
+        }
         void  SetInterior(unsigned char) { SpawnMutation("interior"); }
         void  SetFootBloodEnabled(bool) { SpawnMutation("foot-blood"); }
         void  SetIsDead(bool) { SpawnMutation("dead"); }

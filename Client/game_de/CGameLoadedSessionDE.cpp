@@ -22,6 +22,20 @@ namespace mta::game_de
     {
         class AdapterClient final : public CGameLoadedSessionDE
         {
+            // The adapter gets both services from the graph issuer. Other
+            // clients can supply their own sources to Assemble.
+            struct Sources
+            {
+                explicit Sources(NativeGameTimingAccess& owner) noexcept
+                    : transition(dynamic_cast<CameraTransitionSource*>(&owner)), manager(dynamic_cast<CAESoundManager*>(&owner))
+                {
+                }
+
+                std::uint32_t           Missing() const noexcept { return (transition ? 0u : MissingCameraSession) | (manager ? 0u : MissingAudioSession); }
+                CameraTransitionSource* transition;
+                CAESoundManager*        manager;
+            };
+
         public:
             explicit AdapterClient(const NativePresentationPolicyBorrow& source, CCVarsInterface& profileValue, HWND windowValue,
                                    const GameClientFrameSinkV1& frames) noexcept
@@ -29,18 +43,19 @@ namespace mta::game_de
             {
             }
 
+            std::uint32_t MissingAdditionalProviders(NativeGameTimingAccess& owner) const noexcept override { return Sources(owner).Missing(); }
+
             ClockResult Start(CGamePreparedBorrowDE& graph, CClockDE& clock, const CLocalPlayerSelectionDE& samples,
                               const CLocalPlayerSelectionDE::Observation& actor) noexcept override
             {
-                auto* transition = dynamic_cast<CameraTransitionSource*>(&graph.Issuer());
-                auto* manager = dynamic_cast<CAESoundManager*>(&graph.Issuer());
-                if (!transition || !manager)
+                const Sources sources(graph.Issuer());
+                if (sources.Missing())
                     return ClockResult::NotInitialized;
                 if (timing.Bind() != Status::Ok || streaming.Bind() != Status::Ok || state.Bind() != Status::Ok)
                     return ClockResult::UnsupportedBuild;
                 try
                 {
-                    const auto result = Assemble(graph, clock, samples, actor, profile, window, *transition, *manager);
+                    const auto result = Assemble(graph, clock, samples, actor, profile, window, *sources.transition, *sources.manager);
                     if (result != ClockResult::Ok)
                         return result;
                     // Force both lazy model factories while the clock owner
@@ -138,6 +153,14 @@ namespace mta::game_de
         return products->RetireOnProducer();
     }
 
+    std::unique_ptr<CGameSessionClientDE> CGameLoadedSessionDE::CreateAdapterClient(const NativePresentationPolicyBorrow& source, CCVarsInterface& profile,
+                                                                                    HWND window, const GameClientFrameSinkV1& frames) noexcept
+    {
+        if (!source.Complete() || source.producerThread != GetCurrentThreadId() || source.lifetime->revoked || source.lifetime->consumed)
+            return {};
+        return std::unique_ptr<CGameSessionClientDE>(new (std::nothrow) AdapterClient(source, profile, window, frames));
+    }
+
     static Status BeginClientSession(IGameAdapter* adapter, const ClockServiceRequestV1* request, ClockServiceStateV1* output,
                                      const NativePresentationPolicyBorrow* source, GameClientFrameSinkV1 frames) noexcept
     {
@@ -171,7 +194,7 @@ namespace mta::game_de
             return Status::Unsupported;
         }
 
-        std::unique_ptr<CGameSessionClientDE> client(new (std::nothrow) AdapterClient(*source, *profile, window, frames));
+        auto client = CGameLoadedSessionDE::CreateAdapterClient(*source, *profile, window, frames);
         if (!client)
             return Status::Unsupported;
         return StartGameClientSession(adapter, source->core, *request, *output, std::move(client));

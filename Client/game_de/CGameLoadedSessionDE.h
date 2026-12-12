@@ -17,6 +17,9 @@ namespace mta::game_de
     class CGameLoadedSessionDE : public CGameSessionClientDE
     {
     public:
+        static std::unique_ptr<CGameSessionClientDE> CreateAdapterClient(const NativePresentationPolicyBorrow&, CCVarsInterface&, HWND,
+                                                                         const GameClientFrameSinkV1&) noexcept;
+
         CGame* Current() const noexcept final
         {
             // Engine callbacks need the assembled game before Core claims its

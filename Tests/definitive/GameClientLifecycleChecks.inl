@@ -138,6 +138,38 @@
             Check(sdk.SetBuildingPoolSize(68) && pools.buildings.capacity == 68 && owner.worldOrder == "icICRicICR" && pools.buildings.restored == 2 &&
                       pools.dummies.restored == 2,
                   "pool resize did not restore the world");
+            {
+                const auto makeWorld = [&]
+                { return std::make_unique<Access::WorldHookGame>(settings, camera, audio, timing, clock, owner, streaming, state, services); };
+                const auto originalGeneration = owner.current.generation;
+                const auto covers = makeWorld();
+                owner.worldOrder.clear();
+                ++owner.current.generation;
+                Check(Refused([&] { covers->RemoveWorldCovers(); }) && owner.worldOrder.empty(), "a stale game reached native cover cleanup");
+                owner.current.generation = originalGeneration;
+                owner.changeWorldGenerationAt = 'C';
+                Check(Refused([&] { covers->RemoveWorldCovers(); }) && owner.worldOrder == "C" && owner.current.generation != originalGeneration,
+                      "cover cleanup acknowledged a different game after the native callback");
+                owner.current.generation = originalGeneration;
+                owner.changeWorldGenerationAt = 0;
+                for (const bool beforeEnable : {true, false})
+                {
+                    const auto world = makeWorld();
+                    owner.worldOrder.clear();
+                    world->RemoveGameWorld();
+                    const auto buildings = pools.buildings.restored, dummies = pools.dummies.restored;
+                    if (beforeEnable)
+                        world->afterPoolRestore = [&] { ++owner.current.generation; };
+                    else
+                        owner.changeWorldGenerationAt = 'R';
+                    Check(Refused([&] { world->RestoreGameWorld(); }) && owner.current.generation != originalGeneration &&
+                              owner.worldOrder == (beforeEnable ? "icIC" : "icICR") && pools.buildings.restored == buildings + 1 &&
+                              pools.dummies.restored == dummies + 1 && world->IsGameWorldRemoved(),
+                          "a session change before or during IPL enable confirmed restoration or replayed a pool backup");
+                    owner.current.generation = originalGeneration;
+                    owner.changeWorldGenerationAt = 0;
+                }
+            }
             owner.maintenance.clear();
             sdk.FlushPendingRestreamIPL();
             Check(owner.maintenance == std::vector<GameMaintenance>{GameMaintenance::DrainRestreamQueue, GameMaintenance::ResetRenderStatistics},

@@ -8,6 +8,7 @@
 #include "CPedPooledDE.h"
 #include "CPlayerPedMoveAnimDE.h"
 #include "NativePlayerSpawnAccess.h"
+#include <game/CLocalPlayerSpawnMotion.h>
 #include <array>
 #include <memory>
 
@@ -23,7 +24,7 @@ namespace mta::game_de
     // while its actual CPlayerPed conversion requires no native pointer cast.
     // The enclosing owner supplies the registered lifetime and borrowed
     // services. The SDK wrapper never deletes the game's native actor.
-    class CPlayerPedCompositionDE : public CPedRebuildDE, public CPedPooledDE, public CPlayerPedMoveAnimDE
+    class CPlayerPedCompositionDE : public CPedRebuildDE, public CPedPooledDE, public CPlayerPedMoveAnimDE, public MtaGame::CLocalPlayerSpawnMotion
     {
     public:
         ~CPlayerPedCompositionDE() override = default;
@@ -58,6 +59,7 @@ namespace mta::game_de
         std::uint32_t      GetFootBlood() const override;
         void               SetFootBlood(std::uint32_t amount) override;
         void               SetInitialState() override;
+        bool                    TryResetSpawnMoveSpeed() noexcept override;
         void               SetModelIndex(std::uint32_t model) override;
         void               Respawn(CVector* position, bool cameraCut) override;
         void                    SetDoNotRemoveFromGameWhenDeleted(bool preserve) override;

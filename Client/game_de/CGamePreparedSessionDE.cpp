@@ -387,6 +387,8 @@ namespace mta::game_de
                 clock = &current;
                 receipt.generation = generation;
                 receipt.missingProviders = MissingProviders(owner);
+                if (client)
+                    receipt.missingProviders |= client->MissingAdditionalProviders(owner);
             }
             ++receipt.frames;
             // A failed observation on this frame must withdraw the last

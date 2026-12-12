@@ -994,6 +994,19 @@ namespace
         bool                            skipMatrix{};
         std::function<void(Transform&)> onTransform;
         std::function<void()>           afterCollisionReset;
+        std::function<ClockResult(CVector&)> onLinearRead;
+
+        ClockResult ReadReferencedPedVelocity(const NativePedReferenceToken& selected, NativePedVelocityKind kind, CVector& output) noexcept override
+        {
+            if (kind != NativePedVelocityKind::Linear || !onLinearRead)
+                return Services::ReadReferencedPedVelocity(selected, kind, output);
+            CVector    current;
+            const auto result = Services::ReadReferencedPedVelocity(selected, kind, current);
+            if (result != ClockResult::Ok)
+                return result;
+            auto callback = std::move(onLinearRead);
+            return callback(output);
+        }
 
         ClockResult SetReferencedPedMatrix(const NativePedReferenceToken& selected, const CMatrix& matrix, bool& committed) noexcept override
         {
@@ -1275,12 +1288,18 @@ namespace
         };
         owner.modelIndex = 7;
         owner.skinType = 1;
+        owner.motionLinear = client.m_vecMoveSpeed = CVector(-3.f, 4.f, 8.f);
+        owner.motionAngular = CVector(1.f, -1.f, 2.f);
         spawn(0);
         Check(events.blockingChanges == 1 && events.spawnEvents == 1 && events.deathResets == 1 && events.dimensionUpdates == 1 && owner.installs == 1 &&
                   !owner.modelIndex && !owner.female,
               "queued CJ was not installed before the spawn event");
         Check(owner.order == "TFRSF" && owner.speed == 7.5f && !owner.stay && owner.vitalWrites == 1 && owner.health == 100.0f,
               "packet skipped the SDK initial state, health or landing operations");
+        Check(owner.motionOrder == "Lv" && Same(owner.motionObserved, owner.token) && owner.MotionSameVector(owner.motionLinear, CVector()) &&
+                  owner.MotionSameVector(client.m_vecMoveSpeed, CVector()) && owner.MotionSameVector(owner.motionAngular, CVector(1.f, -1.f, 2.f)) &&
+                  !events.ordinarySpeedWrites,
+              "spawn must write and observe the registered actor's linear speed once without altering angular speed");
 
         owner.skinLoaded = false;
         spawn(7);
@@ -1352,6 +1371,56 @@ namespace
         handler.Packet_PlayerSpawn(data);
         Check(transferred && events.syncContexts == 1 && !events.teamChanges && !events.spawnEvents && !events.dimensionUpdates && owner.vitalWrites == 3,
               "a replacement claim inherited the packet after spawn");
+
+        const CVector moving(9.f, -2.f, 7.f);
+        const auto    refusedSpeed = [&](const char* order)
+        {
+            owner.motionOrder.clear();
+            client.m_vecMoveSpeed = owner.motionLinear = moving;
+            spawn(0);
+            return owner.motionOrder == order && !events.ordinarySpeedWrites && owner.MotionSameVector(client.m_vecMoveSpeed, moving) && !events.syncContexts &&
+                   !events.spawnEvents && !events.dimensionUpdates && !events.deathResets;
+        };
+        owner.motionIgnoreWrites = true;
+        Check(refusedSpeed("L") && owner.MotionSameVector(owner.motionLinear, moving), "a refused velocity write reached packet completion or ran twice");
+        owner.motionIgnoreWrites = false;
+        owner.onLinearRead = [](CVector& value)
+        {
+            value = CVector();
+            return ClockResult::Busy;
+        };
+        Check(refusedSpeed("Lv") && owner.MotionSameVector(owner.motionLinear, CVector()),
+              "a failed readback with plausible output retried or rolled back a committed write");
+        owner.onLinearRead = [](CVector&) { return ClockResult::Ok; };
+        Check(refusedSpeed("Lv"), "an untouched readback counted as a zero velocity");
+        owner.onLinearRead = [&](CVector& value)
+        {
+            value = owner.motionLinear = CVector(0.f, 28000.f, 0.f);
+            return ClockResult::Ok;
+        };
+        Check(refusedSpeed("Lv") && owner.motionLinear.fY == 28000.f, "invalid velocity was repaired or replayed during a spawn readback");
+        auto reclaim = [&]
+        {
+            pools.InvalidateLocalPlayerClientEntity();
+            transferred = pools.AssociateLocalPlayer(game, &client);
+            client.m_localPlayerCleanup = pools.GetClientCleanup();
+        };
+        transferred = false;
+        owner.onMotionCall = reclaim;
+        Check(refusedSpeed("L") && transferred && owner.MotionSameVector(owner.motionLinear, CVector()),
+              "a reclaimed player was read after the original claim committed its write");
+        transferred = false;
+        owner.onLinearRead = [&](CVector& value)
+        {
+            value = owner.motionLinear;
+            reclaim();
+            return ClockResult::Ok;
+        };
+        Check(refusedSpeed("Lv") && transferred, "a claim change during velocity readback committed a stale spawn");
+        owner.motionOrder.clear();
+        spawn(0);
+        Check(owner.motionOrder == "Lv" && !events.ordinarySpeedWrites && events.spawnEvents == 1 && owner.MotionSameVector(client.m_vecMoveSpeed, CVector()),
+              "a later packet could not complete its own reset on the fresh claim");
         pools.InvalidateLocalPlayerClientEntity();
         Check(factory.Retire() == ClockResult::Ok && owner.releases == 1 && !pools.GetPedCount(), "packet fixture leaked the registered player");
 #if defined(MTA_TEST_LOCAL_PLAYER_ADAPTER)
@@ -1443,6 +1512,8 @@ namespace
         auto* player = dynamic_cast<CPlayerPed*>(pools.GetLocalPlayerRow()->pEntity);
         Check(player && player->GetPedInterface() == reinterpret_cast<CPedSAInterface*>(owner.value.nativePed), "registered SDK ped view");
         Check(Refused([&] { player->SetLanding(true); }, ClockResult::BindingChanged) && !owner.writes, "unclaimed actor cannot be changed");
+        auto* spawnMotion = dynamic_cast<MtaGame::CLocalPlayerSpawnMotion*>(player);
+        Check(spawnMotion && !spawnMotion->TryResetSpawnMoveSpeed() && owner.motionOrder.empty(), "unclaimed player received a spawn velocity write");
         Check(pools.AssociateLocalPlayer(game, &first), "claim actor before spawn");
         game.invalidateOnLookup = true;
         Check(Refused([&] { player->SetLanding(true); }, ClockResult::BindingChanged) && !owner.writes, "claim lost during admission");

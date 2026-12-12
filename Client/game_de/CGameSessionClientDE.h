@@ -15,6 +15,7 @@ namespace mta::game_de
 {
     class CClockDE;
     class CGamePreparedBorrowDE;
+    class NativeGameTimingAccess;
 
     // The full game DLL supplies the implementation. A preparation observer
     // has no client, presentation claim or authority to publish a CGame.
@@ -24,6 +25,9 @@ namespace mta::game_de
         explicit CGameSessionClientDE(const GameClientFrameSinkV1& frames = {}) noexcept : frameSink(frames) {}
         virtual ~CGameSessionClientDE() = default;
         const GameClientFrameSinkV1 frameSink;
+        // Check only interfaces required by this client's construction path.
+        // The common preparation checks still apply to every client.
+        virtual std::uint32_t MissingAdditionalProviders(NativeGameTimingAccess&) const noexcept = 0;
         virtual ClockResult Start(CGamePreparedBorrowDE&, CClockDE&, const CLocalPlayerSelectionDE&,
                                   const CLocalPlayerSelectionDE::Observation& actor) noexcept = 0;
         virtual CGame*      Current() const noexcept = 0;

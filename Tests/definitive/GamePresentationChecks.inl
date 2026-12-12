@@ -171,10 +171,14 @@
                 Model,
                 Actor,
                 Retired,
-                UnavailableModel
+                UnavailableModel,
+                MissingTransition,
+                MissingSoundManager,
+                MissingBoth
             };
             for (const auto reason : {SessionExit::Construction, SessionExit::Frontend, SessionExit::Callback, SessionExit::Model, SessionExit::Actor,
-                                      SessionExit::UnavailableModel, SessionExit::Retired})
+                                      SessionExit::UnavailableModel, SessionExit::Retired, SessionExit::MissingTransition, SessionExit::MissingSoundManager,
+                                      SessionExit::MissingBoth})
             {
                 const bool replaceStock = reason == SessionExit::Construction;
                 struct Consumer
@@ -212,13 +216,14 @@
                         : CGameLoadedSessionDE(source, *source.core, frames), profile(settingsSource), transition(viewSource), sounds(soundSource)
                     {
                     }
+                    std::uint32_t MissingAdditionalProviders(NativeGameTimingAccess&) const noexcept override { return 0; }
                     ClockResult Start(CGamePreparedBorrowDE& graph, CClockDE& activeClock, const CLocalPlayerSelectionDE& samples,
                                       const CLocalPlayerSelectionDE::Observation& observation) noexcept override
                     {
                         return Assemble(graph, activeClock, samples, observation, profile, nullptr, transition, sounds);
                     }
                 };
-                struct LoadedOwner final : CompleteAccess
+                struct LoadedOwner : CompleteAccess
                 {
                     std::array<std::uintptr_t, 8> bank{};
                     std::array<unsigned char, 3>  models{};
@@ -230,7 +235,51 @@
                         return ClockResult::Ok;
                     }
                 };
-                auto     native = std::make_unique<LoadedOwner>();
+                struct PendingOwner : LoadedOwner, NativeLocalPlayerAppearanceAccess
+                {
+                    ClockResult ReadLocalPlayerAppearance(std::uint64_t stamp, const NativePedPoolReader::Value& selected,
+                                                          LocalPlayerAppearance& output) noexcept override
+                    {
+                        if (stamp != current.generation || !SamePoolValue(selected, value))
+                            return ClockResult::OwnerConflict;
+                        output = {{modelIndex, ENTITY_TYPE_PED, 0}, render};
+                        return ClockResult::Ok;
+                    }
+                };
+                struct WithSound : PendingOwner, CAESoundManager
+                {
+                    void CancelSoundsInBankSlot(uint, uint) override { std::abort(); }
+                };
+                struct WithTransition : CameraTransitionSource
+                {
+                    ClockResult ReadCameraTransition(CameraTransitionSample&) const noexcept override { std::abort(); }
+                };
+                struct CameraOwner final : PendingOwner, WithTransition
+                {
+                };
+                struct BothOwner final : WithSound, WithTransition
+                {
+                };
+
+                std::shared_ptr<LoadedOwner> native;
+                std::uint32_t                missing = 0;
+                if (reason == SessionExit::MissingTransition)
+                {
+                    native = std::make_shared<WithSound>();
+                    missing = MissingCameraSession;
+                }
+                else if (reason == SessionExit::MissingSoundManager)
+                {
+                    native = std::make_shared<CameraOwner>();
+                    missing = MissingAudioSession;
+                }
+                else if (reason == SessionExit::MissingBoth)
+                {
+                    native = std::make_shared<PendingOwner>();
+                    missing = MissingCameraSession | MissingAudioSession;
+                }
+                else
+                    native = std::make_shared<LoadedOwner>();
                 CClockDE activeClock(*native);
                 native->current = services;
                 native->current.generation = native->token.ownerGeneration;
@@ -265,14 +314,23 @@
                         }
                     }
                 } cleanup{engine, session, *native, generation};
-                Check(session.CanBegin() && !session.BorrowGame() &&
-                          session.Install(std::make_unique<LoadedClient>(borrow, profile, transition, manager, sink)) && !session.CanBegin() &&
+                std::unique_ptr<CGameSessionClientDE> client;
+                if (missing)
+                {
+                    client = CGameLoadedSessionDE::CreateAdapterClient(borrow, profile, nullptr, sink);
+                    if (reason == SessionExit::MissingBoth)
+                        Check(client && !client->MissingAdditionalProviders(*std::make_unique<BothOwner>()),
+                              "an issuer with both adapter sources was reported as missing services");
+                }
+                else
+                    client = std::make_unique<LoadedClient>(borrow, profile, transition, manager, sink);
+                Check(session.CanBegin() && !session.BorrowGame() && client && session.Install(std::move(client)) && !session.CanBegin() &&
                           native->retained.Open(native->BindingIdentity()) == ClockResult::Ok,
                       "the producer could not install a single unclaimed client");
                 sink = {};
                 SessionPreparationStateV1 receipt;
                 frame();
-                Check(session.Read(generation, receipt) && receipt.phase == SessionPreparationPhase::Retained && !receipt.missingProviders &&
+                Check(session.Read(generation, receipt) && receipt.phase == SessionPreparationPhase::Retained && receipt.missingProviders == missing &&
                           !session.BorrowGame() && !borrow.lifetime->consumed,
                       "an empty local selection consumed the client lease");
                 // Match the native reader's Win32 monotonic millisecond clock.
@@ -292,6 +350,39 @@
                               !session.BorrowGame() && !borrow.lifetime->consumed && !native->acquires,
                           "a loading stock row consumed or revoked the waiting client");
                     native->bank[index] = reinterpret_cast<std::uintptr_t>(&native->models[index == 0 ? 0 : 1]);
+                }
+                if (missing)
+                {
+                    // Both stock models are now ready. The adapter must keep
+                    // observing instead of spending its one construction try.
+                    LocalPlayerFrameV1 observed;
+                    frame();
+                    Check(session.Read(generation, receipt) && receipt.phase == SessionPreparationPhase::Retained && receipt.result == ClockResult::Ok &&
+                              receipt.missingProviders == missing && receipt.playerResult == ClockResult::Ok && session.ReadPlayerFrame(generation, observed) &&
+                              observed.frame == receipt.frames && observed.sampleSequence == candidate.sequence && observed.stockResult == ClockResult::Ok &&
+                              observed.nativeModel == native->modelIndex && session.PulseOnProducer(generation) == ClockResult::Ok,
+                          "a missing adapter source revoked the selected player or lost the prepared frame");
+                    ++candidate.sequence;
+                    candidate.sampleAtMs = GetTickCount64();
+                    session.PlayerSamples().Publish(candidate);
+                    native->modelIndex = 7;
+                    frame();
+                    Check(session.ReadPlayerFrame(generation, observed) && observed.frame > receipt.frames && observed.nativeModel == 7 &&
+                              observed.sampleSequence == candidate.sequence && !native->acquires && !consumer.calls && !session.BorrowGame() &&
+                              !borrow.lifetime->consumed,
+                          "a pending adapter reused a stale frame or started the presentation client");
+                    session.PlayerSamples().Clear();
+                    frame();
+                    Check(!session.ReadPlayerFrame(generation, observed) && session.Read(generation, receipt) && receipt.missingProviders == missing &&
+                              receipt.phase == SessionPreparationPhase::Retained,
+                          "a missing adapter source kept a withdrawn player visible");
+                    bool retired{};
+                    engine.Run([&] { retired = session.OnSessionStopping(generation); });
+                    native->retained.CloseIssuance();
+                    Check(retired && session.End([&] { return !native->retained.IsRetained(); }) && session.CanBegin() && !native->retained.IsRetained() &&
+                              !borrow.lifetime->consumed && !borrow.lifetime->revoked,
+                          "a pending adapter leaked the graph or consumed its presentation borrow");
+                    continue;
                 }
                 if (replaceStock)
                     native->onManagerRead = [&] { native->bank[0] = reinterpret_cast<std::uintptr_t>(&native->models[2]); };

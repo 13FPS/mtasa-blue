@@ -11,6 +11,9 @@ namespace mta::game_de
     {
         // The native owner admits the complete table/list/reference itinerary
         // before the first effect and retains any accepted partial execution.
-        RequireNativeWrite(NativeWrites().RemoveAllWorldCovers(), "remove world covers");
+        RequirePreparedServiceBinding("remove world covers");
+        const auto result = NativeWrites().RemoveAllWorldCovers();
+        RequirePreparedServiceBinding("remove world covers");
+        RequireNativeWrite(result, "remove world covers");
     }
 }

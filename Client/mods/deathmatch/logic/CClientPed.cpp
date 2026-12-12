@@ -21,6 +21,7 @@
 #include <game/CCam.h>
 #include <game/CCarEnterExit.h>
 #include <game/CLocalPlayerPool.h>
+#include <game/CLocalPlayerSpawnMotion.h>
 #include <game/CColPoint.h>
 #include <game/CModelInfoBounds.h>
 #include <game/CPedIntelligence.h>
@@ -853,7 +854,7 @@ bool CClientPed::Spawn(const CVector& vecPosition, float fRotation, unsigned sho
             return false;
 
         auto* const       pSpawnPed = m_pPlayerPed;
-        const bool        requireRender = m_bIsLocalPlayer && spawnClaim;
+        const bool        claimedLocal = m_bIsLocalPlayer && spawnClaim;
         const auto        selectionVersion = m_modelSelectionVersion;
         CModelInfo* const pSpawnModelInfo = m_pModelInfo;
         const auto        spawnModelRegistration = m_clientModel;
@@ -861,7 +862,7 @@ bool CClientPed::Spawn(const CVector& vecPosition, float fRotation, unsigned sho
         auto              isSpawnStillCurrent = [&]
         {
             return registered() && m_ulModel == usModel && m_modelSelectionVersion == selectionVersion && m_pModelInfo == pSpawnModelInfo &&
-                   m_clientModel == spawnModelRegistration && m_pPlayerPed == pSpawnPed && (!requireRender || (m_localPlayerCleanup && *spawnClaim)) &&
+                   m_clientModel == spawnModelRegistration && m_pPlayerPed == pSpawnPed && (!claimedLocal || (m_localPlayerCleanup && *spawnClaim)) &&
                    (!m_bIsLocalPlayer || (pLocalPlayerManager && player && pLocalPlayerManager->GetLocalPlayer() == player && HasLocalModel()));
         };
         if (!isSpawnStillCurrent())
@@ -869,7 +870,7 @@ bool CClientPed::Spawn(const CVector& vecPosition, float fRotation, unsigned sho
 
         auto hasInstalledDEModel = [&] { return MtaClient::HasInstalledLocalSkin(pSpawnPed, usModel, true, isSpawnStillCurrent); };
 
-        if (requireRender && !hasInstalledDEModel())
+        if (claimedLocal && !hasInstalledDEModel())
         {
             if (!isSpawnStillCurrent() || !_ChangeModel() || !isSpawnStillCurrent() || !hasInstalledDEModel())
                 return false;
@@ -952,9 +953,21 @@ bool CClientPed::Spawn(const CVector& vecPosition, float fRotation, unsigned sho
         SetHasJetPack(false);
         if (!isSpawnStillCurrent())
             return false;
-        SetMoveSpeed(CVector());
-        if (!isSpawnStillCurrent())
-            return false;
+        if (claimedLocal)
+        {
+            // The ordinary noexcept setter cannot report a refused write.
+            // Commit the client copy only while the same spawn owns the ped.
+            auto* motion = dynamic_cast<MtaGame::CLocalPlayerSpawnMotion*>(pSpawnPed);
+            if (!motion || !motion->TryResetSpawnMoveSpeed() || !isSpawnStillCurrent())
+                return false;
+            m_vecMoveSpeed = CVector();
+        }
+        else
+        {
+            SetMoveSpeed(CVector());
+            if (!isSpawnStillCurrent())
+                return false;
+        }
         SetInterior(ucInterior);
         if (!isSpawnStillCurrent())
             return false;
@@ -966,7 +979,7 @@ bool CClientPed::Spawn(const CVector& vecPosition, float fRotation, unsigned sho
             return false;
         // Resurrection and state restoration can rebuild the actor or withdraw
         // its clump, so validate the DE skin again before reporting success.
-        if (requireRender && !hasInstalledDEModel())
+        if (claimedLocal && !hasInstalledDEModel())
             return false;
         return isSpawnStillCurrent();
     }

@@ -8,6 +8,25 @@
             return directoryStatus;
         }
 
+        // Expose the cover boundary independently of the next plant check.
+        // The restore hook can retire the game just after both pool calls.
+        struct WorldHookGame final : CGameClientServicesDE
+        {
+            template <typename... Args>
+            explicit WorldHookGame(Args&&... args) : CGameClientServicesDE(std::forward<Args>(args)...)
+            {
+            }
+            using CGameClientServicesDE::IsGameWorldRemoved;
+            using CGameClientServicesDE::RemoveWorldCovers;
+            std::function<void()> afterPoolRestore;
+            void                  EnableWorldIplStreaming(MtaGame::CGameWorldPolicy::IplFilter filter) override
+            {
+                if (auto callback = std::exchange(afterPoolRestore, {}))
+                    callback();
+                CGameWorldIplDE::EnableWorldIplStreaming(filter);
+            }
+        };
+
         std::string worldOrder;
         ClockResult iplReadiness = ClockResult::Ok, coverReadiness = ClockResult::Ok;
         char        changeWorldGenerationAt{};
@@ -34,12 +53,12 @@
         }
         ClockResult RemoveAllWorldCovers() noexcept override
         {
-            worldOrder += 'C';
+            RecordWorldStep('C');
             return ClockResult::Ok;
         }
         ClockResult EnableWorldIplStreaming(MtaGame::CGameWorldPolicy::IplFilter filter) noexcept override
         {
-            worldOrder += 'R';
+            RecordWorldStep('R');
             return filter == &MtaGame::CGameWorldPolicy::ShouldRestoreIpl ? ClockResult::Ok : ClockResult::InvalidArgument;
         }
 

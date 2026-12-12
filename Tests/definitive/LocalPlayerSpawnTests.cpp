@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <string>
 #include "CLocalPlayerSkin.h"
+#include "CLocalPlayerSpawnMotion.h"
 
 namespace spawn_fixture
 {
@@ -21,6 +22,7 @@ namespace spawn_fixture
     };
     struct CPlayerPed
     {
+        virtual ~CPlayerPed() = default;
         bool  rendered = true;
         void* GetRpClump()
         {
@@ -41,6 +43,21 @@ namespace spawn_fixture
 }
 #include "LocalPlayerSpawnFixture.h"
 
+namespace spawn_fixture
+{
+    struct CheckedPlayer final : CPlayerPed, MtaGame::CLocalPlayerSpawnMotion
+    {
+        unsigned writes = 0;
+        bool     accept = true;
+        bool     TryResetSpawnMoveSpeed() noexcept override
+        {
+            ++writes;
+            SpawnMutation("checked-move-speed");
+            return accept;
+        }
+    };
+}
+
 static void Expect(bool condition, const char* message)
 {
     if (!condition)
@@ -59,7 +76,18 @@ static void Check(const std::string& name)
     elementPlayer = &player;
     playerManager.localPlayer = player.m_bIsLocalPlayer ? &player : nullptr;
     scenario.localReady = player.m_bIsLocalPlayer && name != "spawn-packet-init-failure";
-    player.m_pPlayerPed = scenario.localReady ? new CPlayerPed : nullptr;
+    if (scenario.localReady)
+    {
+        if (name == "spawn-packet-missing-motion" || name == "spawn-packet-success-classic")
+            player.m_pPlayerPed = new CPlayerPed;
+        else
+        {
+            auto* checked = new CheckedPlayer;
+            checked->accept = name != "spawn-packet-refused-motion";
+            player.m_pPlayerPed = checked;
+        }
+    }
+    player.m_vecMoveSpeed.fX = 12.0f;
     if (player.m_bIsLocalPlayer && name != "spawn-packet-success-classic")
         player.m_localPlayerCleanup = true;
     scenario.modelAccepted = name != "spawn-packet-refused-skin";
@@ -106,6 +134,12 @@ static void Check(const std::string& name)
         {
             if (stage == "teleport")
                 player.m_pPlayerPed->rendered = false;
+        };
+    else if (name == "spawn-packet-withdrawn-during-motion")
+        scenario.onStage = [&](const std::string& stage)
+        {
+            if (stage == "checked-move-speed")
+                replacePlayer();
         };
     else if (name == "spawn-packet-skin-changed-during-clump")
         scenario.onStage = [&](const std::string& stage)
@@ -175,6 +209,13 @@ static void Check(const std::string& name)
                    !scenario.spawnEvents,
                "failed model setup changed spawn state or published follow-ups");
     }
+    else if (name == "spawn-packet-missing-motion" || name == "spawn-packet-refused-motion" || name == "spawn-packet-withdrawn-during-motion")
+    {
+        const auto* checked = dynamic_cast<CheckedPlayer*>(player.m_pPlayerPed);
+        Expect((name == "spawn-packet-missing-motion" ? !checked : checked && checked->writes == 1) && !scenario.ordinarySpeedWrites &&
+                   player.m_vecMoveSpeed.fX == 12.0f && !scenario.deathResets && !scenario.dimensionUpdates && !scenario.syncContexts && !scenario.spawnEvents,
+               "a failed spawn velocity reset updated the client cache, replayed or published follow-ups");
+    }
     else if (name == "spawn-packet-sdk-throws" || name == "spawn-packet-lost-skin" || name == "spawn-packet-lost-clump" ||
              name == "spawn-packet-skin-changed-during-clump" || name == "spawn-packet-refused-health")
     {
@@ -203,6 +244,9 @@ static void Check(const std::string& name)
             Expect(scenario.blockingChanges == 1, "DE did not force a queued skin install");
         if (name == "spawn-packet-success-classic")
             Expect(!scenario.blockingChanges, "Classic unexpectedly used the DE blocking skin path");
+        const auto* checked = dynamic_cast<CheckedPlayer*>(player.m_pPlayerPed);
+        Expect(player.m_vecMoveSpeed.fX == 0.0f && (checked ? checked->writes == 1 && !scenario.ordinarySpeedWrites : scenario.ordinarySpeedWrites == 1),
+               "spawn did not reset the client speed through exactly one setter");
         if (player.m_bIsLocalPlayer)
         {
             Expect(scenario.deathResets == 1 && scenario.dimensionUpdates == 1 && scenario.interiorUpdates == 1 && scenario.returnPositionResets == 1 &&

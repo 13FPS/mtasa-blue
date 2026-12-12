@@ -82,6 +82,21 @@ namespace mta::game_de
         }
     }
 
+    bool CPlayerPedCompositionDE::TryResetSpawnMoveSpeed() noexcept
+    {
+        PlayerOperation operation(*this);
+        const CVector   stopped{};
+        if (operation.Status() != ClockResult::Ok || CPedMutationDE::TrySetMoveSpeed(stopped) != ClockResult::Ok || operation.Status() != ClockResult::Ok)
+            return false;
+
+        // GetMoveSpeed can repair invalid physics, including a second write.
+        // Require the raw linear vector on the original claim. An untouched
+        // output must also fail the check.
+        CVector applied(1.f, 1.f, 1.f);
+        return playerOwner.ReadReferencedPedVelocity(operation.token, NativePedVelocityKind::Linear, applied) == ClockResult::Ok &&
+               operation.Status() == ClockResult::Ok && SameVectorBits(applied, stopped);
+    }
+
     eEntityStatus CPlayerPedCompositionDE::GetEntityStatus()
     {
         PlayerOperation operation(*this);

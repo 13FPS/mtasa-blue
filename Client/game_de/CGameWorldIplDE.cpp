@@ -11,19 +11,24 @@ namespace mta::game_de
         // World removal disables IPLs before removing covers. Check both
         // owners before the first effect, while keeping each native operation's
         // own admission checks. Restore has no cover-removal prerequisite.
-        auto& owner = NativeWrites();
-        RequirePreparedServiceBinding("world IPL preflight");
-        RequireNativeWrite(owner.CheckWorldIplStreamingReady(), "world IPL preflight");
-        RequirePreparedServiceBinding("world cover preflight");
-        RequireNativeWrite(owner.CheckWorldCoverCleanupReady(), "world cover preflight");
-        RequirePreparedServiceBinding("disable world IPL streaming");
-        RequireNativeWrite(owner.DisableWorldIplStreaming(), "disable world IPL streaming");
-        RequirePreparedServiceBinding("disable world IPL streaming");
+        const auto invoke = [this](const char* name, auto callback)
+        {
+            RequirePreparedServiceBinding(name);
+            const auto result = callback(NativeWrites());
+            RequirePreparedServiceBinding(name);
+            RequireNativeWrite(result, name);
+        };
+        invoke("world IPL preflight", [](auto& owner) { return owner.CheckWorldIplStreamingReady(); });
+        invoke("world cover preflight", [](auto& owner) { return owner.CheckWorldCoverCleanupReady(); });
+        invoke("disable world IPL streaming", [](auto& owner) { return owner.DisableWorldIplStreaming(); });
     }
     void CGameWorldIplDE::EnableWorldIplStreaming(MtaGame::CGameWorldPolicy::IplFilter filter)
     {
-        // The shared CGame policy selects this filter after restoring its pools.
-        // No facade-local IPL list or successful empty fallback can replace it.
-        RequireNativeWrite(NativeWrites().EnableWorldIplStreaming(filter), "enable world IPL streaming");
+        // Either pool restore may have retired this game. The shared policy
+        // marks the world restored only after this same session confirms IPLs.
+        RequirePreparedServiceBinding("enable world IPL streaming");
+        const auto result = NativeWrites().EnableWorldIplStreaming(filter);
+        RequirePreparedServiceBinding("enable world IPL streaming");
+        RequireNativeWrite(result, "enable world IPL streaming");
     }
 }

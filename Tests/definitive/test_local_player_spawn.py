@@ -20,6 +20,9 @@ CASES = (
     "spawn-packet-success-classic",
     "spawn-packet-refused-skin",
     "spawn-packet-refused-health",
+    "spawn-packet-missing-motion",
+    "spawn-packet-refused-motion",
+    "spawn-packet-withdrawn-during-motion",
     "spawn-packet-init-failure",
     "spawn-packet-withdrawn-during-model",
     "spawn-packet-replaced-during-sync",
@@ -87,6 +90,9 @@ def main():
         skin = LOGIC / "CLocalPlayerSkin.h"
         receipt["sourceHashes"][skin.relative_to(ROOT).as_posix()] = hashlib.sha256(skin.read_bytes()).hexdigest()
         shutil.copyfile(skin, work / skin.name)
+        motion = ROOT / "Client/sdk/game/CLocalPlayerSpawnMotion.h"
+        receipt["sourceHashes"][motion.relative_to(ROOT).as_posix()] = hashlib.sha256(motion.read_bytes()).hexdigest()
+        shutil.copyfile(motion, work / motion.name)
         (work / "LocalPlayerSpawnMethods.generated.inl").write_text(production, encoding="utf-8")
         env = dict(os.environ, TMP=temporary, TEMP=temporary, TMPDIR=temporary)
         for key in ("CL", "_CL_"):

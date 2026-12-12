@@ -10,6 +10,7 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include "CLocalPlayerSkin.h"
 #include <game/CClock.h>
 #include <game/CFireManager.h>
 #include <game/CGarage.h>
@@ -1152,11 +1153,12 @@ void CPacketHandler::Packet_PlayerSpawn(NetBitStreamInterface& bitStream)
         {
             const bool  bLocalPlayer = pPlayer->IsLocalPlayer();
             auto* const localActor = bLocalPlayer ? pPlayer->GetGamePlayer() : nullptr;
+            const auto  localClaim = pPlayer->GetLocalPlayerClaim();
             auto        isCurrentPlayer = [&]
             {
                 return CClientPlayerManager::Get(PlayerID) == pPlayer &&
-                       (!bLocalPlayer ||
-                        (g_pClientGame->m_pPlayerManager->GetLocalPlayer() == pPlayer && pPlayer->HasLocalModel() && pPlayer->GetGamePlayer() == localActor));
+                       (!bLocalPlayer || (g_pClientGame->m_pPlayerManager->GetLocalPlayer() == pPlayer && pPlayer->HasLocalModel() &&
+                                          pPlayer->GetGamePlayer() == localActor && (!localClaim || *localClaim)));
             };
             auto isCurrentSpawn = [&]
             { return isCurrentPlayer() && (TeamID == INVALID_ELEMENT_ID || g_pClientGame->m_pTeamManager->GetTeam(TeamID) == pTeam); };
@@ -1224,6 +1226,11 @@ void CPacketHandler::Packet_PlayerSpawn(NetBitStreamInterface& bitStream)
             }
 
             if (!isCurrentSpawn())
+                return;
+
+            // Sync, team and dimension updates can rebuild the actor after
+            // Spawn returned. Check the original DE claim before notifying Lua.
+            if (bLocalPlayer && localClaim && !MtaClient::HasInstalledLocalSkin(localActor, usPlayerModelID, true, isCurrentSpawn))
                 return;
 
             // Call the onClientPlayerSpawn lua event

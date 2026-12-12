@@ -32,9 +32,11 @@ Deathmatch now selects the local SDK player through the DE pool. The pool
 matches GTA's current player to a registered ped and can ask its session to
 construct a missing player during `InitLocalPlayer`. Core input follows the
 same actor. Deathmatch can release its claim in the original registry after a
-save change withdraws the game pool. Destroying the registry expires that
-claim. Deathmatch preserves another client's stored pointer and clears camera
-focus after a failed spawn.
+save change withdraws the game pool. Clearing the claim or detaching its row
+expires all outstanding cleanup handles. A delayed cleanup cannot clear a
+replacement claim even if both the client and the player retain their addresses.
+Deathmatch preserves another client's stored pointer and clears camera focus
+after a failed spawn.
 The Win32 and x64 startup tests cover these cases with controlled actors.
 The x64 SDK tests exercise registration in slot 5, cancellation and reacquisition.
 [Pool registration](Client/game_de/CPoolsDE.cpp) ·
@@ -51,14 +53,17 @@ still need the corresponding services from the current model owner.
 [Model providers](Client/game_de/CGameStockPlayerModelsDE.cpp) ·
 [Game and streaming tests](Tests/definitive/GameCameraAudioDETests.cpp)
 
-Deathmatch checks the local DE actor's skin ID and render object before
-applying spawn state. If either is missing or the skin is wrong, it tries
-one blocking install. It checks both again after resurrection. A failed
-check, a withdrawn player or a replaced team suppresses `onClientPlayerSpawn`.
-All 19 spawn packet scenarios passed on x86 and x64. The x64 SDK test also
-sent spawn packets to a player registered in the DE pool with controlled
-engine services. The player wrapper still needs
-58 inherited SDK methods and a physics repair operation. It also needs a
+Deathmatch checks the local DE actor's skin ID and render object during
+stream-in and before applying spawn state. It tries one blocking install
+if the ID is wrong or the render object is missing. Both must still be
+present after client state restoration, after resurrection and just before
+the Lua event. A failed check, a replaced player claim or a replaced team
+suppresses `onClientPlayerSpawn`. All 98 startup and 21 spawn packet scenarios
+passed on x86 and x64. The x64 SDK test also sent spawn packets to a player
+registered in the DE pool with controlled engine services.
+
+The player wrapper still needs 58 inherited SDK methods and a physics
+repair operation. It also needs a
 retail implementation of `NativePlayerSpawnAccess`, including the landing
 flag used during the initial local spawn. The adapter returns a null
 `CGame`. The client also needs a game session that dispatches `StartGame`

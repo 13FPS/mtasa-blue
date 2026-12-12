@@ -16,8 +16,9 @@ namespace MtaGame
         // Pool access and teardown are serialized on the game thread. Track
         // live handles in their original pool so clients can release a claim
         // even after the prepared game's GetPools() has expired. Invalidating
-        // the handles before destruction leaves no allocation or module-owned
-        // deleter behind in a client that outlives the pool.
+        // the handles when the claim ends keeps a later client at the same
+        // address safe from delayed cleanup. Destruction also retires handles
+        // acquired before a claim could be established.
         class ClientCleanup
         {
         public:
@@ -76,7 +77,11 @@ namespace MtaGame
 
     protected:
         CLocalPlayerPool() = default;
-        ~CLocalPlayerPool()
+        ~CLocalPlayerPool() { ExpireClientCleanups(); }
+
+        // This registry can have only one local claim at a time. Retire
+        // every copy, including those held across a reentrant SDK call.
+        void ExpireClientCleanups() noexcept
         {
             while (firstCleanup)
                 firstCleanup->Bind(nullptr);

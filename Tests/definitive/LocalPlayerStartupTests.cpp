@@ -12,6 +12,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "CLocalPlayerSkin.h"
 
 using DWORD = unsigned long;
 using std::size_t;
@@ -36,6 +37,8 @@ struct Scenario
     int watchdog = 0, notices = 0, initialized = 0, buffers = 0, dialogs = 0, unloads = 0;
     int nativeResets = 0, animations = 0, vehicleReleases = 0, handleReads = 0, analogResets = 0;
     bool poolUnavailable = false, rejectPlayerConstruction = false;
+    bool                                    actorClumpAvailable = true, restoreClumpOnModelWrite = true, loseActorClumpDuringRestore = false;
+    int                                     modelIndexWrites = 0, clumpReads = 0, cameraInvalidations = 0;
     CClientPed* cameraFocus = nullptr;
     bool throwAdd = false, throwTasks = false, throwRender = false, requested = true;
     int remoteAdds = 0, remoteRemoves = 0, storageAdds = 0, streamOutEvents = 0;
@@ -52,6 +55,9 @@ static void Configure(const char* stage)
 struct CVector { CVector(float, float, float) {} };
 struct Tasks {};
 using CTaskManager = Tasks;
+struct RpClump
+{
+};
 struct Intelligence
 {
     Tasks tasks;
@@ -68,11 +74,24 @@ struct CPlayerPed : CPed
     Intelligence intelligence;
     void* stored = nullptr;
     unsigned long model = 16;
+    RpClump       clump;
     Intelligence* GetPedIntelligence() { return scenario.hasIntelligence ? &intelligence : nullptr; }
+    RpClump*      GetRpClump()
+    {
+        ++scenario.clumpReads;
+        return scenario.actorClumpAvailable ? &clump : nullptr;
+    }
     void SetStoredPointer(void* owner) { stored = owner; if (owner) Configure("stored"); }
     void* GetStoredPointer() const { return stored; }
     unsigned long GetModelIndex() const { Configure("model-read"); return model; }
-    void SetModelIndex(unsigned long value) { model = value; Configure("model-write"); }
+    void          SetModelIndex(unsigned long value)
+    {
+        model = value;
+        ++scenario.modelIndexWrites;
+        Configure("model-write");
+        if (scenario.restoreClumpOnModelWrite)
+            scenario.actorClumpAvailable = true;
+    }
     void SetLanding(bool) { Configure("landing"); }
     void SetFightingStyle(int, int) { Configure("style"); }
     void SetMoveAnim(int) { Configure("move"); }
@@ -172,6 +191,7 @@ struct CurrentPools : Pools, MtaGame::CLocalPlayerPool
             duringRowRead();
         return available && (published || row.pClientEntity) ? &row : nullptr;
     }
+    void ExpireClientCleanupsForTest() { ExpireClientCleanups(); }
     void ClearLocalPlayerClient(CPed* player, CClientEntity* client) noexcept override
     {
         if (row.pClientEntity == client && (!player || player == row.pEntity))
@@ -266,12 +286,20 @@ struct ClientServices
         if (scenario.cameraFocus == ped)
         {
             scenario.cameraFocus = nullptr;
+            ++scenario.cameraInvalidations;
             Configure("invalidate-camera");
         }
     }
     bool RequestForStreamIn(unsigned short, CClientPed*) { return scenario.requested; }
     int GetDimension() const { return 0; }
-    void RestoreEntity(CClientPed* ped) { Configure("restore"); scenario.cameraFocus = ped; ++scenario.restored; }
+    void RestoreEntity(CClientPed* ped)
+    {
+        Configure("restore");
+        scenario.cameraFocus = ped;
+        ++scenario.restored;
+        if (scenario.loseActorClumpDuringRestore)
+            scenario.actorClumpAvailable = false;
+    }
     void RemoveAll() {}
     void DoPulse() {}
     void ResetCameraClip() {}
@@ -503,14 +531,41 @@ static void CheckPed(const std::string& name)
         activePools = &pools;
         return;
     }
+    if (name == "classic-player-missing-clump")
+    {
+        activePools = &pools;
+        pools.row = {&native, nullptr};
+        pools.handle = &native;
+        native.stored = nullptr;
+        native.model = ped.m_ulModel;
+        scenario.actorClumpAvailable = false;
+        ped._CreateLocalModel();
+        Expect(ped.HasLocalModel() && ped.IsStreamedIn() && native.stored == &ped && pools.row.pClientEntity == &ped,
+               "classic local player with no actor clump failed startup");
+        Expect(!scenario.modelIndexWrites && !scenario.clumpReads, "classic local player attempted DE clump repair");
+        ped._DestroyLocalModel();
+        Expect(!scenario.references && !native.stored && !pools.row.pClientEntity, "classic local player retained its model claim");
+        return;
+    }
     if (name.rfind("selected-player-", 0) == 0)
     {
         CurrentPools selected;
         activePools = &selected;
         selected.decoy.pClientEntity = &previous;
         const bool foreignStored = name == "selected-player-foreign-stored";
+        const bool missingClumpRestored = name == "selected-player-missing-clump-restored";
+        const bool missingClumpAbsent = name == "selected-player-missing-clump-absent";
+        const bool clumpLostDuringRestore = name == "selected-player-clump-lost-during-restore";
+        const bool samePoolReassigned = name == "selected-player-same-pool-reassigned-during-setup";
         scenario.rejectPlayerConstruction = name == "selected-player-constructor-refusal";
         native.stored = foreignStored ? &previous : nullptr;
+        if (missingClumpRestored || missingClumpAbsent || clumpLostDuringRestore)
+        {
+            native.model = ped.m_ulModel;
+            scenario.actorClumpAvailable = !missingClumpRestored && !missingClumpAbsent;
+            scenario.restoreClumpOnModelWrite = missingClumpRestored;
+            scenario.loseActorClumpDuringRestore = clumpLostDuringRestore;
+        }
         if (foreignStored)
             scenario.onConfigure = [](const std::string& stage) { if (stage != "render-object") throw std::logic_error("modified an already owned player"); };
         if (name == "selected-player-expired-during-setup")
@@ -527,12 +582,38 @@ static void CheckPed(const std::string& name)
                 if (stage == "stored")
                     native.stored = &previous;
             };
+        if (samePoolReassigned)
+            scenario.onConfigure = [&](const std::string& stage)
+            {
+                if (stage == "rebuild")
+                {
+                    selected.ExpireClientCleanupsForTest();
+                    selected.row = {&native, &ped};
+                    native.stored = &ped;
+                }
+            };
         ped._CreateLocalModel();
         const bool teardown = name.rfind("selected-player-cleanup-", 0) == 0;
-        const bool succeeded = teardown || name == "selected-player-spawn";
+        const bool succeeded = teardown || name == "selected-player-spawn" || missingClumpRestored;
         Expect(ped.HasLocalModel() == succeeded && ped.IsStreamedIn() == succeeded && scenario.streamEvents == int(succeeded),
                "local spawn must follow the selected actor through publication");
         Expect(!selected.fixedLookups && selected.decoy.pClientEntity == &previous && other.stored == nullptr, "a fixed reference touched the wrong actor");
+        if (missingClumpRestored)
+            Expect(scenario.clumpReads >= 2 && scenario.modelIndexWrites == 1 && scenario.actorClumpAvailable && scenario.references == 1 &&
+                       scenario.restored == 1,
+                   "missing DE actor clump was not repaired once before publication");
+        if (missingClumpAbsent)
+            Expect(scenario.clumpReads >= 2 && scenario.modelIndexWrites == 1 && !scenario.actorClumpAvailable && !scenario.references &&
+                       !scenario.streamEvents && !scenario.restored && !scenario.cameraInvalidations,
+                   "DE actor without a restored clump retained its model claim or published");
+        if (clumpLostDuringRestore)
+            Expect(scenario.clumpReads >= 2 && !scenario.modelIndexWrites && !scenario.actorClumpAvailable && !scenario.references && scenario.restored == 1 &&
+                       scenario.cameraInvalidations == 1 && !scenario.cameraFocus && !scenario.invalidations && !scenario.streamEvents,
+                   "actor clump lost during restore did not invalidate the pending player");
+        if (samePoolReassigned)
+            Expect(!ped.m_pPlayerPed && !scenario.references && !scenario.restored && !scenario.invalidations && !scenario.streamEvents &&
+                       selected.row.pEntity == &native && selected.row.pClientEntity == &ped && native.stored == &ped,
+                   "expired cleanup claim accepted or cleared the same actor reassigned on its live pool");
         if (succeeded)
         {
             Expect(ped.GetGamePlayer() == &native && native.stored == &ped, "selected actor was not registered");
@@ -556,7 +637,11 @@ static void CheckPed(const std::string& name)
                 Expect(native.model == 17 && scenario.nativeResets == int(name != "selected-player-cleanup-invalidate-camera" && name != "selected-player-cleanup-expired"),
                        "teardown continued writing after its player changed or refused the reset");
         }
-        Expect(!ped.m_initializingLocalModel && !scenario.cameraFocus && !selected.row.pClientEntity && !scenario.references && native.stored == (foreignStored || name == "selected-player-stored-transfer" ? &previous : nullptr),
+        Expect(!ped.m_initializingLocalModel && !scenario.cameraFocus && selected.row.pClientEntity == (samePoolReassigned ? &ped : nullptr) &&
+                   !scenario.references &&
+                   native.stored == (samePoolReassigned                                           ? &ped
+                                     : foreignStored || name == "selected-player-stored-transfer" ? &previous
+                                                                                                  : nullptr),
                "retirement lost the client association or touched its successor");
         activePools = &pools;
         return;

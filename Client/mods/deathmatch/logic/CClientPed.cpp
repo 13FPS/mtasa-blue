@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <utility>
 #include "CPedTargetClientLookup.h"
+#include "CLocalPlayerSkin.h"
 #include <CPedPositionInterpolation.h>
 #include <game/CAEVehicleAudioEntity.h>
 #include <game/CAnimBlendAssocGroup.h>
@@ -783,11 +784,15 @@ bool CClientPed::Spawn(const CVector& vecPosition, float fRotation, unsigned sho
         auto* const player = dynamic_cast<CClientPlayer*>(this);
         const auto  playerId = GetID();
         const auto  registered = [player, playerId] { return !player || CClientPlayerManager::Get(playerId) == player; };
+        // The same client and ped can reclaim their row between two SDK
+        // calls. A copy of the original handle expires even if both pointers
+        // and the freshly installed member handle now look valid again.
+        const auto spawnClaim = m_localPlayerCleanup;
         if (!registered() || !SetModel(usModel) || !registered())
             return false;
 
         auto* const       pSpawnPed = m_pPlayerPed;
-        const bool        requireRender = m_bIsLocalPlayer && m_localPlayerCleanup;
+        const bool        requireRender = m_bIsLocalPlayer && spawnClaim;
         const auto        selectionVersion = m_modelSelectionVersion;
         CModelInfo* const pSpawnModelInfo = m_pModelInfo;
         const auto        spawnModelRegistration = m_clientModel;
@@ -795,27 +800,13 @@ bool CClientPed::Spawn(const CVector& vecPosition, float fRotation, unsigned sho
         auto              isSpawnStillCurrent = [&]
         {
             return registered() && m_ulModel == usModel && m_modelSelectionVersion == selectionVersion && m_pModelInfo == pSpawnModelInfo &&
-                   m_clientModel == spawnModelRegistration && m_pPlayerPed == pSpawnPed && (!requireRender || m_localPlayerCleanup) &&
+                   m_clientModel == spawnModelRegistration && m_pPlayerPed == pSpawnPed && (!requireRender || (m_localPlayerCleanup && *spawnClaim)) &&
                    (!m_bIsLocalPlayer || (pLocalPlayerManager && player && pLocalPlayerManager->GetLocalPlayer() == player && HasLocalModel()));
         };
         if (!isSpawnStillCurrent())
             return false;
 
-        // DE can publish the selected ID before the native actor has a clump.
-        // Confirm both through the same actor before applying any spawn state.
-        auto hasInstalledDEModel = [&]
-        {
-            if (!isSpawnStillCurrent())
-                return false;
-            const auto installedModel = pSpawnPed->GetModelIndex();
-            if (!isSpawnStillCurrent() || installedModel != usModel)
-                return false;
-            auto* const clump = pSpawnPed->GetRpClump();
-            if (!isSpawnStillCurrent() || !clump)
-                return false;
-            const auto confirmedModel = pSpawnPed->GetModelIndex();
-            return isSpawnStillCurrent() && confirmedModel == usModel;
-        };
+        auto hasInstalledDEModel = [&] { return MtaClient::HasInstalledLocalSkin(pSpawnPed, usModel, true, isSpawnStillCurrent); };
 
         if (requireRender && !hasInstalledDEModel())
         {
@@ -4138,15 +4129,21 @@ void CClientPed::_CreateLocalModel()
         player->SetStoredPointer(this);
         stored = true;
         requireOwner();
-        const auto model = player->GetModelIndex();
-        requireOwner();
-        if (model != requestedId)
+        // Stream-in can run before the first spawn packet. A failed earlier
+        // skin change can leave its ID but no geometry on the selected actor.
+        const auto stillOwned = [&]
+        {
+            // Losing the claim must abort setup before a repair can run.
+            requireOwner();
+            return true;
+        };
+        const auto installed = [&] { return MtaClient::HasInstalledLocalSkin(player, requestedId, localPool != nullptr, stillOwned); };
+        if (!installed())
         {
             player->SetModelIndex(requestedId);
             requireOwner();
-            if (player->GetModelIndex() != requestedId)
+            if (!installed())
                 return false;
-            requireOwner();
         }
         player->SetLanding(false);
         requireOwner();
@@ -4177,10 +4174,7 @@ void CClientPed::_CreateLocalModel()
         restoreAttempted = true;
         m_pManager->RestoreEntity(this);
         requireOwner();
-        if (player->GetModelIndex() != requestedId)
-            return false;
-        requireOwner();
-        return true;
+        return installed();
     };
 
     m_initializingLocalModel = true;

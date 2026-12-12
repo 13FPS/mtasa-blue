@@ -20,6 +20,7 @@
 #include "../../Client/game_de/CLocalPlayerFactoryDE.h"
 #include "../../Client/game_de/CPedIntelligenceDE.h"
 #include "../../Client/game_de/CTaskManagerDE.h"
+#include "../../Client/mods/deathmatch/logic/CLocalPlayerSkin.h"
 #include <game/CWeapon.h>
 #include <array>
 #include <cmath>
@@ -37,6 +38,11 @@
 class CClientEntity
 {
 };
+
+namespace spawn_fixture
+{
+    using ClientCleanup = MtaGame::CLocalPlayerPool::ClientCleanup;
+}
 
 #include "LocalPlayerSpawnFixture.h"
 
@@ -419,11 +425,19 @@ namespace
         game.pools = &pools;
         owner.status = ClockResult::Ok;
         owner.localAddress = owner.value.nativePed;
-        Check(pools.AssociateLocalPlayer(game, &second), "a new client can claim the same active player");
+        Check(pools.AssociateLocalPlayer(game, &first), "the same client can claim the same active player again");
+        row->pEntity->SetStoredPointer(&first);
+        cleanup.Clear(row->pEntity, &first);
+        Check(!cleanup && row->pClientEntity == &first && row->pEntity->GetStoredPointer() == &first, "stale cleanup cleared the replacement claim");
+        auto currentCleanup = pools.GetClientCleanup();
+        pools.InvalidateLocalPlayerClientEntity();
+        Check(!currentCleanup && pools.AssociateLocalPlayer(game, &second), "a new client can claim the same active player");
         row->pEntity->SetStoredPointer(&first);
         pools.InvalidateLocalPlayerClientEntity();
         Check(!row->pClientEntity && row->pEntity->GetStoredPointer() == &first, "legacy invalidation leaves a foreign stored pointer untouched");
-        Check(current.Retire() == ClockResult::Ok && !pools.GetPedCount() && owner.acquires == 2 && owner.releases == 2,
+        Check(pools.AssociateLocalPlayer(game, &first), "retirement requires an active claim");
+        const auto retiring = pools.GetClientCleanup();
+        Check(current.Retire() == ClockResult::Ok && !retiring && !pools.GetPedCount() && owner.acquires == 2 && owner.releases == 2,
               "local factory retirement removes the same nonzero registration and releases its reference exactly once");
     }
 
@@ -1218,7 +1232,7 @@ namespace
         packet::g_pClientGame = &clientGame;
         packet::elementPlayer = packet::playerManager.localPlayer = &client;
         client.m_bIsLocalPlayer = true;
-        client.m_localPlayerCleanup = 1;
+        client.m_localPlayerCleanup = pools.GetClientCleanup();
         CPedBorrowedFactoryDE<Player> factory(pools);
         Check(factory.CreateLocalPlayer(owner.value.handle, nullptr, game, pools, nullptr, 7u) == ClockResult::Ok && pools.AssociateLocalPlayer(game, &client),
               "Deathmatch could not claim the registered SDK player");
@@ -1260,6 +1274,27 @@ namespace
         Check(owner.order == "T" && owner.vitalWrites == 1 && !events.spawnEvents && !events.dimensionUpdates,
               "a reclaimed client at the same address inherited a pending spawn");
         owner.onReset = {};
+        client.m_localPlayerCleanup = pools.GetClientCleanup();
+        // Even when two successive SDK calls see a valid actor, they must
+        // belong to the same claim that entered the Deathmatch packet.
+        owner.order.clear();
+        events = {};
+        events.installSkinImmediately = false;
+        bool transferred = false;
+        events.onStage = [&](const std::string& stage)
+        {
+            if (stage == "remove-vehicle")
+            {
+                pools.InvalidateLocalPlayerClientEntity();
+                transferred = pools.AssociateLocalPlayer(game, &client);
+                client.m_localPlayerCleanup = pools.GetClientCleanup();
+            }
+        };
+        packet::NetBitStreamInterface data;
+        data.model = 0;
+        handler.Packet_PlayerSpawn(data);
+        Check(transferred && events.spawnMutations == 1 && !events.spawnEvents && !events.dimensionUpdates && owner.order.empty() && owner.vitalWrites == 1,
+              "a replacement claim inherited the packet between SDK operations");
         // A previous install can leave the correct numeric skin but no render
         // object. Deathmatch must withhold success until both are present.
         owner.render = 0;
@@ -1270,6 +1305,25 @@ namespace
         spawn(0);
         Check(events.blockingChanges == 1 && events.spawnEvents == 1 && owner.vitalWrites == 2 && owner.installs == 4,
               "rebuilding the same skin did not allow a clean spawn retry");
+        // Spawn has already returned when network state is applied. The
+        // packet still belongs to the claim that accepted the model.
+        events = {};
+        transferred = false;
+        events.installSkinImmediately = false;
+        events.onStage = [&](const std::string& stage)
+        {
+            if (stage == "sync")
+            {
+                pools.InvalidateLocalPlayerClientEntity();
+                transferred = pools.AssociateLocalPlayer(game, &client);
+                client.m_localPlayerCleanup = pools.GetClientCleanup();
+            }
+        };
+        data = {};
+        data.model = 0;
+        handler.Packet_PlayerSpawn(data);
+        Check(transferred && events.syncContexts == 1 && !events.teamChanges && !events.spawnEvents && !events.dimensionUpdates && owner.vitalWrites == 3,
+              "a replacement claim inherited the packet after spawn");
         pools.InvalidateLocalPlayerClientEntity();
         Check(factory.Retire() == ClockResult::Ok && owner.releases == 1 && !pools.GetPedCount(), "packet fixture leaked the registered player");
         packet::elementPlayer = packet::playerManager.localPlayer = nullptr;

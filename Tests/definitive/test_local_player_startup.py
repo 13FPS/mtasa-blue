@@ -37,7 +37,9 @@ CASES = ("init-refusal", "missing-pools", "pool-replaced", "missing-ped", "wrong
          "selected-player-cleanup-render-object", "selected-player-cleanup-refusal", "selected-player-foreign-stored",
          "selected-player-expired-during-setup", "selected-player-cleanup-expired", "selected-player-constructor-refusal",
          "cleanup-vehicle-read", "cleanup-vehicle-remove", "pool-claim-replaced", "pool-claim-replaced-during-lookup",
-         "pool-claim-classic-after-destruction", "pool-claim-reused-address")
+         "pool-claim-classic-after-destruction", "pool-claim-reused-address", "selected-player-missing-clump-restored",
+         "selected-player-missing-clump-absent", "selected-player-clump-lost-during-restore", "classic-player-missing-clump",
+         "selected-player-same-pool-reassigned-during-setup")
 
 
 def method(source, owner, name):
@@ -129,6 +131,9 @@ def main():
         local_pool = ROOT / "Client/sdk/game/CLocalPlayerPool.h"
         receipt["sourceHashes"][local_pool.relative_to(ROOT).as_posix()] = hashlib.sha256(local_pool.read_bytes()).hexdigest()
         shutil.copyfile(local_pool, work / local_pool.name)
+        skin = ROOT / LOGIC / "CLocalPlayerSkin.h"
+        receipt["sourceHashes"][skin.relative_to(ROOT).as_posix()] = hashlib.sha256(skin.read_bytes()).hexdigest()
+        shutil.copyfile(skin, work / skin.name)
         (work / "CPools.h").write_text("#pragma once\n")
         (work / "production.inl").write_text("\n\n".join(parts), encoding="utf-8")
         # Exercise the actual exception specifications: a noexcept wrapper around

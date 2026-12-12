@@ -34,6 +34,8 @@ CASES = (
     "spawn-packet-repaired-clump",
     "spawn-packet-lost-clump",
     "spawn-packet-skin-changed-during-clump",
+    "spawn-packet-lost-clump-during-sync",
+    "spawn-packet-lost-skin-during-sync",
 )
 
 
@@ -81,6 +83,9 @@ def main():
         work = Path(temporary)
         shutil.copyfile(fixture, work / fixture.name)
         shutil.copyfile(header, work / header.name)
+        skin = LOGIC / "CLocalPlayerSkin.h"
+        receipt["sourceHashes"][skin.relative_to(ROOT).as_posix()] = hashlib.sha256(skin.read_bytes()).hexdigest()
+        shutil.copyfile(skin, work / skin.name)
         (work / "LocalPlayerSpawnMethods.generated.inl").write_text(production, encoding="utf-8")
         env = dict(os.environ, TMP=temporary, TEMP=temporary, TMPDIR=temporary)
         for key in ("CL", "_CL_"):

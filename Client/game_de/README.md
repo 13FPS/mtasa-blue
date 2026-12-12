@@ -46,8 +46,10 @@ when the pool has no SDK player for that actor. Registration checks the actor
 again after construction. A refused association withdraws the new registration.
 The session owns the retained wrapper through retirement. Deathmatch retains
 a cleanup handle to the accepting pool. It can release its own row and stored
-client pointer after the native generation expires. Core key binds and mouse
-steering use the same local actor lookup.
+client pointer after the native generation expires. Clearing or detaching the
+row expires every copy of the handle. A delayed cleanup or spawn packet cannot
+follow a new claim even when the same client takes back the same player.
+Core key binds and mouse steering use the same local actor lookup.
 `CGame::InitLocalPlayer` now takes the common `CClientEntity*` so the client
 compiler performs the ped-to-entity conversion. Its virtual slot and pointer
 layout are unchanged in the x86 and x64 builds. External source overrides

@@ -153,7 +153,10 @@ namespace mta::game_de
         if (control.registration != &registration || !version || version != control.version)
             return ClockResult::BindingChanged;
         if (claimedLocalSlot == index)
+        {
             claimedLocalSlot = PedCapacity;
+            ExpireClientCleanups();
+        }
         const bool ownPair = Matches(index);
         // Public SDK pairs remain mutable. A stale guard may withdraw its own
         // control record, but cannot clear somebody else's replacement/client
@@ -545,6 +548,7 @@ namespace mta::game_de
             pedLinks[index].pClientEntity = nullptr;
             control.expectedClient = nullptr;
             claimedLocalSlot = PedCapacity;
+            ExpireClientCleanups();
         }
     }
 

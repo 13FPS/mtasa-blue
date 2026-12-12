@@ -5,9 +5,11 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include "CLocalPlayerSkin.h"
 
 namespace spawn_fixture
 {
+    using ClientCleanup = bool;
     static void Stage(const char*);
     static void SpawnMutation(const char*);
     struct CClientEntity
@@ -59,7 +61,7 @@ static void Check(const std::string& name)
     scenario.localReady = player.m_bIsLocalPlayer && name != "spawn-packet-init-failure";
     player.m_pPlayerPed = scenario.localReady ? new CPlayerPed : nullptr;
     if (player.m_bIsLocalPlayer && name != "spawn-packet-success-classic")
-        player.m_localPlayerCleanup = 1;
+        player.m_localPlayerCleanup = true;
     scenario.modelAccepted = name != "spawn-packet-refused-skin";
     if (name == "spawn-packet-empty-clump" || name == "spawn-packet-repaired-clump" || name == "spawn-packet-success-classic")
         player.m_pPlayerPed->rendered = false;
@@ -116,6 +118,17 @@ static void Check(const std::string& name)
             if (stage == "teleport")
                 player.m_pPlayerPed->SetModelIndex(999);
         };
+    else if (name == "spawn-packet-lost-clump-during-sync" || name == "spawn-packet-lost-skin-during-sync")
+        scenario.onStage = [&](const std::string& stage)
+        {
+            if (stage == "sync")
+            {
+                if (name == "spawn-packet-lost-skin-during-sync")
+                    player.m_pPlayerPed->modelIndex = 999;
+                else
+                    player.m_pPlayerPed->rendered = false;
+            }
+        };
     else if (name == "spawn-packet-replaced-during-sync")
         scenario.onStage = [&](const std::string& stage)
         {
@@ -166,6 +179,10 @@ static void Check(const std::string& name)
     {
         Expect(scenario.spawnMutations && !scenario.deathResets && !scenario.dimensionUpdates && !scenario.spawnEvents,
                "native refusal published packet follow-ups");
+    }
+    else if (name == "spawn-packet-lost-clump-during-sync" || name == "spawn-packet-lost-skin-during-sync")
+    {
+        Expect(scenario.syncContexts == 1 && !scenario.spawnEvents, "skin lost during packet follow-ups still published a successful spawn");
     }
     else if (name == "spawn-packet-replaced-during-sync" || name == "spawn-packet-changed-actor")
     {

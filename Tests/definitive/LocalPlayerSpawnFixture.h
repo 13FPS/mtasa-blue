@@ -81,7 +81,7 @@ namespace spawn_fixture
         CModelInfo*          m_pModelInfo = nullptr;
         CModelInfo           modelInfo;
         std::shared_ptr<int> m_clientModel;
-        std::optional<int>   m_localPlayerCleanup;
+        std::optional<ClientCleanup> m_localPlayerCleanup;
         std::uint64_t        m_modelSelectionVersion = 0;
         ElementID            m_ID = 1;
         unsigned long        m_ulModel = 0;
@@ -173,6 +173,7 @@ namespace spawn_fixture
     struct CClientPlayer : CClientPed
     {
         CClientTeam* team = nullptr;
+        auto         GetLocalPlayerClaim() const noexcept { return m_localPlayerCleanup; }
         void         SetSyncTimeContext(unsigned char)
         {
             ++scenario.syncContexts;

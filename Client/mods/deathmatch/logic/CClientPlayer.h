@@ -42,6 +42,10 @@ public:
 
     eClientEntityType GetType() const { return CCLIENTPLAYER; }
 
+    // Snapshot the original claim across packet callbacks, even when the
+    // same local player acquires a new claim at the same address.
+    auto GetLocalPlayerClaim() const noexcept { return m_localPlayerCleanup; }
+
     const char* GetNick() const { return m_strNick; }
     void        SetNick(const char* szNick);
 

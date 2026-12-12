@@ -10,8 +10,11 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include "game\CCamera.h"
 #include "game\CRenderer.h"
 #include "game\CVisibilityPlugins.h"
+#include <cmath>
+#include <stdexcept>
 
 bool CModelRenderer::EnqueueModel(CModelInfo* pModelInfo, const CMatrix& matrix, float lighting)
 {
@@ -29,16 +32,41 @@ bool CModelRenderer::EnqueueModel(CModelInfo* pModelInfo, const CMatrix& matrix,
 
 void CModelRenderer::Update()
 {
-    CVisibilityPlugins* pVisibilityPlugins = g_pGame->GetVisibilityPlugins();
-    assert(pVisibilityPlugins);
-
+    if (!g_pGame)
+        return;
+    CVisibilityPlugins* pVisibilityPlugins = nullptr;
+    CVector             cameraPosition;
     for (auto& modelDesc : m_Queue)
     {
         // Insert transparent entities into a sorted list
         if (modelDesc.pModelInfo->GetIdeFlag(eModelIdeFlag::DRAW_LAST))
         {
-            const CVector& vecCameraPosition = *(CVector*)0xB76870;  // CRenderer::ms_vecCameraPosition
-            const float    fDistance = (modelDesc.matrix.GetPosition() - vecCameraPosition).Length();
+            // Read one SDK camera snapshot for this queue. A DE service can
+            // refuse transiently while its owner is retiring; in that case
+            // leave every queued model for the next update instead of
+            // submitting it with a fabricated distance.
+            if (!pVisibilityPlugins)
+            {
+                try
+                {
+                    pVisibilityPlugins = g_pGame->GetVisibilityPlugins();
+                    if (!pVisibilityPlugins)
+                        return;
+                    CCamera* pCamera = g_pGame->GetCamera();
+                    CMatrix  cameraMatrix;
+                    if (!pCamera || !pCamera->GetMatrix(&cameraMatrix) || !cameraMatrix.vPos.IsValid())
+                        return;
+                    cameraPosition = cameraMatrix.vPos;
+                }
+                catch (const std::runtime_error&)
+                {
+                    return;
+                }
+            }
+
+            const float fDistance = (modelDesc.matrix.GetPosition() - cameraPosition).Length();
+            if (!std::isfinite(fDistance))
+                continue;
 
             pVisibilityPlugins->InsertEntityIntoEntityList(&modelDesc, fDistance, RenderEntity);
         }

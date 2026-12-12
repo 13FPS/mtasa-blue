@@ -896,7 +896,16 @@ namespace mta::game_de
                 return Status::Ok;
             }
 
-            Status Pulse() noexcept override { return Access(); }
+            Status Pulse() noexcept override
+            {
+                const auto status = Access();
+                if (status != Status::Ok || !nativeClock.IsSessionActive(sessionGeneration))
+                    return status;
+                // The engine may still be assembling the candidate. A busy
+                // frame leaves the claim for the next ordinary Core pulse.
+                const auto result = preparedSession.PulseOnProducer(sessionGeneration);
+                return result == ClockResult::Ok || result == ClockResult::Busy ? Status::Ok : Status::Unsupported;
+            }
 
             Status Reset() noexcept override
             {

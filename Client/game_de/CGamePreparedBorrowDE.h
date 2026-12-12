@@ -31,6 +31,7 @@ namespace mta::game_de
         ClockResult Acquire(const NativeGameConstructorServices&) noexcept;
         ClockResult ReadServices(NativeGameConstructorServices&) const noexcept;
         void        ClosePublication() noexcept { publicationClosed.store(true); }
+        bool                    PublicationClosed() const noexcept { return publicationClosed.load(); }
         ClockResult CheckProducerDrain() const noexcept;
         ClockResult ReleaseOnProducer() noexcept;
 

@@ -23,15 +23,14 @@ namespace mta::game_de
         class AdapterClient final : public CGameLoadedSessionDE
         {
         public:
-            explicit AdapterClient(const NativePresentationPolicyBorrow& source) noexcept : CGameLoadedSessionDE(source) {}
+            explicit AdapterClient(const NativePresentationPolicyBorrow& source, CCVarsInterface& profileValue, HWND windowValue) noexcept
+                : CGameLoadedSessionDE(source, *source.core), profile(profileValue), window(windowValue)
+            {
+            }
 
             ClockResult Start(CGamePreparedBorrowDE& graph, CClockDE& clock, const CLocalPlayerSelectionDE& samples,
                               const CLocalPlayerSelectionDE::Observation& actor) noexcept override
             {
-                if (GetCurrentThreadId() != presentation.producerThread)
-                    return ClockResult::WrongThread;
-                if (presentation.lifetime->revoked || presentation.lifetime->consumed)
-                    return ClockResult::Stopped;
                 auto* transition = dynamic_cast<CameraTransitionSource*>(&graph.Issuer());
                 auto* manager = dynamic_cast<CAESoundManager*>(&graph.Issuer());
                 if (!transition || !manager)
@@ -40,10 +39,7 @@ namespace mta::game_de
                     return ClockResult::UnsupportedBuild;
                 try
                 {
-                    auto* profile = presentation.core->GetCVars();
-                    if (!profile)
-                        return ClockResult::NotInitialized;
-                    const auto result = Assemble(graph, clock, samples, actor, *profile, presentation.core->GetHookedWindow(), *transition, *manager);
+                    const auto result = Assemble(graph, clock, samples, actor, profile, window, *transition, *manager);
                     if (result != ClockResult::Ok)
                         return result;
                     // Force both lazy model factories while the clock owner
@@ -59,7 +55,86 @@ namespace mta::game_de
                     return ClockResult::ReadFailure;
                 }
             }
+
+        private:
+            CCVarsInterface& profile;
+            HWND             window;
         };
+
+        bool ValidBoundClient(const PresentationPolicyClientV1& client, const NativePresentationPolicyBorrow& presentation, const CGame* game) noexcept
+        {
+            return game && client.size == sizeof(client) && client.version == PresentationPolicyVersionV1 && !client.reserved &&
+                   client.providerGeneration == presentation.providerGeneration && client.clientGeneration &&
+                   client.clientIdentity == reinterpret_cast<std::uintptr_t>(game) && client.producerThread == presentation.producerThread;
+        }
+    }
+
+    ClockResult CGameLoadedSessionDE::BindOnProducer() noexcept
+    {
+        if (GetCurrentThreadId() != presentation.producerThread)
+            return ClockResult::WrongThread;
+        if (!presentation.Complete())
+            return ClockResult::NotInitialized;
+        if (presentation.lifetime->revoked)
+            return ClockResult::Stopped;
+        if (presentation.lifetime->consumed || presentation.ownerClient->clientGeneration || producerBound)
+            return ClockResult::OwnerConflict;
+        if (!products || !game)
+            return ClockResult::NotInitialized;
+        if (retired.load())
+            return ClockResult::Stopped;
+
+        const auto result = products->BindPresentationOnProducer(presentation);
+        if (result != ClockResult::Ok)
+            return result;
+
+        const auto& client = *presentation.ownerClient;
+        if (presentation.lifetime->revoked || !presentation.lifetime->consumed || !ValidBoundClient(client, presentation, game))
+            return ClockResult::BindingChanged;
+        // Keep the entire returned stamp: producer publication must prove the
+        // policy owner still acknowledges this exact game client.
+        boundClient = client;
+        producerBound = true;
+        return ClockResult::Ok;
+    }
+
+    CGame* CGameLoadedSessionDE::PublishedOnProducer() const noexcept
+    {
+        if (GetCurrentThreadId() != presentation.producerThread || !presentation.Complete() || presentation.lifetime->revoked ||
+            !presentation.lifetime->consumed || !producerBound || retired.load() || !game)
+            return nullptr;
+        const auto& client = *presentation.ownerClient;
+        if (!ValidBoundClient(client, presentation, game) || !SamePresentationClient(boundClient, client))
+            return nullptr;
+        return game;
+    }
+
+    ClockResult CGameLoadedSessionDE::RetirePlayer() noexcept
+    {
+        const auto callerThread = GetCurrentThreadId();
+        if (engineThread && callerThread != engineThread)
+            return ClockResult::WrongThread;
+        if (!engineThread && pool)
+            return ClockResult::WrongThread;
+        retired.store(true);
+        if (!pool)
+            return ClockResult::Ok;
+        return pool->Retire();
+    }
+
+    ClockResult CGameLoadedSessionDE::DrainOnProducer() noexcept
+    {
+        if (GetCurrentThreadId() != presentation.producerThread)
+            return ClockResult::WrongThread;
+        retired.store(true);
+        if (!products)
+            return ClockResult::Ok;
+        products->ClosePublication();
+        // The final native callback withdraws registered players. Never
+        // attempt their engine-side reference release on the producer.
+        if (pool && pool->Pools().GetPedCount())
+            return ClockResult::Busy;
+        return products->RetireOnProducer();
     }
 
     extern "C" Status BeginGameClientSessionV1(std::uint32_t version, IGameAdapter* adapter, const ClockServiceRequestV1* request, ClockServiceStateV1* output,
@@ -78,7 +153,24 @@ namespace mta::game_de
         if (api.read(PresentationPolicyVersionV1, adapter, source->core, &installed) != Status::Ok ||
             !InstalledPresentationProvider(installed, source->providerGeneration, source->producerThread) || installed.clientActive)
             return Status::NotInitialized;
-        std::unique_ptr<CGameSessionClientDE> client(new (std::nothrow) AdapterClient(*source));
+
+        // Core services are producer-affine. Snapshot their long-lived values
+        // only after the installed presenter identity has been confirmed.
+        CCVarsInterface* profile = nullptr;
+        HWND             window = nullptr;
+        try
+        {
+            profile = source->core->GetCVars();
+            if (!profile)
+                return Status::NotInitialized;
+            window = source->core->GetHookedWindow();
+        }
+        catch (...)
+        {
+            return Status::Unsupported;
+        }
+
+        std::unique_ptr<CGameSessionClientDE> client(new (std::nothrow) AdapterClient(*source, *profile, window));
         if (!client)
             return Status::Unsupported;
         return StartGameClientSession(adapter, source->core, *request, *output, std::move(client));

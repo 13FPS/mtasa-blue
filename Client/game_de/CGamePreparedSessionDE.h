@@ -21,6 +21,7 @@ namespace mta::game_de
         CLocalPlayerSelectionDE& PlayerSamples() noexcept { return samples; }
         bool                     OnSessionStopping(std::uint64_t generation) noexcept override;
         bool                     Install(std::unique_ptr<CGameSessionClientDE> next) noexcept;
+        ClockResult              PulseOnProducer(std::uint64_t generation) noexcept;
         CGame*                   BorrowGame() const noexcept;
         bool                     CanBegin() const noexcept { return !client && !graph && !closing.load(); }
 
@@ -48,6 +49,9 @@ namespace mta::game_de
                 // until adapter destruction, even if End or Reset ran earlier.
                 if (!published)
                 {
+                    candidate = nullptr;
+                    presenterBound = false;
+                    selected = {};
                     client.reset();
                     graph.reset();
                 }
@@ -71,6 +75,7 @@ namespace mta::game_de
     private:
         ClockResult                          Update(NativeGameTimingAccess&, CClockDE&, std::uint64_t) noexcept;
         void                                  UpdateClient(CClockDE&) noexcept;
+        void                                  Revoke(ClockResult reason) noexcept;
         mutable SRWLOCK                       lock = SRWLOCK_INIT;
         std::atomic<bool>                    closing{false};
         std::optional<CGamePreparedBorrowDE> graph;
@@ -79,6 +84,11 @@ namespace mta::game_de
         CClockDE*                            clock = nullptr;
         SessionPreparationStateV1            receipt;
         std::unique_ptr<CGameSessionClientDE> client;
+        // The engine assembles an unexposed game. Core can bind presentation
+        // only on its own thread, then a later engine frame must confirm it.
+        DWORD                                 producerThread = 0;
+        CGame*                                candidate = nullptr;
+        bool                                  presenterBound = false;
         CGame*                                published = nullptr;
         CLocalPlayerSelectionDE::Observation  selected{};
     };

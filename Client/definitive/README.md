@@ -70,15 +70,23 @@ expired observations and replacement actors. Call `Retire` on the engine thread
 before releasing the pool. The controlled spawn test uses this path with the
 production SDK wrappers and a test owner.
 
-The client must construct the game on the admitted Core producer inside the
-native frame. While either stock slot is empty, the adapter waits for another
-frame without consuming Core's lease. Once both are available, it resolves
-the CJ and skin 7 wrappers and checks that both slots and model identities
-survived construction. A changed row revokes the session. The camera and
-Deathmatch share one pool. The adapter checks the current actor and retained
-services before returning the borrowed game. A frontend restart or a different
-actor on a subsequent frame revokes the game. Core still requires native input
-writes and remote player context before exposing it to Deathmatch.
+The native engine and Core can run on separate threads. Core captures the
+profile and window when starting the client. The engine waits until both
+stock model slots are available, constructs the game and checks the actor and
+both model identities again. The camera and Deathmatch share one player pool.
+
+Keep calling the adapter's `Pulse` on the Core thread as well as renewing the
+clock. Once the engine has built a candidate, a pulse binds presentation to
+that exact game. A subsequent engine frame must confirm the services, actor
+and models before Core can borrow it. A new script sample temporarily hides
+the pointer until the engine validates that sample. A frontend restart or
+replacement actor revokes the session.
+
+`GetGameInterface` checks the current producer, presentation claim and fresh
+sample without calling into the engine. Core can request VSync changes on
+its own thread using the exact presentation client. Gameplay operations still
+require an admitted engine callback. Core requires native input writes and
+remote player context before exposing the game to Deathmatch.
 
 Quiesce consumers before ending the session. The last admitted engine
 callback retires registered player references. Producer cleanup drains camera

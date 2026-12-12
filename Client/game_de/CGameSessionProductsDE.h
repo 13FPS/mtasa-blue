@@ -21,8 +21,12 @@ namespace mta::game_de
         CGameSessionProductsDE(CGamePreparedBorrowDE& graph, const NativePresentationPolicyBorrow& presentation, CCVarsInterface& profile, HWND window,
                                CPoolsDE& pools, const CameraTransitionSource& transition, CAESoundManager& manager, const NativeGameTimingReader& timing,
                                CClockDE& clock, const NativeStreamingFileIdsReader& streaming, const NativeGameStateReader& state);
+        CGameSessionProductsDE(CGamePreparedBorrowDE& graph, CCoreInterface& reporting, CCVarsInterface& profile, HWND window, CPoolsDE& pools,
+                               const CameraTransitionSource& transition, CAESoundManager& manager, const NativeGameTimingReader& timing, CClockDE& clock,
+                               const NativeStreamingFileIdsReader& streaming, const NativeGameStateReader& state);
 
         CGame& Game() noexcept { return game; }
+        ClockResult BindPresentationOnProducer(const NativePresentationPolicyBorrow& source) noexcept;
 
         // Camera rows have their own producer-side leases. A failed drain
         // leaves this whole group alive so the host can retry after Stop.
@@ -38,6 +42,7 @@ namespace mta::game_de
         CSettingsSessionDE        settings;
         CCameraSessionDE          camera;
         CAudioSessionDE           audio;
+        CCoreInterface&           reportingCore;
         CGameClientPresentationDE game;
     };
 }

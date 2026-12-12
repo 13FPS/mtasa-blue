@@ -483,6 +483,48 @@ namespace PreparedGameBorrowOwnerFixture
                       "qualified ped slot and native player-info owner match the same fresh script handle");
 
                 const auto firstObservation = probe.observation;
+                auto&      playerSamples = session.PlayerSamples();
+                Check(playerSamples.Matches(firstObservation), "a fresh engine observation matches its exact stable script publication");
+                auto mismatchedObservation = firstObservation;
+                ++mismatchedObservation.frontendGeneration;
+                Check(!playerSamples.Matches(mismatchedObservation), "producer matching rejects a different frontend generation");
+                mismatchedObservation = firstObservation;
+                ++mismatchedObservation.sampleSequence;
+                Check(!playerSamples.Matches(mismatchedObservation), "producer matching rejects a different sample ordinal");
+                mismatchedObservation = firstObservation;
+                ++mismatchedObservation.sampleAtMs;
+                Check(!playerSamples.Matches(mismatchedObservation), "producer matching rejects a different sample timestamp");
+                mismatchedObservation = firstObservation;
+                mismatchedObservation.publicationRevision += 2;
+                Check(!playerSamples.Matches(mismatchedObservation), "producer matching rejects a different publication revision");
+                mismatchedObservation = firstObservation;
+                ++mismatchedObservation.ped.handle;
+                Check(!playerSamples.Matches(mismatchedObservation), "producer matching rejects a different published ped handle");
+
+                // A separate publication lets these checks isolate age and
+                // Clear behavior without waiting for a narrow timeout or
+                // disturbing the real prepared-session observation.
+                CLocalPlayerSelectionDE isolatedSamples;
+                isolatedSamples.Publish(sample);
+                auto isolatedObservation = firstObservation;
+                isolatedObservation.publicationRevision = 2;
+                Check(isolatedSamples.Matches(isolatedObservation), "producer matching accepts an exact current publication on an independent mailbox");
+                isolatedSamples.Clear();
+                Check(!isolatedSamples.Matches(isolatedObservation), "Clear invalidates an otherwise identical producer observation");
+
+                auto staleSample = sample;
+                staleSample.sampleAtMs = GetTickCount64() - DefinitiveLocalPlayer::MaxAgeMs - 1;
+                CLocalPlayerSelectionDE staleSamples;
+                staleSamples.Publish(staleSample);
+                auto staleObservation = firstObservation;
+                staleObservation.sampleAtMs = staleSample.sampleAtMs;
+                staleObservation.publicationRevision = 2;
+                Check(!staleSamples.Matches(staleObservation), "producer matching rejects a publication older than the sample freshness window");
+
+                // Re-publishing identical values still creates a distinct
+                // publication, so it cannot keep the earlier observation current.
+                playerSamples.Publish(sample);
+                Check(!playerSamples.Matches(firstObservation), "producer matching rejects same-value republication by revision");
 
                 // This gate reads the two stock model-bank rows only as opaque
                 // associations. It must not acquire either a ped or model hold.

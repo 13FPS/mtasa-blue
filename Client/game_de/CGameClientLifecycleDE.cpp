@@ -164,6 +164,21 @@ namespace mta::game_de
 
     void CGameClientServicesDE::DisableVSync()
     {
+        if (presentationProducer)
+        {
+            // Core requests this in its first-frame pulse. The presentation
+            // provider checks the exact client stamp on that thread. Native
+            // graph validation belongs exclusively to the engine callback.
+            if (GetCurrentThreadId() != presentationProducer)
+                RequireNativeWrite(ClockResult::WrongThread, "DisableVSync");
+            if (!serviceSession || serviceSession->closing.load() || serviceSession->graph.PublicationClosed())
+                RequireNativeWrite(ClockResult::Stopped, "DisableVSync");
+            if (!presentation || presentation->DisableVSync() != Status::Ok)
+                RequireNativeWrite(ClockResult::NotInitialized, "DisableVSync");
+            if (serviceSession->closing.load() || serviceSession->graph.PublicationClosed())
+                RequireNativeWrite(ClockResult::Stopped, "DisableVSync");
+            return;
+        }
         RequirePreparedServiceBinding("DisableVSync");
         if (!presentation || presentation->DisableVSync() != Status::Ok)
             RequireNativeWrite(ClockResult::NotInitialized, "DisableVSync");
@@ -202,7 +217,7 @@ namespace mta::game_de
         }
         RequireNativeWrite(result, "Terminate");
         RetireSession();
-        if (presentation && presentation->Retire() != Status::Ok)
+        if (presentation && (!presentationProducer || presentationProducer == GetCurrentThreadId()) && presentation->Retire() != Status::Ok)
             RequireNativeWrite(ClockResult::RestoreFailure, "presentation retirement");
     }
 }

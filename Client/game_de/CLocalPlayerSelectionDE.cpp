@@ -27,6 +27,30 @@ namespace mta::game_de
         return first.frontendGeneration == second.frontendGeneration && SameActorIdentity(first.ped, second.ped);
     }
 
+    bool CLocalPlayerSelectionDE::Matches(const Observation& observed) const noexcept
+    {
+        if (!observed.frontendGeneration || !observed.sampleSequence || !observed.ped.handle || !observed.publicationRevision ||
+            (observed.publicationRevision & 1))
+            return false;
+
+        const auto observedRevision = revision.load();
+        if ((observedRevision & 1) || observedRevision != observed.publicationRevision)
+            return false;
+
+        const auto observedGeneration = generation.load();
+        const auto observedSequence = sequence.load();
+        const auto observedTimestamp = timestamp.load();
+        const auto observedHandle = handle.load();
+        if (revision.load() != observedRevision || observedGeneration != observed.frontendGeneration || observedSequence != observed.sampleSequence ||
+            observedTimestamp != observed.sampleAtMs || observedHandle != observed.ped.handle)
+            return false;
+
+        const auto now = GetTickCount64();
+        if (revision.load() != observedRevision)
+            return false;
+        return now >= observedTimestamp && now - observedTimestamp <= DefinitiveLocalPlayer::MaxAgeMs;
+    }
+
     void CLocalPlayerSelectionDE::Publish(const DefinitiveLocalPlayer::SampleV1& sample) noexcept
     {
         const bool present = sample.localPedHandle && DefinitiveLocalPlayer::IsValidSample(sample);
@@ -208,6 +232,10 @@ namespace mta::game_de
         next.position = transform.position;
         next.frontendGeneration = frontend;
         next.sampleSequence = selectedSequence;
+        next.sampleAtMs = samples.timestamp.load();
+        next.publicationRevision = sampleRevision;
+        if (samples.revision.load() != sampleRevision)
+            return ClockResult::BindingChanged;
         output = next;
         return ClockResult::Ok;
     }

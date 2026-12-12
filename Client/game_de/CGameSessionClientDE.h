@@ -25,6 +25,8 @@ namespace mta::game_de
         virtual ClockResult Start(CGamePreparedBorrowDE&, CClockDE&, const CLocalPlayerSelectionDE&,
                                   const CLocalPlayerSelectionDE::Observation& actor) noexcept = 0;
         virtual CGame*      Current() const noexcept = 0;
+        virtual ClockResult BindOnProducer() noexcept = 0;
+        virtual CGame*      PublishedOnProducer() const noexcept = 0;
         virtual ClockResult RetirePlayer() noexcept = 0;
         virtual ClockResult DrainOnProducer() noexcept = 0;
     };

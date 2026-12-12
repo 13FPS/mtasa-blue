@@ -44,27 +44,68 @@ namespace mta::game_de
         // admits a callback or after an unsuccessful tokenless Begin.
         if (issuer || graph || closing.load() || (client && next))
             return false;
+        producerThread = next ? GetCurrentThreadId() : 0;
         client = std::move(next);
         return true;
     }
 
-    CGame* CGamePreparedSessionDE::BorrowGame() const noexcept
+    void CGamePreparedSessionDE::Revoke(ClockResult reason) noexcept
     {
-        // Calling native validation may re-enter Core. A recursive query must
-        // never publish the address while this check is incomplete.
-        if (closing.load() || !TryAcquireSRWLockExclusive(&lock))
-            return nullptr;
-        CGame* result = nullptr;
-        if (!closing.load() && published && receipt.phase == SessionPreparationPhase::Retained && client->Current() == published)
+        receipt.result = reason;
+        receipt.playerResult = ClockResult::NotInitialized;
+        receipt.frontendGeneration = receipt.sampleSequence = 0;
+        // A failed retained frame or a spent producer claim is terminal.
+        // Never replace a game behind a consumer which cached its address.
+        if (graph)
+            graph->ClosePublication();
+        receipt.phase = SessionPreparationPhase::Revoked;
+    }
+
+    ClockResult CGamePreparedSessionDE::PulseOnProducer(std::uint64_t generation) noexcept
+    {
+        // Calling presentation may re-enter Core. A nested request cannot
+        // borrow, replace or destroy the game while the claim is incomplete.
+        if (!generation || closing.load())
+            return ClockResult::Stopped;
+        if (!TryAcquireSRWLockExclusive(&lock))
+            return ClockResult::Busy;
+        ClockResult result = ClockResult::Ok;
+        if (closing.load())
+            result = ClockResult::Stopped;
+        else if (client && GetCurrentThreadId() != producerThread)
+            result = ClockResult::WrongThread;
+        else if (receipt.generation && receipt.generation != generation)
+            result = ClockResult::OwnerConflict;
+        else if (client && candidate && receipt.phase == SessionPreparationPhase::Retained)
         {
-            NativeGameConstructorServices services;
-            std::uint32_t                 handle{};
-            if (graph->ReadServices(services) == ClockResult::Ok &&
-                CLocalPlayerSelectionDE::Reader(samples, *issuer, selected.frontendGeneration, &selected).Read(handle) == ClockResult::Ok && !closing.load() &&
-                client->Current() == published)
-                result = published;
+            if (graph->PublicationClosed())
+                result = ClockResult::Stopped;
+            else if (!presenterBound && samples.Matches(selected))
+            {
+                result = client->BindOnProducer();
+                presenterBound = result == ClockResult::Ok;
+            }
+            if (result == ClockResult::Ok && presenterBound && client->PublishedOnProducer() != candidate)
+                result = ClockResult::BindingChanged;
+            if (result != ClockResult::Ok)
+                Revoke(result);
         }
         ReleaseSRWLockExclusive(&lock);
+        return result;
+    }
+
+    CGame* CGamePreparedSessionDE::BorrowGame() const noexcept
+    {
+        // Core is outside the engine callback. The matching frame already
+        // checked the graph and ped. Only compare producer-safe identities
+        // here, including the exact sample that frame actually validated.
+        if (closing.load() || !TryAcquireSRWLockShared(&lock))
+            return nullptr;
+        CGame* result = nullptr;
+        if (GetCurrentThreadId() == producerThread && published && receipt.phase == SessionPreparationPhase::Retained && !graph->PublicationClosed() &&
+            client->PublishedOnProducer() == published && samples.Matches(selected) && !closing.load())
+            result = published;
+        ReleaseSRWLockShared(&lock);
         return result;
     }
 
@@ -96,12 +137,24 @@ namespace mta::game_de
         if (!client || receipt.missingProviders)
             return;
 
-        if (published)
+        if (candidate)
         {
-            // A recycled handle cannot give a different local player control
-            // of a previously published game's cached SDK receivers.
-            if (receipt.playerResult != ClockResult::Ok || !CLocalPlayerSelectionDE::SameActor(selected, observation) || client->Current() != published)
+            // Pin the actor before the producer can claim presentation,
+            // including the interval between construction and publication.
+            if (receipt.playerResult != ClockResult::Ok || !CLocalPlayerSelectionDE::SameActor(selected, observation) || client->Current() != candidate)
+            {
                 receipt.result = ClockResult::BindingChanged;
+                return;
+            }
+            selected = observation;
+            if (presenterBound && !published)
+            {
+                // A producer claim is never a substitute for re-entering the
+                // native callback and checking the actual loaded game again.
+                receipt.result = reader.CheckStockModels();
+                if (receipt.result == ClockResult::Ok && !closing.load())
+                    published = candidate;
+            }
             return;
         }
         if (receipt.playerResult != ClockResult::Ok || closing.load())
@@ -123,7 +176,7 @@ namespace mta::game_de
         receipt.result = client->Start(*graph, current, samples, observation);
         if (receipt.result != ClockResult::Ok)
             return;
-        // Construction calls Core, the model bank and the presentation owner.
+        // Construction can enter the model bank and manager providers.
         // Confirm both identities again before any pointer can escape.
         NativeGameConstructorServices        verified;
         CLocalPlayerSelectionDE::Observation confirmed{};
@@ -152,7 +205,7 @@ namespace mta::game_de
         }
         selected = confirmed;
         receipt.sampleSequence = confirmed.sampleSequence;
-        published = game;
+        candidate = game;
     }
 
     ClockResult CGamePreparedSessionDE::Update(NativeGameTimingAccess& owner, CClockDE& current, std::uint64_t generation) noexcept
@@ -212,15 +265,7 @@ namespace mta::game_de
                 UpdateClient(current);
             }
             if (receipt.result != ClockResult::Ok && (graph || receipt.result == ClockResult::OwnerConflict))
-            {
-                receipt.playerResult = ClockResult::NotInitialized;
-                receipt.frontendGeneration = receipt.sampleSequence = 0;
-                // A failed retained frame is terminal even if a later service
-                // lookup would once again match every captured address.
-                if (graph)
-                    graph->ClosePublication();
-                receipt.phase = SessionPreparationPhase::Revoked;
-            }
+                Revoke(receipt.result);
         }
         ReleaseSRWLockExclusive(&lock);
     }

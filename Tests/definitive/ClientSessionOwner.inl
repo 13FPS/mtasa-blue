@@ -3,10 +3,13 @@
  * LICENSE: See LICENSE in the repository root
  * PURPOSE: Exercise retained producer tokens and separate physical identities in the SDK host
  ****************************************************************************/
+// The producer owns retirement even when acquisition takes place on a
+// separate engine thread. Do not substitute the calling thread in a token.
+const DWORD                        sessionProducerThread = GetCurrentThreadId();
 NativePreparedGameBorrow           retained;
 NativePreparedGameBorrow::Identity BindingIdentity() noexcept
 {
-    return {current.generation, 1, reinterpret_cast<std::uintptr_t>(this), GetCurrentThreadId()};
+    return {current.generation, 1, reinterpret_cast<std::uintptr_t>(this), sessionProducerThread};
 }
 ClockResult AcquirePreparedGameBorrow(const NativeGameConstructorServices& supplied, NativePreparedGameBorrow::Token& token) noexcept override
 {

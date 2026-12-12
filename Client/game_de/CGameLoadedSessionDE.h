@@ -10,6 +10,7 @@
 #include "NativeGameTimingReader.h"
 #include "NativeStreamingFileIdsReader.h"
 #include "NativeGameStateReader.h"
+#include <atomic>
 
 namespace mta::game_de
 {
@@ -18,49 +19,36 @@ namespace mta::game_de
     public:
         CGame* Current() const noexcept final
         {
-            if (GetCurrentThreadId() != presentation.producerThread || !game || retired || presentation.lifetime->revoked || !presentation.lifetime->consumed ||
-                !presentation.ownerClient->clientGeneration)
+            // Engine callbacks need the assembled game before Core claims its
+            // presentation client; that producer stamp is checked separately.
+            if (!engineThread || GetCurrentThreadId() != engineThread || !game || retired.load())
                 return nullptr;
             return game;
         }
 
-        ClockResult RetirePlayer() noexcept final
-        {
-            if (!pool)
-                return ClockResult::Ok;
-            if (GetCurrentThreadId() != presentation.producerThread)
-                return ClockResult::WrongThread;
-            retired = true;
-            return pool->Retire();
-        }
-
-        ClockResult DrainOnProducer() noexcept final
-        {
-            if (GetCurrentThreadId() != presentation.producerThread)
-                return ClockResult::WrongThread;
-            retired = true;
-            if (!products)
-                return ClockResult::Ok;
-            products->ClosePublication();
-            // The final native callback withdraws registered players. Never
-            // attempt their engine-side reference release on the producer.
-            if (pool->Pools().GetPedCount())
-                return ClockResult::Busy;
-            return products->RetireOnProducer();
-        }
+        ClockResult BindOnProducer() noexcept final;
+        CGame*      PublishedOnProducer() const noexcept final;
+        ClockResult RetirePlayer() noexcept final;
+        ClockResult DrainOnProducer() noexcept final;
 
     protected:
-        explicit CGameLoadedSessionDE(const NativePresentationPolicyBorrow& source) noexcept : presentation(source) {}
+        explicit CGameLoadedSessionDE(const NativePresentationPolicyBorrow& source, CCoreInterface& coreReporting) noexcept
+            : presentation(source), reportingCore(coreReporting)
+        {
+        }
 
         ClockResult Assemble(CGamePreparedBorrowDE& graph, CClockDE& clock, const CLocalPlayerSelectionDE& samples,
                              const CLocalPlayerSelectionDE::Observation& actor, CCVarsInterface& profile, HWND window, const CameraTransitionSource& transition,
                              CAESoundManager& sounds) noexcept
         {
-            if (pool || products || retired || !actor.frontendGeneration || !presentation.Complete() || presentation.lifetime->consumed ||
-                presentation.lifetime->revoked)
-                return ClockResult::OwnerConflict;
-            if (GetCurrentThreadId() != presentation.producerThread)
+            const auto callerThread = GetCurrentThreadId();
+            if (engineThread && callerThread != engineThread)
                 return ClockResult::WrongThread;
+            // Pin the thread that owns the deferred engine objects as soon as
+            // their construction begins, including partial construction.
+            engineThread = callerThread;
+            if (pool || products || retired.load() || !actor.frontendGeneration)
+                return ClockResult::OwnerConflict;
             NativeGameConstructorServices services;
             const auto                    result = graph.ReadServices(services);
             if (result != ClockResult::Ok)
@@ -72,7 +60,7 @@ namespace mta::game_de
                 // Both the camera and Deathmatch must use the exact same
                 // registry, registration controller and script generation.
                 pool = std::make_unique<CLocalPlayerPoolSessionDE>(graph.Issuer(), samples, actor.frontendGeneration, services.wanted, PLAYER_PED, &actor);
-                products = std::make_unique<CGameSessionProductsDE>(graph, presentation, profile, window, pool->Pools(), transition, sounds, timing, clock,
+                products = std::make_unique<CGameSessionProductsDE>(graph, reportingCore, profile, window, pool->Pools(), transition, sounds, timing, clock,
                                                                     streaming, state);
                 auto& sdk = products->Game();
                 if (sdk.GetPools() != &pool->Pools() || !sdk.GetCamera() || !sdk.GetAudioEngine() || !sdk.GetWorld() || !sdk.GetAnimManager())
@@ -89,6 +77,7 @@ namespace mta::game_de
         }
 
         const NativePresentationPolicyBorrow presentation;
+        CCoreInterface&                      reportingCore;
         NativeGameTimingReader               timing;
         NativeStreamingFileIdsReader         streaming;
         NativeGameStateReader                state;
@@ -97,6 +86,9 @@ namespace mta::game_de
         std::unique_ptr<CLocalPlayerPoolSessionDE> pool;
         std::unique_ptr<CGameSessionProductsDE>    products;
         CGame*                                     game = nullptr;
-        bool                                       retired = false;
+        std::uint32_t                              engineThread = 0;
+        std::atomic<bool>                          retired{false};
+        PresentationPolicyClientV1                 boundClient{};
+        bool                                       producerBound = false;
     };
 }

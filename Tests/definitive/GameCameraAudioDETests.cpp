@@ -14,6 +14,7 @@
 #include "../../Client/game_de/NativeCameraSessionAccess.h"
 #include "../../Client/game_de/NativeAudioSessionAccess.h"
 #include <thread>
+#include <semaphore>
 #include "../../Client/game_de/CAudioEngineDE.h"
 #include "../../Client/game_de/CCameraTransitionDE.h"
 #include "../../Client/game_de/CObjectGroupPhysicalPropertiesDE.h"
@@ -750,6 +751,58 @@ namespace
     };
 
     using CompleteAccess = local_player_owner_fixture::PlayerServicesAccess<local_player_owner_fixture::PlayerRegistryAccess<Access>>;
+
+    // Keep a single engine identity for construction, use and retirement.
+    // The calling thread plays Core. Propagate assertion failures back to it
+    // so the normal cleanup guard can still retire the native session.
+    class SessionFrameWorker final
+    {
+    public:
+        SessionFrameWorker()
+            : worker(
+                  [this]
+                  {
+                      for (;;)
+                      {
+                          requested.acquire();
+                          if (!task)
+                              return;
+                          try
+                          {
+                              task();
+                          }
+                          catch (...)
+                          {
+                              failure = std::current_exception();
+                          }
+                          completed.release();
+                      }
+                  })
+        {
+        }
+
+        ~SessionFrameWorker()
+        {
+            task = {};
+            requested.release();
+            worker.join();
+        }
+
+        void Run(std::function<void()> frame)
+        {
+            task = std::move(frame);
+            requested.release();
+            completed.acquire();
+            if (failure)
+                std::rethrow_exception(std::exchange(failure, {}));
+        }
+
+    private:
+        std::binary_semaphore requested{0}, completed{0};
+        std::function<void()> task;
+        std::exception_ptr    failure;
+        std::thread           worker;
+    };
 
     class Profile final : public CCVarsInterface
     {

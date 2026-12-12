@@ -16,6 +16,7 @@ namespace mta::game_de
     class CAnimManagerDE;
     class CGameServiceSessionDE;
     class CStreamingSessionDE;
+    class CGameSessionProductsDE;
     struct CGameClientManagersDE;
 
     class CGameClientServicesDE : public CGameCameraAudioDE
@@ -138,6 +139,7 @@ namespace mta::game_de
         }
 
     private:
+        friend class CGameSessionProductsDE;
         friend class CWorldSessionDE;
         template <typename Callback>
         ClockResult InvokeEnvironment(Callback&& callback) const noexcept;
@@ -153,6 +155,9 @@ namespace mta::game_de
         T*                                              RequireManager(std::shared_ptr<T> CGameClientManagersDE::* field, const char* operation);
         std::shared_ptr<const CGameClientManagersDE>    managers;
         std::unique_ptr<NativePresentationPolicyAccess> presentation;
+        // Set only for a deferred client. This immutable producer ID lets Core
+        // submit its startup VSync intent without borrowing an engine frame.
+        DWORD presentationProducer = 0;
         class LifecycleOperation;
         mutable bool     lifecycleBusy = false;
         void             RequirePoolOwner() const;
@@ -177,6 +182,19 @@ namespace mta::game_de
     class CGameClientPresentationDE final : public CGameClientServicesDE
     {
     public:
+        // The producer-oriented route constructs the same engine products
+        // while leaving Core presentation binding for its owning producer.
+        template <typename... Args>
+        CGameClientPresentationDE(CCoreInterface& reporting, Args&&... args)
+            : CGameClientServicesDE(reporting, std::forward<Args>(args)...),
+              sessionWorld(*this),
+              sessionAnimations(NativeWrites(), *this, PreparedServiceGeneration())
+        {
+            PrepareClientManagers();
+            BindWorld(sessionWorld);
+            BindAnimationManager(sessionAnimations);
+        }
+
         template <typename... Args>
         CGameClientPresentationDE(const NativePresentationPolicyBorrow& borrow, Args&&... args)
             : CGameClientServicesDE(std::forward<Args>(args)...), sessionWorld(*this), sessionAnimations(NativeWrites(), *this, PreparedServiceGeneration())

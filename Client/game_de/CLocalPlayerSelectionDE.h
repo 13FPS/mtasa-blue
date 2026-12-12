@@ -26,6 +26,7 @@ namespace mta::game_de
             NativePedPoolReader::Value ped{};
             CVector                    position{};
             std::uint32_t              frontendGeneration{}, sampleSequence{};
+            std::uint64_t              sampleAtMs{}, publicationRevision{};
         };
 
         // These opaque bank identities apply only within a single engine
@@ -40,6 +41,8 @@ namespace mta::game_de
         };
 
         static bool SameActor(const Observation& first, const Observation& second) noexcept;
+        // Producer-side identity check only; it performs no game-native reads.
+        bool Matches(const Observation& observed) const noexcept;
 
         void Publish(const DefinitiveLocalPlayer::SampleV1& sample) noexcept;
         void Clear() noexcept { Publish({}); }

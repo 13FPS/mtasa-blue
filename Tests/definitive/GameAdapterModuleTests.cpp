@@ -16,6 +16,7 @@
 #include <game/CGameApplicationFrameObservation.h>
 #include <game/CGameStartupObservation.h>
 #include <game/CGameConstructorPreparation.h>
+#include <game/CGameSessionPreparation.h>
 #include <game/CGameLocalInputLease.h>
 #include <game/CGameTimeService.h>
 #include <game/CGameFrontendAdmission.h>
@@ -1022,6 +1023,78 @@ namespace
                   ReadGameStartupObservationV1(1, adapter.value, nextGeneration, &observation) == Status::NotInitialized &&
                   std::memcmp(&beforeReset, &observation, sizeof(observation)) == 0,
               "ordinary adapter reset and shutdown retire the same context and preserve refused output");
+    }
+
+    void TestSessionPreparationRejection()
+    {
+        static_assert(SessionPreparationVersionV1 == 1 && sizeof(SessionPreparationStateV1) == 64 && offsetof(SessionPreparationStateV1, frames) == 16 &&
+                      offsetof(SessionPreparationStateV1, reserved) == 48);
+        OwnedAdapter              adapter;
+        OwnerIdentity             owner;
+        ClockServiceRequestV1     request;
+        ClockServiceStateV1       state;
+        SessionPreparationStateV1 receipt;
+        receipt.frames = 123;
+        const auto initial = receipt;
+        const auto unchanged = [&] { return std::memcmp(&initial, &receipt, sizeof(initial)) == 0; };
+        Check(BeginGameSessionPreparationV1(1, adapter.value, &request, &state) == Status::NotInitialized &&
+                  ReadGameSessionPreparationV1(1, adapter.value, 1, &receipt) == Status::NotInitialized && unchanged(),
+              "session preparation requires an initialized producer");
+        Check(adapter.value->Initialize(owner.Get()) == Status::Ok, "initialize production session adapter");
+        Check(BeginGameSessionPreparationV1(2, adapter.value, &request, &state) == Status::InvalidArgument &&
+                  BeginGameSessionPreparationV1(1, adapter.value, nullptr, &state) == Status::InvalidArgument &&
+                  BeginGameSessionPreparationV1(1, nullptr, &request, &state) == Status::InvalidArgument &&
+                  BeginGameSessionPreparationV1(1, adapter.value, &request, nullptr) == Status::InvalidArgument &&
+                  ReadGameSessionPreparationV1(1, adapter.value, 0, &receipt) == Status::InvalidArgument &&
+                  ReadGameSessionPreparationV1(1, adapter.value, 1, nullptr) == Status::InvalidArgument &&
+                  ReadGameSessionPreparationV1(0, adapter.value, 1, &receipt) == Status::InvalidArgument &&
+                  ReadGameSessionPreparationV1(1, nullptr, 1, &receipt) == Status::InvalidArgument && unchanged(),
+              "loaded mode rejects bad ABI inputs without touching output");
+        for (auto& value : request.reserved)
+        {
+            value = 1;
+            Check(BeginGameSessionPreparationV1(1, adapter.value, &request, &state) == Status::InvalidArgument && !state.generation,
+                  "external requests cannot select internal frame options");
+            value = 0;
+        }
+        for (auto& value : receipt.reserved)
+        {
+            value = 1;
+            Check(ReadGameSessionPreparationV1(1, adapter.value, 1, &receipt) == Status::InvalidArgument && receipt.frames == 123 && value == 1,
+                  "every reserved loaded session receipt word must be zero");
+            value = 0;
+        }
+        Check(ReadGameSessionPreparationV1(1, adapter.value, 1, &receipt) == Status::NotInitialized && unchanged() &&
+                  BeginGameSessionPreparationV1(1, adapter.value, &request, &state) == Status::Unsupported && state.generation && !state.bound &&
+                  !state.hooked && !state.active && !state.ready && !state.modulePinned,
+              "real non-game process reports a refused owner without manufacturing a loaded graph");
+        const auto          selected = state.generation;
+        ClockServiceStateV1 other;
+        Check(BeginGameClockServiceV1(1, adapter.value, &request, &other) == Status::Unsupported && !other.generation &&
+                  BeginGameConstructorPreparationV1(1, adapter.value, &request, &other) == Status::Unsupported && !other.generation &&
+                  BeginGameSessionPreparationV1(1, adapter.value, &request, &other) == Status::Unsupported && !other.generation,
+              "a failed loaded owner still requires retirement before another mode can overwrite its generation");
+        Check(ReadGameSessionPreparationV1(1, adapter.value, selected, &receipt) == Status::NotInitialized &&
+                  ReadGameSessionPreparationV1(1, adapter.value, selected + 1, &receipt) == Status::InvalidArgument &&
+                  EndGameClockServiceV1(1, adapter.value, selected + 1) == Status::Unsupported && unchanged(),
+              "a foreign generation cannot read or retire the loaded attempt");
+        std::array<Status, 3> foreign{};
+        std::thread           worker(
+            [&]
+            {
+                foreign = {BeginGameSessionPreparationV1(1, adapter.value, &request, &other),
+                           ReadGameSessionPreparationV1(1, adapter.value, selected, &receipt), EndGameClockServiceV1(1, adapter.value, selected)};
+            });
+        worker.join();
+        Check(std::all_of(foreign.begin(), foreign.end(), [](Status value) { return value == Status::WrongThread; }) && unchanged(),
+              "background session calls cannot displace the retained producer");
+        Check(EndGameClockServiceV1(1, adapter.value, selected) == Status::Ok &&
+                  ReadGameSessionPreparationV1(1, adapter.value, selected, &receipt) == Status::NotInitialized && unchanged() &&
+                  BeginGameSessionPreparationV1(1, adapter.value, &request, &state) == Status::Unsupported && state.generation != selected &&
+                  adapter.value->Reset() == Status::Ok && adapter.value->GetCapabilities() == implementedCapabilities && !adapter.value->GetGameInterface() &&
+                  adapter.value->Shutdown() == Status::Ok,
+              "retirement and Reset retain the ABI6 gameplay boundary across generation changes");
+        std::cout << "Production loaded session optional adapter contract fixture completed\n";
     }
 
     void TestConstructorPreparationRejection()
@@ -2299,6 +2372,7 @@ int main(int argc, char** argv)
         TestApplicationFrameObservationRejection();
         TestStartupObservationRejection();
         TestConstructorPreparationRejection();
+        TestSessionPreparationRejection();
         TestGameTimeServiceRejection();
         TestFrontendAdmissionRejection();
         TestLocalInputLeaseRejection();

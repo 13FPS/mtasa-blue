@@ -12,6 +12,7 @@
 #include "StdInc.h"
 #include "GamePad.h"
 #include <game/CPad.h>
+#include <CPadFeedbackPolicy.h>
 #include <game/CSettings.h>
 #include "XInput.h"
 #include <dinputd.h>
@@ -2017,9 +2018,9 @@ WORD CJoystickManager::GetVibrationSpeed(int elapsedMs)
     const auto frequency = pad->GetShakeFreq();
     if (!ownsPad())
         return 0;
-    const auto remaining = static_cast<short>(std::max(0, duration - std::max(elapsedMs, 1)));
-    pad->SetShakeDur(remaining);
-    return remaining && ownsPad() ? static_cast<WORD>(frequency * 257) : 0;
+    const auto tick = MtaGame::PadFeedback::Advance(duration, frequency, elapsedMs);
+    pad->SetShakeDur(tick.remaining);
+    return tick.remaining && ownsPad() ? tick.speed : 0;
 }
 
 void CJoystickManager::ApplyVibration()

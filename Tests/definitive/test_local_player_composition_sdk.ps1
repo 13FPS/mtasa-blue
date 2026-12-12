@@ -17,7 +17,7 @@ foreach($name in @('TEMP','TMP','VCToolsInstallDir','INCLUDE','LIB','LIBPATH','P
 $markers=@('localPlayerCompositionSdkTested','localPlayerCompositionSingleBaseTested','localPlayerCompositionOwnerTested','localPlayerCompositionDispatchTested','localPlayerProductionFactoryTested','deathmatchSpawnTested')
 $record=[ordered]@{schema='mta_local_player_composition_sdk_tests_v1';directory=$outputRoot;success=$false;recordedAt=[DateTimeOffset]::Now.ToString('o');
     sourceHashes=@();sourcesUnchanged=$true;generatedFixture=$null;results=@();failure=$null;scratchDirectory=$scratchRoot;scratchRemoved=$false;
-    scope='Concrete production player through the borrowed factory, Deathmatch spawn, movement, pose and interactions with controlled engine services.';
+    scope='Concrete production player through adapter and engine-thread sample sources, Deathmatch spawn, movement, pose and interactions with controlled engine services.';
     nativeEngineCodeExecuted=$false;gameLaunched=$false;gameAttached=$false;installationChanged=$false;completeCGameReady=$false;completePedReady=$false;fullMtaReady=$false;productionFactoryPublished=$false}
 foreach($marker in $markers){$record[$marker]=$false}
 function Sha([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
@@ -69,6 +69,11 @@ try {
     $productionSources+=@('Client/game_de/CAnimBlockDE.cpp','Client/game_de/CAnimBlockRequestDE.cpp','Client/game_de/CAnimManagerDE.cpp','Client/game_de/CAnimBlendStaticAssociationDE.cpp','Client/game_de/CKeyGenDE.cpp','Client/game_de/CStreamingDE.cpp','Client/game_de/CAnimBlendAssocGroupDE.cpp','Client/game_de/CAnimBlendAssociationDE.cpp','Client/game_de/CAnimBlendHierarchyDE.cpp','Client/game_de/CAnimBlendSequenceDE.cpp','Client/game_de/NativeClassicAnimationNameHash.cpp')
     $productionSources+=@('Client/game_de/CPedIntelligenceDE.cpp','Client/game_de/CTaskManagerDE.cpp','Client/game_de/CPlayerPedSpawnDE.cpp')
     $productionSources+=@('Client/game_de/CPlayerInteractionDE.cpp','Client/game_de/CPlayerPoseDE.cpp','Client/game_de/CPlayerMotionDE.cpp')
+    if ($GameDeDll) {
+        $productionSources+=@('Client/game_de/CLocalPlayerSelectionDE.cpp','Client/game_de/CPoolsNativeServicesDE.cpp',
+            'Client/game_de/CPoolsEntityDE.cpp','Client/game_de/CPoolsUsageDE.cpp','Client/game_de/CBuildingsPoolUsageDE.cpp',
+            'Client/game_de/CPtrNodeSingleLinkPoolUsageDE.cpp')
+    }
     $sourceNames=$productionSources+@('Tests/definitive/LocalPlayerCompositionSdkTests.cpp','Tests/definitive/test_local_player_composition_sdk.ps1','Tests/definitive/Write-LocalPlayerCompositionFixture.ps1','Tests/definitive/Write-PedIntelligenceFixture.ps1',
         'Tests/definitive/Write-PedRebuildFixture.ps1','Tests/definitive/Write-PedClothesFixture.ps1','Tests/definitive/Write-PedClearWeaponFixture.ps1','Tests/definitive/Write-PedPoolRegistryFixture.ps1',
         'Client/sdk/game/CPlayerPed.h','Client/sdk/game/CGame.h','Client/sdk/game/CPools.h')
@@ -146,7 +151,7 @@ try {
             $record['normalAdapter']=[ordered]@{path=$module;sha256=(Sha $copy);importLibrary=$import;importSha256=(Sha $import)}
             $compileFlags=@('/DMTA_TEST_LOCAL_PLAYER_ADAPTER')
             $importLibraries=@($import)
-            $expectedChecks+=7
+            $expectedChecks+=20
         }
         $arguments=$compileFlags+@('/nologo','/MP4','/std:c++17','/EHsc','/W4','/WX','/O2','/MD','/DWIN32','/DNOMINMAX','/DWIN32_LEAN_AND_MEAN',
             ('/I'+(Join-Path $taskRoot 'Shared/sdk')),('/I'+(Join-Path $taskRoot 'Client/sdk')),('/I'+$scratchRoot),

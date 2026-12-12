@@ -224,6 +224,87 @@ namespace mta::game_de
         *output = next;  // Also poison output on refusal: the real Core must preserve its caller.
         return stats->readStatus;
     }
+    extern "C" Status BeginGameSessionPreparationV1(std::uint32_t version, IGameAdapter* adapter, const ClockServiceRequestV1* request,
+                                                    ClockServiceStateV1* output) noexcept
+    {
+        if (version != SessionPreparationVersionV1)
+            return Status::InvalidArgument;
+        return BeginGameConstructorPreparationV1(ConstructorPreparationVersionV1, adapter, request, output);
+    }
+    extern "C" Status ReadGameSessionPreparationV1(std::uint32_t version, IGameAdapter* adapter, std::uint64_t generation,
+                                                   SessionPreparationStateV1* output) noexcept
+    {
+        if (!Owner(adapter) || version != SessionPreparationVersionV1 || !pending || generation != clockState.generation || !output)
+            return Status::InvalidArgument;
+        ++stats->reads;
+        SessionPreparationStateV1 next;
+        next.generation = generation;
+        next.frames = 4;
+        next.phase = SessionPreparationPhase::Retained;
+        next.result = ClockResult::Ok;
+        next.missingProviders = MissingPlayerMotion | MissingGameLifecycle;
+        switch (stats->badRead)
+        {
+            case 1:
+                --next.size;
+                break;
+            case 2:
+                ++next.version;
+                break;
+            case 3:
+                ++next.generation;
+                break;
+            case 4:
+                next.frames = 0;
+                break;
+            case 5:
+                next.phase = static_cast<SessionPreparationPhase>(3);
+                break;
+            case 6:
+                next.result = static_cast<ClockResult>(999);
+                break;
+            case 7:
+                next.result = ClockResult::Busy;
+                break;
+            case 8:
+                next.phase = SessionPreparationPhase::Waiting;
+                break;
+            case 9:
+                next.phase = SessionPreparationPhase::Revoked;
+                break;
+            case 10:
+                next.missingProviders |= 0x80000000u;
+                break;
+            case 15:
+                next.playerResult = ClockResult::Ok;
+                break;
+            case 16:
+                next.frontendGeneration = 1;
+                break;
+            case 17:
+                next.playerResult = static_cast<ClockResult>(999);
+                break;
+            case 20:
+                next.playerResult = ClockResult::Ok;
+                next.frontendGeneration = 3;
+                next.sampleSequence = 5;
+                break;
+            case 18:
+                next.phase = SessionPreparationPhase::Waiting;
+                next.result = ClockResult::NotInitialized;
+                break;
+            case 19:
+                next.phase = SessionPreparationPhase::Revoked;
+                next.result = ClockResult::OwnerConflict;
+                break;
+            default:
+                if (stats->badRead >= 11 && stats->badRead <= 14)
+                    next.reserved[stats->badRead - 11] = 1;
+                break;
+        }
+        *output = next;
+        return stats->readStatus;
+    }
     extern "C" Status RenewGameClockServiceV1(std::uint32_t version, IGameAdapter* adapter, std::uint64_t generation) noexcept
     {
         if (!Owner(adapter) || version != ClockServiceVersionV1 || !pending || generation != clockState.generation)
@@ -420,6 +501,74 @@ namespace
         Check(host.module.EndNativeClockService(19) && host.stats.ends == 3, "later explicit End can discharge the same retained debt");
         host.Close();
     }
+    void LoadedSessionProvider(const wchar_t* path, bool available)
+    {
+        Host                      host(path);
+        ClockServiceStateV1       ownership;
+        SessionPreparationStateV1 receipt;
+        receipt.frames = 99;
+        const auto before = receipt;
+        Check(!host.module.ReadNativeSessionPreparation(17, receipt) && Same(receipt, before) && !host.stats.reads,
+              "no session reads without an explicit admitted owner");
+        ClockServiceRequestV1 invalid;
+        invalid.reserved[0] = 1;
+        Check(!host.module.BeginNativeSessionPreparation(invalid, ownership) && !host.stats.begins, "reserved timer options stay internal");
+        if (!available)
+        {
+            Check(!host.module.BeginNativeSessionPreparation({}, ownership) && !host.stats.begins && host.module.Pulse(),
+                  "missing loaded session or clock retirement entry disables the whole optional group");
+            host.Close();
+            return;
+        }
+        Check(host.module.BeginNativeSessionPreparation({}, ownership) && ownership.generation == 17 && host.stats.begins == 1,
+              "loaded mode selects its own complete optional export group");
+        auto progress = Sentinel();
+        Check(!host.module.BeginNativeConstructorPreparation({}, ownership) && !host.module.ReadNativeConstructorPreparation(17, progress) &&
+                  !host.module.ReadNativeSessionPreparation(18, receipt) && !host.module.EndNativeClockService(18) && !host.stats.reads && !host.stats.ends &&
+                  host.stats.begins == 1 && Same(receipt, before),
+              "a different preparation mode or token cannot reuse this owner");
+        bool        foreign = false;
+        std::thread worker([&] { foreign = host.module.ReadNativeSessionPreparation(17, receipt) || host.module.EndNativeClockService(17); });
+        worker.join();
+        Check(!foreign && !host.stats.reads && !host.stats.ends && Same(receipt, before), "foreign thread cannot sample or retire the loaded generation");
+        for (unsigned mode = 1; mode <= 17; ++mode)
+        {
+            host.stats.badRead = mode;
+            Check(!host.module.ReadNativeSessionPreparation(17, receipt) && Same(receipt, before), "malformed loaded receipt does not escape Core");
+        }
+        host.stats.badRead = 0;
+        host.stats.readStatus = Status::Unsupported;
+        Check(!host.module.ReadNativeSessionPreparation(17, receipt) && Same(receipt, before), "refused read preserves caller output");
+        host.stats.readStatus = Status::Ok;
+        host.stats.badRead = 18;
+        Check(host.module.ReadNativeSessionPreparation(17, receipt) && receipt.phase == SessionPreparationPhase::Waiting &&
+                  receipt.result == ClockResult::NotInitialized,
+              "an incomplete bank is observable without claiming a hold");
+        host.stats.badRead = 20;
+        Check(host.module.RenewNativeClockService(17) && host.module.ReadNativeSessionPreparation(17, receipt) &&
+                  receipt.phase == SessionPreparationPhase::Retained && receipt.frames == 4 && receipt.playerResult == ClockResult::Ok &&
+                  receipt.frontendGeneration == 3 && receipt.sampleSequence == 5 && receipt.missingProviders == (MissingPlayerMotion | MissingGameLifecycle) &&
+                  !host.module.IsGameplayReady(),
+              "a retained service receipt never grants a gameplay capability");
+        host.stats.badRead = 19;
+        Check(host.module.ReadNativeSessionPreparation(17, receipt) && receipt.phase == SessionPreparationPhase::Revoked,
+              "revocation remains visible before producer cleanup");
+        host.stats.allowCleanup = false;
+        Check(!host.module.EndNativeClockService(17) && !host.module.BeginNativeSessionPreparation({}, ownership) && host.stats.begins == 1,
+              "a refused retirement cannot be overwritten by a second loaded owner");
+        const auto reads = host.stats.reads;
+        Check(!host.module.ReadNativeSessionPreparation(17, receipt) && reads == host.stats.reads, "cleanup retry does not admit new provider reads");
+        host.stats.allowCleanup = true;
+        Check(host.module.EndNativeClockService(17) && !host.module.ReadNativeSessionPreparation(17, receipt) &&
+                  host.module.BeginNativeSessionPreparation({}, ownership) && ownership.generation == 18 && host.module.Reset() &&
+                  !host.module.ReadNativeSessionPreparation(18, receipt),
+              "End and Reset both invalidate the selected session");
+        host.stats.beginStatus = Status::Unsupported;
+        Check(!host.module.BeginNativeSessionPreparation({}, ownership) && ownership.generation == 19 &&
+                  !host.module.ReadNativeSessionPreparation(19, receipt) && reads == host.stats.reads && host.module.EndNativeClockService(19),
+              "failed admission keeps its exact producer cleanup token");
+        host.Close();
+    }
     void MalformedAdmission(const wchar_t* path, unsigned mode)
     {
         Host host(path);
@@ -461,12 +610,17 @@ int wmain(int argc, wchar_t** argv)
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     try
     {
-        Check(sizeof(void*) == 8 && argc == 8, "focused loader host requires seven explicit x64 fixture DLLs");
+        Check(sizeof(void*) == 8 && argc == 10, "focused loader host requires nine explicit x64 fixture DLLs");
         CompleteProvider(argv[1]);
         for (unsigned mode = 1; mode <= 5; ++mode)
             MalformedAdmission(argv[1], mode);
-        for (int index = 2; index < argc; ++index)
-            MissingGroup(argv[index]);
+        for (int index = 1; index < argc; ++index)
+        {
+            LoadedSessionProvider(argv[index], index <= 3);
+            if ((index >= 2 && index <= 6) || index == 9)
+                MissingGroup(argv[index]);
+        }
+        std::cout << "Core loaded session preparation fixture completed\n";
         std::cout << "Production Core constructor preparation optional owner fixture completed\n";
         std::cout << "Passed " << checks << " Core constructor preparation owner checks\n";
         return 0;

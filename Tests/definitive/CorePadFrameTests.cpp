@@ -1,5 +1,6 @@
 // Run Core's two real key-bind pulses against pad and ped services that can retire.
 #include <windows.h>
+#include <CPadFeedbackPolicy.h>
 #include <Xinput.h>
 #include <CControlStateSynthesis.h>
 #include <enums/SystemState.h>

@@ -1,0 +1,43 @@
+/****************************************************************************
+ * PROJECT: Multi Theft Auto
+ * LICENSE: See LICENSE in the repository root
+ * PURPOSE: Transfer a script candidate without transferring producer thread authority
+ ****************************************************************************/
+#pragma once
+#include "CLocalPlayerSampleHandleDE.h"
+#include <atomic>
+
+namespace mta::game_de
+{
+    class NativeGameTimingAccess;
+
+    // The adapter is the sole writer. The callback never waits for it or
+    // calls a producer-only export from the engine thread. Only script-owned
+    // observations belong here, and Clear invalidates even a concurrent read.
+    class CLocalPlayerSelectionDE final
+    {
+    public:
+        void Publish(const DefinitiveLocalPlayer::SampleV1& sample) noexcept;
+        void Clear() noexcept { Publish({}); }
+
+        class Reader final : public CLocalPlayerSampleHandleDE::Source
+        {
+        public:
+            Reader(const CLocalPlayerSelectionDE& samples, NativeGameTimingAccess& owner, std::uint32_t frontendGeneration = 0) noexcept
+                : samples(samples), owner(owner), expectedFrontend(frontendGeneration)
+            {
+            }
+            ClockResult Read(std::uint32_t& handle) const noexcept override;
+            ClockResult Select(std::uint32_t& handle, std::uint32_t& frontend, std::uint32_t& sequence) const noexcept;
+
+        private:
+            const CLocalPlayerSelectionDE& samples;
+            NativeGameTimingAccess&        owner;
+            const std::uint32_t            expectedFrontend;
+        };
+
+    private:
+        std::atomic<std::uint64_t> revision{0}, timestamp{0};
+        std::atomic<std::uint32_t> generation{0}, sequence{0}, handle{0};
+    };
+}

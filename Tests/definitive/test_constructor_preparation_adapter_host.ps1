@@ -112,13 +112,13 @@ try {
     $record.providerCompile=RunOwned $compiler ($common+@('/c','/DMTA_CONSTRUCTOR_PROVIDER=1',$source,('/Fo'+$providerObject))) 'provider-compile' 60000
     RequireRun $record.providerCompile
     $baseExports=@('CreateGameAdapter','ConfigureConstructorFixture')
-    $optionalExports=@('BeginGameConstructorPreparationV1','ReadGameConstructorPreparationV1','RenewGameClockServiceV1','ReadGameClockServiceV1','EndGameClockServiceV1')
-    # Seven small links share one compiled provider object. Each actual DLL has
+    $optionalExports=@('BeginGameConstructorPreparationV1','ReadGameConstructorPreparationV1','RenewGameClockServiceV1','ReadGameClockServiceV1','EndGameClockServiceV1','BeginGameSessionPreparationV1','ReadGameSessionPreparationV1')
+    # Nine small links share one compiled provider object. Each actual DLL has
     # a different exported contract; no loader or production call is mocked.
     $providerPaths=@()
-    for ($mode=1;$mode -le 7;++$mode) {
+    for ($mode=1;$mode -le 9;++$mode) {
         $exports=@($baseExports)
-        if ($mode -ne 7) {
+        if ($mode -ne 9) {
             for ($index=0;$index -lt $optionalExports.Count;++$index) {
                 if ($mode -ne ($index+2)) { $exports+=@($optionalExports[$index]) }
             }
@@ -143,7 +143,8 @@ try {
     $record.checks=[int]$Matches[1]
     $record.actualCoreConstructorPreparationOwnerTested=$record.checks -gt 0 -and $text.Contains('Production Core constructor preparation optional owner fixture completed')
     $record.executable=[ordered]@{path=$hostExecutable;sha256=(Sha $hostExecutable)}
-    $record.success=$record.actualCoreConstructorPreparationOwnerTested
+    $record['actualLoadedSessionPreparationTested']=$text.Contains('Core loaded session preparation fixture completed')
+    $record.success=$record.actualCoreConstructorPreparationOwnerTested -and $record.actualLoadedSessionPreparationTested
 } catch {
     $record.failure=$_.Exception.Message
     $record.success=$false

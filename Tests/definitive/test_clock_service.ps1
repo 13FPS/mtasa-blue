@@ -568,6 +568,8 @@ try {
         'Client/game_de/NativeRopesProfile.h','Client/game_de/CRopesDE.h','Client/game_de/CRopesDE.cpp','Client/sdk/game/CRopes.h','Shared/sdk/SharedUtil.Defines.h',
         'Tests/definitive/NativeRopesOwnerTests.inl',
         'Client/game_de/NativePedTransformReader.h','Client/game_de/NativePedTransformReader.cpp','Client/game_de/NativePedTransformProfile.h',
+        'Client/game_de/NativeAnimationManagerSdkAccess.h',
+        'Client/game_de/CAnimSessionDE.h','Client/game_de/CAnimSessionDE.cpp','Tests/definitive/AnimationSessionTests.inl',
         'Client/game_de/NativeAnimationManagerAccess.h','Client/game_de/NativeAnimationManagerMemory.h','Client/game_de/NativeAnimationManagerMemory.cpp','Client/game_de/NativeAnimationManagerProfile.h','Client/game_de/CAnimManagerDE.h','Client/game_de/CAnimManagerDE.cpp','Client/sdk/game/CAnimManager.h',
         'Client/game_de/NativePedVisibilityAccess.h','Client/game_de/NativePedVisibilityMemory.h','Client/game_de/NativePedVisibilityMemory.cpp','Client/game_de/NativePedVisibilityProfile.h','Client/game_de/CPedVisibilityDE.h','Client/game_de/CPedVisibilityDE.cpp',
         'Client/game_de/NativePedGogglesAccess.h','Client/game_de/NativePedGogglesMemory.h','Client/game_de/NativePedGogglesMemory.cpp','Client/game_de/NativePedGogglesProfile.h','Client/game_de/CPedGogglesDE.h','Client/game_de/CPedGogglesDE.cpp',
@@ -976,6 +978,11 @@ $sourceNames += @('Client/game_de/NativeCameraSphereVisibleAccess.h','Client/gam
         'Client/game_de/NativeBuildingPoolDefaultProfile.h','Client/game_de/CGameBuildingPoolDefaultDE.h','Client/game_de/CGameBuildingPoolDefaultDE.cpp',
         'Tests/definitive/BuildingPoolDefaultOwnerTests.inl','Tests/definitive/RowBorrowOwnerTests.inl','Tests/definitive/NativeStreamingLoadAllGraphFixture.h')
     $sourceNames += @('Client/game_de/NativePreparedGameBorrow.h','Client/game_de/CGamePreparedBorrowDE.h','Client/game_de/CGamePreparedBorrowDE.cpp',
+        'Client/game_de/CGamePreparedSessionDE.h','Client/game_de/CGamePreparedSessionDE.cpp','Client/sdk/game/CGameSessionPreparation.h',
+        'Client/game_de/CLocalPlayerSelectionDE.h','Client/game_de/CLocalPlayerSelectionDE.cpp','Client/game_de/CLocalPlayerSampleHandleDE.h',
+        'Client/sdk/core/DefinitiveLocalPlayerSample.h','Client/sdk/game/CGameLocalPlayerSample.h',
+        'Client/game_de/NativeGameEnvironmentAccess.h','Client/game_de/NativeGameLifecycleAccess.h','Client/game_de/NativePlayerInteractionAccess.h',
+        'Client/game_de/NativePlayerSpawnAccess.h','Client/game_de/NativePlayerMotionAccess.h','Client/game_de/NativePlayerPoseAccess.h',
         'Tests/definitive/PreparedGameBorrowOwnerTests.inl','Tests/definitive/NativeGameConstructorServicesOwnerTests.inl',
         'Tests/definitive/BuildingPoolDefaultOwnerTests.inl','Tests/definitive/RowBorrowOwnerTests.inl')
     $sourceNames += @('Client/sdk/game/CModelWheelSizePolicy.h',
@@ -1503,6 +1510,8 @@ $sourceNames += @('Client/game_de/NativeCameraSphereVisibleAccess.h','Client/gam
         (Join-Path $taskRoot 'Client/game_de/CGameBuildingPoolDefaultDE.cpp'),
         # The envelope is a real SDK lifetime owner; link its actual body once.
         (Join-Path $taskRoot 'Client/game_de/CGamePreparedBorrowDE.cpp'),
+        (Join-Path $taskRoot 'Client/game_de/CGamePreparedSessionDE.cpp'),
+        (Join-Path $taskRoot 'Client/game_de/CLocalPlayerSelectionDE.cpp'),
         (Join-Path $taskRoot 'Client/game_de/CClockDE.cpp'),(Join-Path $taskRoot 'Client/game_de/CGameTimingDE.cpp'),(Join-Path $taskRoot 'Client/game_de/NativeGravityReadAccess.cpp'),
         (Join-Path $taskRoot 'Client/game_de/CWeatherTransitionDE.cpp'),(Join-Path $taskRoot 'Client/game_de/CWeatherScalarsDE.cpp'),
         (Join-Path $taskRoot 'Client/game_de/CWeatherOverridesDE.cpp'),
@@ -1597,6 +1606,7 @@ $sourceNames += @('Client/game_de/NativeCameraSphereVisibleAccess.h','Client/gam
         (Join-Path $taskRoot 'Client/game_de/NativePrivateAnimationHierarchyController.cpp'),
         (Join-Path $taskRoot 'Client/game_de/CAnimBlockDE.cpp'),
         (Join-Path $taskRoot 'Client/game_de/CAnimManagerDE.cpp'),
+        (Join-Path $taskRoot 'Client/game_de/CAnimSessionDE.cpp'),
         (Join-Path $taskRoot 'Client/game_de/CAnimBlendAssocGroupDE.cpp'),
         (Join-Path $taskRoot 'Client/game_de/CAnimBlendStaticAssociationDE.cpp'),
         (Join-Path $taskRoot 'Client/game_de/CAnimBlendAssociationDE.cpp'),
@@ -1768,6 +1778,9 @@ namespace ClockPrivateHierarchyParentWriteFixture {
         if($assembly.exitCode -ne 0 -or $assembly.timedOut){throw 'Owned hook-owner fixture assembly failed'}
         $arguments=@('/DMTA_DE_PLAYER_MOVEANIM_HOOK_OWNER_FIXTURE')+$arguments+@($asmObject)
     }
+    # This focused run still builds the entire native owner graph. Bound the
+    # compiler fan-out and record it with the other reproduction arguments.
+    if ($Scope -in @('PreparedGameBorrow','AnimationManager')) { $arguments = @('/MP4') + $arguments }
     [ordered]@{compiler=$record.compiler;detoursArguments=$detoursArguments;arguments=$arguments} | ConvertTo-Json -Depth 5 |
         Set-Content -LiteralPath (Join-Path $outputRoot 'compile-command.json') -Encoding utf8NoBOM
     # Every selected scope compiles the cumulative fixture/native source graph.
@@ -1776,7 +1789,7 @@ namespace ClockPrivateHierarchyParentWriteFixture {
     # This owner scope compiles the actual Runtime and both new memory domains.
     # Its larger translation-unit set needs a bounded compile window on slower
     # hosts; a compiler timeout must not be confused with a native-owner failure.
-    $compileDeadlineMs = if ($Scope -in @('ModelDynamicOwner','ObjectPropertiesExtendedOwner','ModelLodResetOwner','ModelTimeResetOwner','ModelWheelResetOwner','ModelObjectGroupOwner','NativeStartupEffectsOwner','WorldPoolMatrixOwner','WorldCoverOwner','WorldLodRebaseOwner','WorldRemoveOwner','WorldAddOwner','WorldMembershipOwner','PoolUsageOwner','NestedPoolReadersOwner')) { 600000 } else { 120000 }
+    $compileDeadlineMs = if ($Scope -in @('ModelDynamicOwner','ObjectPropertiesExtendedOwner','ModelLodResetOwner','ModelTimeResetOwner','ModelWheelResetOwner','ModelObjectGroupOwner','NativeStartupEffectsOwner','WorldPoolMatrixOwner','WorldCoverOwner','WorldLodRebaseOwner','WorldRemoveOwner','WorldAddOwner','WorldMembershipOwner','PoolUsageOwner','NestedPoolReadersOwner','PreparedGameBorrow','AnimationManager')) { 600000 } else { 120000 }
     $record['compileDeadlineMs']=$compileDeadlineMs
     $record.compileRuns += RunBounded $compiler $arguments 'compile' $compileDeadlineMs
     if ($record.compileRuns[-1].exitCode -ne 0 -or $record.compileRuns[-1].timedOut) { throw 'Clock SDK/runtime fixture compilation failed.' }
@@ -3706,6 +3719,12 @@ namespace ClockPrivateHierarchyParentWriteFixture {
         $record.nativePreparedGameBorrowRefusalsTested=$text.Contains('Production prepared game borrow current and stale refusal completed')
         $record.nativePreparedGameBorrowProducerDrainTested=$text.Contains('Production prepared game borrow producer drain completed')
         $record.nativePreparedGameBorrowNoEffectsTested=$text.Contains('Production prepared game borrow no effects completed')
+        $record['nativeLoadedSessionTested']=$text.Contains('Loaded session engine capture and producer retirement completed')
+        $record['animationSessionCatalogTested']=$text.Contains('Concrete animation session catalog checks completed')
+        if(-not $record.animationSessionCatalogTested){throw 'Concrete animation catalog tests missing'}
+        $record['nativeLoadedSessionPlayerTested']=$text.Contains('Loaded session script and local player identity checks completed')
+        if(-not $record.nativeLoadedSessionPlayerTested){throw 'Script and player callback validation missing'}
+        if(-not $record.nativeLoadedSessionTested){throw 'Loaded session callback and drain missing'}
         $record.nativePreparedGameBorrowOwnerTested=$record.nativePreparedGameBorrowActualRuntimeTested -and $record.nativePreparedGameBorrowRetentionTested -and
             $record.nativePreparedGameBorrowRefusalsTested -and $record.nativePreparedGameBorrowProducerDrainTested -and $record.nativePreparedGameBorrowNoEffectsTested -and
             $text.Contains('Production prepared game borrow focused owner fixture completed')

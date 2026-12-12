@@ -103,6 +103,7 @@ namespace ClockObjectPropertiesOwnerTest
 #include "../../Client/game_de/CGameStartupLifecycleDE.h"
 #include "../../Client/game_de/CGameBuildingPoolDefaultDE.h"
 #include "../../Client/game_de/CGamePreparedBorrowDE.h"
+#include "../../Client/game_de/CGamePreparedSessionDE.h"
 #include "../../Client/game_de/NativePreparedGameBorrow.h"
 #include "../../Client/game_de/NativeBuildingPoolDefaultMemory.h"
 #include "../../Client/game_de/NativeBuildingPoolDefaultProfile.h"
@@ -332,6 +333,7 @@ namespace ClockObjectPropertiesOwnerTest
 #include <tuple>
 #include <functional>
 #include "../../Client/game_de/CAnimManagerDE.h"
+#include "../../Client/game_de/CAnimSessionDE.h"
 #include "../../Client/game_de/CAnimBlendAssocGroupDE.h"
 #include "../../Client/game_de/CAnimBlendStaticAssociationDE.h"
 #include "AnimationManagerOwnerFixture.h"
@@ -9304,6 +9306,7 @@ namespace
 #include "NativeAnimationBlockFactoryOwnerTests.inl"
 #include "NativeAnimationBlockNameOwnerTests.inl"
 #include "NativeAnimationManagerOwnerTests.inl"
+#include "AnimationSessionTests.inl"
 
 #include "NativeCustomSequenceStorageOwnerTests.inl"
 #include "NativePedModelCreationRuntimeOwnerTests.inl"
@@ -10446,6 +10449,7 @@ int main(int argc, char** argv)
         ClockImageFixture fixture;
         fixture.Create(argv[1]);
         PreparedGameBorrowOwnerFixture::Run(fixture);
+        AnimationSessionTests::Run();
         std::printf("Passed %u production clock service checks\n", checks.load());
         return 0;
     }

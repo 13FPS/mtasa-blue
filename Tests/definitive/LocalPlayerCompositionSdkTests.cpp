@@ -21,6 +21,8 @@
 #include "../../Client/game_de/NativePlayerMotionAccess.h"
 #include "../../Client/game_de/NativePlayerPoseAccess.h"
 #include "../../Client/game_de/CLocalPlayerFactoryDE.h"
+#include "../../Client/game_de/CLocalPlayerSdkFactoryDE.h"
+#include "../../Client/game_de/CLocalPlayerPoolSessionDE.h"
 #include "../../Client/game_de/CPedIntelligenceDE.h"
 #include "../../Client/game_de/CTaskManagerDE.h"
 #include "../../Client/mods/deathmatch/logic/CLocalPlayerSkin.h"
@@ -146,8 +148,8 @@ namespace
             output = localAddress;
             return ClockResult::Ok;
         }
-        bool                          replaceIntelligence = false;
-        unsigned                      intelligenceReads = 0;
+        bool        replaceIntelligence = false;
+        unsigned    intelligenceReads = 0;
         ClockResult ReadReferencedPedIntelligence(const NativePedReferenceToken& selected, NativePedIntelligenceReader::Value& output) noexcept override
         {
             if (status != ClockResult::Ok || !Same(selected, token))
@@ -182,6 +184,12 @@ namespace
         {
             ++calls;
             return status;
+        }
+        ClockResult ResolvePedPoolHandle(std::uint32_t handle, NativePedPoolReader::Value& output) noexcept override
+        {
+            bool       present = false;
+            const auto checked = ProbePedPoolHandle(handle, present, output);
+            return checked == ClockResult::Ok && !present ? ClockResult::BindingChanged : checked;
         }
         ClockResult ProbePedPoolHandle(std::uint32_t handle, bool& present, NativePedPoolReader::Value& output) noexcept override
         {
@@ -326,13 +334,13 @@ namespace
 
     struct Game final : local_player_composition_fixture::Game
     {
-        CProjectileInfo* projectiles = nullptr;
-        CPools*          pools = nullptr;
+        CProjectileInfo*      projectiles = nullptr;
+        CPools*               pools = nullptr;
         CAnimManager*         animations = nullptr;
-        mutable bool     invalidateOnLookup = false;
+        mutable bool          invalidateOnLookup = false;
         unsigned              animationManagerReads = 0;
         std::function<void()> onAnimationManagerLookup;
-        CProjectileInfo* GetProjectileInfo() override { return projectiles; }
+        CProjectileInfo*      GetProjectileInfo() override { return projectiles; }
         CAnimManager*         GetAnimManager() override
         {
             ++animationManagerReads;
@@ -343,7 +351,7 @@ namespace
             }
             return animations;
         }
-        CPools*          GetPools() const noexcept override
+        CPools* GetPools() const noexcept override
         {
             if (std::exchange(invalidateOnLookup, false))
                 pools->InvalidateLocalPlayerClientEntity();
@@ -625,60 +633,10 @@ namespace
               "the owner finishes deferred retirement after the external link is released");
     }
 
-#ifdef MTA_TEST_LOCAL_PLAYER_ADAPTER
-    void CheckAdapterPlayerRegistration()
-    {
-        struct Adapter
-        {
-            IGameAdapter* value = CreateGameAdapter(AdapterAbiVersion);
-            ~Adapter()
-            {
-                if (value)
-                    value->Release();
-            }
-        } adapter;
-        alignas(void*) std::array<unsigned char, sizeof(void*)> coreIdentity{};
-        Check(adapter.value && adapter.value->Initialize(reinterpret_cast<CCoreInterface*>(coreIdentity.data())) == Status::Ok,
-              "isolated module initialized its retained adapter for the session factory");
-        DefinitiveLocalPlayer::SampleV1 sample;
-        sample.generation = 21;
-        sample.sequence = 1;
-        sample.sampleAtMs = GetTickCount64();
-        sample.localPedHandle = 0x502;
-        Check(UpdateGameLocalPlayerSampleV1(adapter.value, &sample) == Status::Ok, "retained module accepted the current script observation");
-        Owner         owner;
-        Game          game;
-        CClientEntity client;
-        owner.value.handle = sample.localPedHandle;
-        owner.value.slot = 5;
-        owner.value.generation = 2;
-        unsigned                                                     destroyed = 0;
-        CLocalPlayerFactoryDE<Player, CWanted*, unsigned, unsigned*> session(*adapter.value, sample.generation, nullptr, 7u, &destroyed);
-        local_player_composition_fixture::Pools                      pools(owner, &session);
-        game.pools = &pools;
-        ++owner.localAddress;
-        Check(!pools.AssociateLocalPlayer(game, &client) && !owner.acquires && !pools.GetPedCount(),
-              "even a fresh module sample cannot register a different current native actor");
-        owner.localAddress = owner.value.nativePed;
-        Check(pools.AssociateLocalPlayer(game, &client) && pools.GetLocalPlayerRow()->pClientEntity == &client &&
-                  pools.GetLocalPlayerRow()->pEntity == pools.GetPedFromRef(sample.localPedHandle) && !pools.GetPedFromRef(1),
-              "normal startup registers the actor selected by the real adapter's sample at the matching pool handle");
-        Check(session.Retire() == ClockResult::Ok && destroyed == 1 && owner.releases == 1 && !pools.GetPedCount(),
-              "the adapter-backed session withdraws the selected wrapper exactly once");
-        ++sample.generation;
-        sample.sampleAtMs = GetTickCount64();
-        Check(adapter.value->Reset() == Status::Ok && UpdateGameLocalPlayerSampleV1(adapter.value, &sample) == Status::Ok &&
-                  !pools.AssociateLocalPlayer(game, &client) && owner.acquires == 1,
-              "a retired generation cannot register from a new frontend even when the actor handle is unchanged");
-        Check(adapter.value->Shutdown() == Status::Ok && !pools.AssociateLocalPlayer(game, &client),
-              "a stopped adapter cannot supply another registration candidate");
-    }
-#endif
-
     struct SlotWeapon final : local_player_composition_fixture::WeaponBase
     {
-        std::string* events = nullptr;
-        char         identity = 0;
+        std::string*          events = nullptr;
+        char                  identity = 0;
         CPed*                 ped = nullptr;
         eWeaponSlot           slot = WEAPONSLOT_MAX;
         std::function<void()> onPed, onSlot;
@@ -694,7 +652,7 @@ namespace
                 onSlot();
             return slot;
         }
-        void         Record(char action)
+        void Record(char action)
         {
             events->push_back(identity);
             events->push_back(action);
@@ -702,7 +660,7 @@ namespace
                 onWrite();
         }
         std::function<void()> onWrite;
-        void SetAmmoInClip(std::uint32_t ammo) override
+        void                  SetAmmoInClip(std::uint32_t ammo) override
         {
             if (ammo != 0)
                 std::abort();
@@ -835,11 +793,11 @@ namespace
 
     struct Sound final : CPedSound
     {
-        short       typeID = -1;
-        short       voiceID = -1;
-        std::string calls;
+        short                 typeID = -1;
+        short                 voiceID = -1;
+        std::string           calls;
         std::function<void()> onTypeRead, onTypeWrite;
-        short       GetVoiceTypeID() override
+        short                 GetVoiceTypeID() override
         {
             calls += 't';
             if (onTypeRead)
@@ -1226,12 +1184,157 @@ namespace
         }
     };
 
+#ifdef MTA_TEST_LOCAL_PLAYER_ADAPTER
+    void CheckAdapterPlayerRegistration()
+    {
+        struct Adapter
+        {
+            IGameAdapter* value = CreateGameAdapter(AdapterAbiVersion);
+            ~Adapter()
+            {
+                if (value)
+                    value->Release();
+            }
+        } adapter;
+        alignas(void*) std::array<unsigned char, sizeof(void*)> coreIdentity{};
+        Check(adapter.value && adapter.value->Initialize(reinterpret_cast<CCoreInterface*>(coreIdentity.data())) == Status::Ok,
+              "isolated module initialized its retained adapter for the concrete session factory");
+        DefinitiveLocalPlayer::SampleV1 sample;
+        sample.generation = 21;
+        sample.sequence = 1;
+        sample.sampleAtMs = GetTickCount64();
+        sample.localPedHandle = 0x502;
+        Check(UpdateGameLocalPlayerSampleV1(adapter.value, &sample) == Status::Ok, "retained module accepted the current script observation");
+
+        Owner                                   timingOnlyOwner;
+        Game                                    missingServicesGame;
+        CClientEntity                           missingServicesClient;
+        CLocalPlayerSdkFactoryDE                missingServices(timingOnlyOwner, *adapter.value, sample.generation, nullptr, 7u);
+        local_player_composition_fixture::Pools missingServicesPools(timingOnlyOwner, &missingServices);
+        missingServicesGame.pools = &missingServicesPools;
+        Check(!missingServicesPools.AssociateLocalPlayer(missingServicesGame, &missingServicesClient) && !timingOnlyOwner.acquires &&
+                  !missingServicesPools.GetPedCount() && missingServices.Retire() == ClockResult::Ok,
+              "a timing-only owner cannot publish the production player without spawn, motion, pose and interaction services");
+
+        SpawnOwner    owner;
+        Game          game;
+        CClientEntity client;
+        owner.value.handle = sample.localPedHandle;
+        owner.value.slot = 5;
+        owner.value.generation = 2;
+        CLocalPlayerSdkFactoryDE                session(owner, *adapter.value, sample.generation, nullptr, 7u);
+        local_player_composition_fixture::Pools pools(owner, &session);
+        game.pools = &pools;
+        CPlayerPed* rejectedOutput = nullptr;
+        Game        mismatchedGame;
+        Check(session.Create(mismatchedGame, pools, rejectedOutput) == ClockResult::BindingChanged && !owner.acquires,
+              "the concrete adapter factory refuses a game that does not currently own its pool");
+        SpawnOwner                              foreignOwner;
+        local_player_composition_fixture::Pools foreignPools(foreignOwner);
+        Game                                    foreignGame;
+        foreignGame.pools = &foreignPools;
+        Check(session.Create(foreignGame, foreignPools, rejectedOutput) == ClockResult::OwnerConflict && !owner.acquires && !foreignOwner.acquires,
+              "the concrete adapter factory refuses a pool bound to another typed native owner");
+
+        ++owner.localAddress;
+        Check(!pools.AssociateLocalPlayer(game, &client) && !owner.acquires && !pools.GetPedCount(),
+              "a current adapter sample still cannot register a different current native actor");
+        owner.localAddress = owner.value.nativePed;
+        Check(pools.AssociateLocalPlayer(game, &client) && pools.GetLocalPlayerRow()->pClientEntity == &client &&
+                  pools.GetLocalPlayerRow()->pEntity == pools.GetPedFromRef(sample.localPedHandle) && !pools.GetPedFromRef(1) && owner.acquires == 1,
+              "the retained adapter sample constructs the real production CPlayerPedCompositionDE for the matching session");
+        auto* player = dynamic_cast<CPlayerPedCompositionDE*>(pools.GetLocalPlayerRow()->pEntity);
+        Check(player && static_cast<CPlayerPed*>(player)->GetPedInterface() == reinterpret_cast<CPedSAInterface*>(owner.value.nativePed),
+              "the adapter-backed registration exposes the borrowed SDK player over its selected actor");
+        player->SetLanding(true);
+        Check(owner.flags[static_cast<unsigned>(PlayerFlag::Landing)], "the adapter-created production player dispatches through its ready services");
+        Check(session.Retire() == ClockResult::Ok && owner.releases == 1 && !pools.GetPedCount(),
+              "the production session factory withdraws and releases its player through the controller lifecycle");
+
+        Game replacementGame;
+        replacementGame.pools = &pools;
+        Check(session.Create(replacementGame, pools, rejectedOutput) == ClockResult::BindingChanged && owner.acquires == 1,
+              "a retired adapter factory remains pinned to its original game and pool session");
+        ++sample.generation;
+        ++sample.sequence;
+        sample.sampleAtMs = GetTickCount64();
+        Check(adapter.value->Reset() == Status::Ok && UpdateGameLocalPlayerSampleV1(adapter.value, &sample) == Status::Ok &&
+                  !pools.AssociateLocalPlayer(game, &client) && owner.acquires == 1,
+              "a retired frontend generation cannot register from a fresh adapter sample with the same handle");
+        Check(adapter.value->Shutdown() == Status::Ok && !pools.AssociateLocalPlayer(game, &client) && owner.acquires == 1,
+              "a stopped adapter cannot supply another production registration candidate");
+
+        struct ControlledSource final : CLocalPlayerSampleHandleDE::Source
+        {
+            ClockResult      status = ClockResult::Ok;
+            std::uint32_t    candidateHandle{};
+            mutable unsigned reads{};
+            ClockResult      Read(std::uint32_t& output) const noexcept override
+            {
+                ++reads;
+                if (status != ClockResult::Ok)
+                    return status;
+                output = candidateHandle;
+                return ClockResult::Ok;
+            }
+        } source;
+        SpawnOwner    sourceOwner;
+        Game          sourceGame;
+        CClientEntity sourceClient;
+        sourceOwner.value.handle = sample.localPedHandle;
+        sourceOwner.value.slot = 5;
+        sourceOwner.value.generation = 2;
+        source.candidateHandle = sample.localPedHandle;
+        CLocalPlayerSdkFactoryDE                sourceSession(sourceOwner, source, nullptr, 7u);
+        local_player_composition_fixture::Pools sourcePools(sourceOwner, &sourceSession);
+        sourceGame.pools = &sourcePools;
+        source.status = ClockResult::NotInitialized;
+        Check(!sourcePools.AssociateLocalPlayer(sourceGame, &sourceClient) && !sourceOwner.acquires && source.reads == 1,
+              "the engine-thread source refuses a missing transferred player sample");
+        source.status = ClockResult::BindingChanged;
+        Check(!sourcePools.AssociateLocalPlayer(sourceGame, &sourceClient) && !sourceOwner.acquires && source.reads == 2,
+              "the engine-thread source refuses a stale transferred player sample");
+        source.status = ClockResult::Ok;
+        ++sourceOwner.localAddress;
+        Check(!sourcePools.AssociateLocalPlayer(sourceGame, &sourceClient) && !sourceOwner.acquires && source.reads == 3,
+              "the source candidate cannot acquire a native actor other than the exact current local player");
+        sourceOwner.localAddress = sourceOwner.value.nativePed;
+        const bool  sourceRegistered = sourcePools.AssociateLocalPlayer(sourceGame, &sourceClient);
+        const auto* sourceRow = sourcePools.GetLocalPlayerRow();
+        Check(sourceRegistered && sourceOwner.acquires == 1 && source.reads == 5 && sourceRow &&
+                  sourceRow->pEntity == sourcePools.GetPedFromRef(sample.localPedHandle) && dynamic_cast<CPlayerPedCompositionDE*>(sourceRow->pEntity),
+              "the engine-thread source constructs the same concrete player for its exact matching native actor");
+        Check(sourceSession.Retire() == ClockResult::Ok && sourceOwner.releases == 1 && !sourcePools.GetPedCount(),
+              "the source-backed factory exposes controller-ordered teardown");
+        source.status = ClockResult::BindingChanged;
+        Check(!sourcePools.AssociateLocalPlayer(sourceGame, &sourceClient) && sourceOwner.acquires == 1 && sourceOwner.releases == 1,
+              "the source-backed factory refuses a stale sample after controlled teardown");
+    }
+#endif
+
     void CheckDeathmatchSpawn()
     {
         namespace packet = spawn_fixture;
-        SpawnOwner                                                         owner;
-        Game                                                               game;
-        CLocalPlayerFactoryDE<CPlayerPedCompositionDE, CWanted*, unsigned> factory(
+        SpawnOwner owner;
+        Game       game;
+#if defined(MTA_TEST_LOCAL_PLAYER_ADAPTER)
+        CLocalPlayerSelectionDE         samples;
+        DefinitiveLocalPlayer::SampleV1 sample;
+        sample.generation = 55;
+        sample.sequence = 1;
+        sample.localPedHandle = owner.value.handle;
+        sample.sampleAtMs = GetTickCount64();
+        samples.Publish(sample);
+        CLocalPlayerPoolSessionDE factory(owner, samples, 56, nullptr, 7u);
+        auto&                     pools = factory.Pools();
+        game.pools = &pools;
+        packet::CClientPlayer stale;
+        Check(!pools.AssociateLocalPlayer(game, &stale) && !owner.acquires && !pools.GetPedCount(),
+              "a recycled handle from another frontend session cannot register a player");
+        ++sample.generation;
+        samples.Publish(sample);
+#else
+        CLocalPlayerFactoryDE<CPlayerPedCompositionDE, CWanted*, std::uint32_t> factory(
             [&](CGame&, CPoolsDE&, std::uint32_t& handle)
             {
                 handle = owner.value.handle;
@@ -1239,6 +1342,7 @@ namespace
             },
             nullptr, 7u);
         local_player_composition_fixture::Pools pools(owner, &factory);
+#endif
         game.pools = &pools;
         packet::CClientGame   clientGame;
         packet::CClientPlayer client;
@@ -1345,16 +1449,22 @@ namespace
 
     void CheckProductionPlayer()
     {
-        SpawnOwner                              owner;
-        Game                                    game;
-        local_player_composition_fixture::Pools pools(owner);
+        SpawnOwner                                                              owner;
+        Game                                                                    game;
+        CLocalPlayerFactoryDE<CPlayerPedCompositionDE, CWanted*, std::uint32_t> factory(
+            [&](CGame&, CPoolsDE&, std::uint32_t& handle)
+            {
+                handle = owner.value.handle;
+                return ClockResult::Ok;
+            },
+            nullptr, 7u);
+        local_player_composition_fixture::Pools pools(owner, &factory);
         game.pools = &pools;
         CClientEntity first, second;
-        // No fixture subclass or generated final overriders in this factory.
-        CPedBorrowedFactoryDE<CPlayerPedCompositionDE> factory(pools);
-        Check(factory.CreateLocalPlayer(owner.value.handle, nullptr, game, pools, nullptr, 7u) == ClockResult::Ok, "production player registered");
+        Check(!pools.GetPedCount() && pools.AssociateLocalPlayer(game, &first) && owner.acquires == 1,
+              "production player registered through the session factory");
         CPlayerPed* player = dynamic_cast<CPlayerPed*>(pools.GetLocalPlayerRow()->pEntity);
-        Check(player && pools.AssociateLocalPlayer(game, &first), "claim production SDK player");
+        Check(player && pools.GetLocalPlayerRow()->pClientEntity == &first, "session factory claims the production SDK player");
 #include "PlayerMotionChecks.inl"
 #include "PlayerPoseChecks.inl"
 #include "PlayerInteractionChecks.inl"

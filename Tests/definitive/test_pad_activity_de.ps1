@@ -21,7 +21,7 @@ $record = [ordered]@{
     schema='mta_pad_activity_de_tests_v1';directory=$outputRoot;success=$false;
     recordedAt=[DateTimeOffset]::Now.ToString('o');sourceHashes=@();sourcesUnchanged=$true;
     results=@();failure=$null;scratchDirectory=$scratchRoot;scratchFilesRemaining=$null;scratchRemoved=$false;
-    scope='Actual abstract CPadActivityDE SDK timestamp method and NativePadActivityAccess against owned native-pad pages: exact four-byte field, independent pad spans, DWORD preservation, read/write/readback refusal, later native edit preservation, page protection and canaries. No native binding, remote context, horn, rumble or complete CGame readiness is established.';
+    scope='CPadSessionDE uses controlled context and feedback providers plus checked native timestamp access on owned pages. No live pad or remote context binding is established.';
     ownedBuffersOnly=$true;nativeEngineCodeExecuted=$false;gameLaunched=$false;gameAttached=$false;
     foreignProcessAccessed=$false;nativeLifecycleReady=$false;completeCPadReady=$false;fullMtaReady=$false;
     clientDllLoaded=$false;installationChanged=$false
@@ -79,6 +79,7 @@ function RunOwned([string]$Executable,[string[]]$Arguments,[string]$Directory,[s
 
 try {
     $sourceNames = @('Client/game_de/CPadActivityDE.h','Client/game_de/CPadActivityDE.cpp','Client/game_de/NativePadActivityAccess.h',
+        'Client/game_de/CPadSessionDE.h','Client/game_de/CPadSessionDE.cpp','Shared/sdk/CPadFeedbackPolicy.h',
         'Client/game_de/NativePadActivityProfile.h','Client/game_de/NativePadActivityProfile.cpp','Client/game_de/NativePadReader.h',
         'Client/game_de/CPadControlDE.h','Client/game_de/CPadControlDE.cpp','Client/game_de/NativePadUpdateAccess.h',
         'Client/game_de/CPadStateDE.h','Client/game_de/CPadStateDE.cpp',
@@ -127,6 +128,7 @@ try {
             (Join-Path $PSScriptRoot 'PadActivityDETests.cpp'),(Join-Path $taskRoot 'Client/game_de/CPadStateDE.cpp'),
             (Join-Path $taskRoot 'Client/game_de/CPadControlDE.cpp'),
             (Join-Path $taskRoot 'Client/game_de/CPadActivityDE.cpp'),
+            (Join-Path $taskRoot 'Client/game_de/CPadSessionDE.cpp'),
             ('/Fo'+$directory+[IO.Path]::DirectorySeparatorChar),('/Fe'+$executable))
         $result = [ordered]@{architecture=$architecture;environment=$environmentResult;compile=$null;test=$null;
             checks=0;pointerBits=$null;executable=$executable;executableSha256=$null}
@@ -136,6 +138,7 @@ try {
         $result.executableSha256 = Sha $executable
         $result.test = RunOwned $executable @() $directory 'test' 10000
         $text = [IO.File]::ReadAllText($result.test.stdout)
+        if (-not $text.Contains('SDK pad session and feedback policy completed')) { throw "Missing $architecture controller session coverage" }
         $summary = [regex]::Match($text.TrimEnd(), '(?:^|\r?\n)Passed (\d+) actual CPadActivityDE SDK timestamp checks \((\d+)-bit\)$')
         if ($summary.Success) {
             $result.checks = [int]$summary.Groups[1].Value

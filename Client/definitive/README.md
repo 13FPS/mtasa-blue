@@ -13,10 +13,10 @@ all been installed in GTA.
 
 The real Deathmatch client, Core and DE backend build as x64. Native startup
 work includes model preparation, streaming, garage mapping, world membership,
-pool queries, and model/object default restoration. The complete `CGame` and
-multiplayer factories still have missing engine methods. The startup gates stay
-closed until their required services exist; a successful build or a working menu
-does not bypass those gates.
+pool queries, and model/object default restoration. The DE game and player SDK
+classes have concrete implementations. Several engine services needed to
+construct them in a running game remain unavailable. The adapter still returns
+a null game pointer and keeps gameplay disabled.
 
 Restoring a stock DE model checks its current residency and asks the streaming
 service to remove it if loaded, as classic MTA does. Restoring stock collision
@@ -30,6 +30,43 @@ and validated.
 The sections below record individual implementation and validation boundaries.
 Their dated results apply to those specific builds, rather than every later
 source revision.
+
+### Preparing the loaded game
+
+The optional ABI6 preparation calls belong to the retained adapter producer.
+The menu does not start either operation automatically.
+
+1. Begin `BeginNativeConstructorPreparation`, renew its clock lease and
+   inspect `ReadNativeConstructorPreparation` until the constructor bank is
+   complete. End that clock generation before switching modes.
+2. With the game loaded, use `BeginNativeSessionPreparation` and renew the
+   new generation. The engine callback acquires the service graph after the
+   original frame. `ReadNativeSessionPreparation` reports the last evaluated
+   frame. A waiting graph can retry. A revoked graph must retire.
+3. Call `EndNativeClockService` with that exact generation. A failed Begin can
+   still return a cleanup token. Keep the module and adapter alive until
+   retirement succeeds. An in-flight callback can require a later retry.
+
+The session report contains no SDK addresses. `missingProviders` identifies
+absent lifecycle, environment and player interfaces on the captured owner.
+Even an empty mask cannot establish that the camera, audio, pool, animation,
+world and other client services are ready. A successful `playerResult` means
+that a fresh script handle matched the native local player and pool identity
+during that frame. It says nothing about whether Deathmatch spawned the player.
+
+`CLocalPlayerPoolSessionDE` connects the script sample reader to the concrete
+player factory and pool. The reader rejects another frontend generation,
+expired observations and replacement actors. Call `Retire` on the engine thread
+before releasing the pool. The controlled spawn test uses this path with the
+production SDK wrappers and a test owner.
+
+The focused checks in `Tests/definitive` cover different parts of this path.
+`test_constructor_preparation_adapter_host.ps1` checks Core against complete
+and partial DLLs. `test_clock_service.ps1 -Scope PreparedGameBorrow` exercises
+capture, player identity and producer drain on owned memory. The
+`AnimationManager` scope tests the optional animation calls. For the integrated
+player and Deathmatch checks, run `test_local_player_composition_sdk.ps1` with
+`-Architectures x64 -GameDeDll` followed by the built DLL path.
 
 ### Import a saved MTA control preference before starting GTA
 
@@ -221,13 +258,13 @@ separate checked access to the native DWORD at `+0x164`. It preserves the game's
 adjacent native fields. Its image profile checks the native producers, consumer
 and both pad identities; it grants no engine callback or remote-context lease.
 
-Whole-pad `Store`/`Restore`, horn history and rumble still need qualified
-implementations. The classic pad layout cannot supply those offsets: several
-candidate bytes are native provider flags or a frame countdown. Whole-pad replay
-also needs ownership of shared mouse timers and external source queues, beyond
-the two controller-state blocks. No `GetPad` or complete game-interface factory
-publishes either partial class. The integrated updater path awaits GTA validation;
-full `CGame`, native remote-player contexts and x64 client networking remain
+The concrete `CPadSessionDE` additionally requires a `NativePadSessionAccess`
+owner that can save and restore the whole pad, advance horn history and verify
+rumble changes. An uncertain restore blocks further operations and leaves
+recovery with the issuer. The existing native input owner lacks that authority.
+Full replay also needs the shared mouse timers and external source queues.
+The controlled tests cover the SDK contract on both architectures. Live pad
+binding, native remote-player contexts and x64 client networking remain
 unfinished, and **EXPERIMENTAL** stays in place.
 
 Shared joystick code delegates the native vibration preference to

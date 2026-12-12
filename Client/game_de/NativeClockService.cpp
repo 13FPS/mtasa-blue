@@ -11543,6 +11543,15 @@ namespace mta::game_de
         return BeginOwner(normalized, state, true, handler, context, afterApplicationFrame);
     }
 
+    bool NativeClockService::BeginGameSessionFrames(const ClockServiceRequestV1& request, ClockServiceStateV1& state, GameSessionFrameSink& sink) noexcept
+    {
+        // Use the ordinary timing gate after the original frame. The startup
+        // writer is never admitted through this route, even while waiting.
+        return BeginOwner(
+            request, state, true, [](NativeGameTimingAccess& owner, void* context) noexcept
+            { static_cast<GameSessionFrameSink*>(context)->OnSessionFrame(owner, runtime.clock, runtime.generation.load()); }, &sink, true);
+    }
+
     bool NativeClockService::BeginApplicationFrames(const ClockServiceRequestV1& request, ClockServiceStateV1& state, ApplicationFrameHandler handler,
                                                     void* context) noexcept
     {

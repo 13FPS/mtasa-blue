@@ -166,6 +166,13 @@ bool CGameAdapterModule::Start(CCoreInterface* owner, const std::wstring& absolu
         m_constructorPreparationBegin = nullptr;
         m_constructorPreparationRead = nullptr;
     }
+    resolveClock(m_sessionPreparationBegin, "BeginGameSessionPreparationV1");
+    resolveClock(m_sessionPreparationRead, "ReadGameSessionPreparationV1");
+    if (!m_sessionPreparationBegin || !m_sessionPreparationRead || !m_clockRenew || !m_clockRead || !m_clockEnd)
+    {
+        m_sessionPreparationBegin = nullptr;
+        m_sessionPreparationRead = nullptr;
+    }
     resolveClock(m_gameTimeRead, "ReadGameTimeStateV1");
     resolveClock(m_frontendAdmissionRead, "ReadGameFrontendAdmissionV1");
     resolveClock(m_localPlayerUpdate, "UpdateGameLocalPlayerSampleV1");
@@ -467,6 +474,8 @@ bool CGameAdapterModule::Reset()
         m_presentationBorrow->revoked = true;
     m_presentationBorrow.reset();
     m_constructorPreparationGeneration = 0;
+    m_sessionPreparationReadable = false;
+    m_sessionPreparationGeneration = 0;
     m_localLeaseAttemptPending = false;
     m_localLeaseGeneration = 0;
     m_hasRenderObservation = false;
@@ -943,23 +952,35 @@ bool CGameAdapterModule::ReadNativeStartupObservation(std::uint64_t generation, 
 
 bool CGameAdapterModule::BeginNativeConstructorPreparation(const mta::game_de::ClockServiceRequestV1& request, mta::game_de::ClockServiceStateV1& state)
 {
+    return BeginPreparation(request, state, false);
+}
+
+bool CGameAdapterModule::BeginNativeSessionPreparation(const mta::game_de::ClockServiceRequestV1& request, mta::game_de::ClockServiceStateV1& state)
+{
+    return BeginPreparation(request, state, true);
+}
+
+bool CGameAdapterModule::BeginPreparation(const mta::game_de::ClockServiceRequestV1& request, mta::game_de::ClockServiceStateV1& state, bool loadedSession)
+{
     using namespace mta::game_de;
-    if (!RequireOwnerThread("BeginNativeConstructorPreparation") || !RequireClockRetired() || !RequireLocalInputRetired())
+    const auto* operation = loadedSession ? "BeginNativeSessionPreparation" : "BeginNativeConstructorPreparation";
+    if (!RequireOwnerThread(operation) || !RequireClockRetired() || !RequireLocalInputRetired())
         return false;
     if (m_renderObservation || m_renderObservationV2 || m_renderObservationV3 || m_renderObservationV4 || m_renderObservationV5 || m_renderObservationV6)
     {
-        SetError("End render observation before starting constructor preparation");
+        SetError("End render observation before starting game preparation");
         return false;
     }
-    if (!m_constructorPreparationBegin || !m_constructorPreparationRead)
+    const auto begin = loadedSession ? m_sessionPreparationBegin : m_constructorPreparationBegin;
+    if (!begin || (loadedSession ? !m_sessionPreparationRead : !m_constructorPreparationRead))
     {
-        SetError("The adapter lacks the complete optional constructor preparation and clock retirement contract");
+        SetError("The adapter lacks the complete optional preparation and clock retirement contract");
         return false;
     }
     if (request.size != sizeof(request) || request.version != ClockServiceVersionV1 || !request.maximumDurationMs ||
         request.maximumDurationMs > ClockServiceMaximumDurationMsV1 || request.reserved[0] || request.reserved[1] || request.reserved[2])
     {
-        SetError("Constructor preparation requires a valid native clock request");
+        SetError("Game preparation requires a valid native clock request");
         return false;
     }
     if (!m_clockDiagnostics)
@@ -970,7 +991,7 @@ bool CGameAdapterModule::BeginNativeConstructorPreparation(const mta::game_de::C
         }
         catch (...)
         {
-            SetError("Cannot reserve constructor cleanup diagnostics before Begin");
+            SetError("Cannot reserve preparation cleanup diagnostics before Begin");
             return false;
         }
         m_clockDiagnostics = true;
@@ -978,18 +999,53 @@ bool CGameAdapterModule::BeginNativeConstructorPreparation(const mta::game_de::C
     // Admission can fail after native hook ownership. Preserve the returned
     // cleanup token even on failure; no preparation retry precedes retirement.
     m_clockAttemptPending = true;
-    m_constructorPreparationGeneration = 0;
+    m_sessionPreparationReadable = false;
+    auto& generation = loadedSession ? m_sessionPreparationGeneration : m_constructorPreparationGeneration;
+    generation = 0;
     ClockServiceStateV1 next;
-    const auto          status = m_constructorPreparationBegin(ConstructorPreparationVersionV1, m_adapter, &request, &next);
+    const auto          status = begin(loadedSession ? SessionPreparationVersionV1 : ConstructorPreparationVersionV1, m_adapter, &request, &next);
     if (next.size != sizeof(next) || next.version != ClockServiceVersionV1 || next.producerThread != m_ownerThread || !next.generation || next.reserved[0] ||
         next.reserved[1])
     {
-        SetError("Constructor preparation returned no valid producer-owned clock token; cleanup remains pending");
+        SetError("Game preparation returned no valid producer-owned clock token; cleanup remains pending");
         return false;
     }
-    m_constructorPreparationGeneration = next.generation;
+    generation = next.generation;
     state = next;
-    return RecordStatus(status, "BeginNativeConstructorPreparation");
+    // Failed setup can still hand us an exact token for cleanup. Only
+    // admitted ownership can authorize new loaded-session observations.
+    m_sessionPreparationReadable = loadedSession && status == Status::Ok;
+    return RecordStatus(status, operation);
+}
+
+bool CGameAdapterModule::ReadNativeSessionPreparation(std::uint64_t generation, mta::game_de::SessionPreparationStateV1& state)
+{
+    using namespace mta::game_de;
+    if (!RequireOwnerThread("ReadNativeSessionPreparation"))
+        return false;
+    if (!m_sessionPreparationRead || !m_sessionPreparationReadable || !m_clockAttemptPending || !generation || generation != m_sessionPreparationGeneration)
+    {
+        SetError("Read requires the current loaded session generation");
+        return false;
+    }
+    SessionPreparationStateV1 next;
+    if (!RecordStatus(m_sessionPreparationRead(SessionPreparationVersionV1, m_adapter, generation, &next), "ReadNativeSessionPreparation"))
+        return false;
+    bool reserved = false;
+    for (auto value : next.reserved)
+        reserved |= value != 0;
+    if (next.size != sizeof(next) || next.version != SessionPreparationVersionV1 || next.generation != generation || !next.frames || reserved ||
+        next.phase > SessionPreparationPhase::Revoked || next.result > ClockResult::OriginalException || next.playerResult > ClockResult::OriginalException ||
+        (next.playerResult == ClockResult::Ok ? !next.frontendGeneration || !next.sampleSequence || next.phase != SessionPreparationPhase::Retained
+                                              : next.frontendGeneration || next.sampleSequence) ||
+        (next.phase != SessionPreparationPhase::Retained && next.playerResult != ClockResult::NotInitialized) ||
+        (next.phase == SessionPreparationPhase::Retained) != (next.result == ClockResult::Ok) || (next.missingProviders & ~SessionProviderMask))
+    {
+        SetError("Invalid loaded session receipt");
+        return false;
+    }
+    state = next;
+    return true;
 }
 
 bool CGameAdapterModule::ReadNativeConstructorPreparation(std::uint64_t generation, mta::game_de::ConstructorPreparationStateV1& state)
@@ -1049,14 +1105,21 @@ bool CGameAdapterModule::EndNativeClockService(std::uint64_t generation)
 {
     if (!RequireOwnerThread("EndNativeClockService"))
         return false;
+    if (m_sessionPreparationGeneration && generation != m_sessionPreparationGeneration)
+    {
+        SetError("Loaded session must retire through its exact native clock token");
+        return false;
+    }
     if (m_constructorPreparationGeneration && generation != m_constructorPreparationGeneration)
     {
         SetError("Constructor preparation must retire through its exact native clock token");
         return false;
     }
+    m_sessionPreparationReadable = false;
     if (!m_clockEnd || !RecordStatus(m_clockEnd(mta::game_de::ClockServiceVersionV1, m_adapter, generation), "EndNativeClockService"))
         return false;
     m_clockAttemptPending = false;
+    m_sessionPreparationGeneration = 0;
     m_constructorPreparationGeneration = 0;
     return true;
 }
@@ -2165,6 +2228,9 @@ void CGameAdapterModule::Stop() noexcept
     m_startupObservationRead = nullptr;
     m_constructorPreparationBegin = nullptr;
     m_constructorPreparationRead = nullptr;
+    m_sessionPreparationBegin = nullptr;
+    m_sessionPreparationReadable = false;
+    m_sessionPreparationRead = nullptr;
     m_gameTimeRead = nullptr;
     m_frontendAdmissionRead = nullptr;
     m_localPlayerUpdate = nullptr;
@@ -2175,6 +2241,7 @@ void CGameAdapterModule::Stop() noexcept
     m_hasSetupDiagnostic = false;
     m_hasRootsDiagnostic = false;
     m_clockAttemptPending = false;
+    m_sessionPreparationGeneration = 0;
     m_constructorPreparationGeneration = 0;
     m_clockDiagnostics = false;
 }

@@ -13,6 +13,7 @@
 #include "NativeAnimationSequenceAccess.h"
 #include "NativeCustomAnimationCleanupAccess.h"
 #include "NativeCustomAnimationSequenceOperationAccess.h"
+#include "NativeAnimationManagerSdkAccess.h"
 // The common SDK expects BYTE/DWORD from the classic PCH. Standalone DE
 // consumers need the same Windows types in both x86 and x64 compilation.
 #include <windows.h>
@@ -25,10 +26,28 @@ namespace mta::game_de
     class CAnimManagerDE : public CAnimManager
     {
     public:
+        void                                               Initialize() override;
+        void                                               Shutdown() override;
         AnimBlendAssoc_type                                CreateAnimAssociation(AssocGroupId, AnimationId) override;
         AnimBlendAssoc_type                                GetAnimBlendAssociation(CAnimBlendAssociationSAInterface*) override;
         AnimAssocGroup_type                                GetAnimBlendAssoc(AssocGroupId) const override;
         AnimAssocGroup_type                                GetAnimBlendAssocGroup(CAnimBlendAssocGroupSAInterface*) override;
+        AnimBlendAssoc_type                                AddAnimation(RpClump*, AssocGroupId, AnimationId) override;
+        AnimBlendAssoc_type                                AddAnimation(RpClump*, CAnimBlendHierarchy*, int) override;
+        AnimBlendAssoc_type                                AddAnimationAndSync(RpClump*, CAnimBlendAssociation*, AssocGroupId, AnimationId) override;
+        AnimBlendAssoc_type                                BlendAnimation(RpClump*, AssocGroupId, AnimationId, float) override;
+        AnimBlendAssoc_type                                BlendAnimation(RpClump*, CAnimBlendHierarchy*, int, float) override;
+        AnimBlendAssoc_type                                RpAnimBlendClumpGetFirstAssociation(RpClump*) override;
+        AnimBlendAssoc_type                                RpAnimBlendClumpGetAssociation(RpClump*, const char*) override;
+        AnimBlendAssoc_type                                RpAnimBlendClumpGetAssociation(RpClump*, AnimationId) override;
+        void                                               ReadAnimAssociationDefinitions() override;
+        void                                               CreateAnimAssocGroups() override;
+        void                                               LoadAnimFile(const char*) override;
+        void                                               LoadAnimFile(RwStream*, bool, const char*) override;
+        void                                               LoadAnimFiles() override;
+        void                                               RemoveLastAnimFile() override;
+        int                                                RpAnimBlendClumpGetNumAssociations(RpClump*) override;
+        void                                               RpAnimBlendClumpUpdateAnimations(RpClump*, float, bool) override;
         std::unique_ptr<CCustomAnimationCleanup>           BeginCustomAnimationCleanup(const SCustomAnimationCleanupRequest&) override;
         bool                                               HasPendingCustomAnimationCleanup() const noexcept override;
         std::unique_ptr<CAnimBlendSequence>                GetCustomAnimBlendSequence() override;
@@ -86,6 +105,9 @@ namespace mta::game_de
                                         std::uint64_t expectedGeneration) const noexcept;
 
     protected:
+        // Derived manager sessions bind new SDK operations to this receiver's
+        // original callback generation instead of reacquiring a global owner.
+        std::uint64_t OwnerGeneration() const noexcept { return ownerGeneration; }
         CAnimManagerDE(NativeAnimationManagerAccess& value, std::uint64_t generation) noexcept : native(value), ownerGeneration(generation) {}
         // Integer counters need only the same borrowed native owner, not a
         // game, a streaming provider or permission to publish block facades.
@@ -117,6 +139,8 @@ namespace mta::game_de
         std::unique_ptr<CAnimBlock>           MakeBlock(const NativeAnimationBlockIdentity&, const char*);
         AnimAssocGroup_type                   MakeGroup(const NativeAnimationAssociationGroupReferenceToken&, const char*) const;
         NativeAnimationManagerCounts          Read(const char*) const;
+        NativeAnimationManagerSdkAccess&      SdkAccess(const char*) const;
+        void                                  CheckSdkAccess(NativeAnimationManagerSdkAccess&, ClockResult, const char*) const;
         NativeAnimationManagerAccess&         native;
         const std::uint64_t                   ownerGeneration;
         // Resolve this optional service only from the actual complete owner,
@@ -133,6 +157,7 @@ namespace mta::game_de
         // receiver cannot certify teardown and reports pending conservatively.
         NativeCustomAnimationCleanupAccess*           cleanupAccess = nullptr;
         NativeCustomAnimationSequenceOperationAccess* sequenceOperationAccess = nullptr;
+        NativeAnimationManagerSdkAccess*              sdkAccess = dynamic_cast<NativeAnimationManagerSdkAccess*>(&native);
     };
     // These factories create actual borrowed CPU facades over issued owner
     // records. Standalone creation and typed owner operations require the

@@ -52,6 +52,14 @@ namespace mta::game_de
             }
             return false;
         }
+        std::string CopySdkString(const char* value, const char* operation)
+        {
+            if (!value)
+                throw std::invalid_argument(std::string("DE animation manager ") + operation + " requires a nonnull string");
+            // Snapshot input before entering an owner callback. Unlike block
+            // names, these SDK strings have no 16-byte native row limit.
+            return std::string(value);
+        }
         class CustomAnimationCleanupDE final : public CCustomAnimationCleanup
         {
         public:
@@ -209,6 +217,189 @@ namespace mta::game_de
         // observation constructors never silently acquire teardown authority.
         cleanupAccess = dynamic_cast<NativeCustomAnimationCleanupAccess*>(&manager);
         sequenceOperationAccess = dynamic_cast<NativeCustomAnimationSequenceOperationAccess*>(&manager);
+    }
+    NativeAnimationManagerSdkAccess& CAnimManagerDE::SdkAccess(const char* operation) const
+    {
+        if (!ownerGeneration || !sdkAccess || dynamic_cast<void*>(sdkAccess) != dynamic_cast<void*>(&native))
+            Require(ClockResult::NotInitialized, operation);
+        // The optional capability must freshly prove this exact manager
+        // generation before an original animation-manager operation enters.
+        Require(sdkAccess->ValidateAnimationManagerSdkClaim(ownerGeneration), operation);
+        return *sdkAccess;
+    }
+    void CAnimManagerDE::CheckSdkAccess(NativeAnimationManagerSdkAccess& access, ClockResult result, const char* operation) const
+    {
+        // A provider result alone does not keep its original claim alive. Only
+        // a successful source operation is followed by the same owner's fresh
+        // generation check; failures are propagated without retry or fallback.
+        Require(result, operation);
+        Require(access.ValidateAnimationManagerSdkClaim(ownerGeneration), operation);
+    }
+    void CAnimManagerDE::Initialize()
+    {
+        auto& access = SdkAccess("Initialize");
+        CheckSdkAccess(access, access.InitializeAnimationManager(ownerGeneration), "Initialize");
+    }
+    void CAnimManagerDE::Shutdown()
+    {
+        auto& access = SdkAccess("Shutdown");
+        CheckSdkAccess(access, access.ShutdownAnimationManager(ownerGeneration), "Shutdown");
+    }
+    void CAnimManagerDE::ReadAnimAssociationDefinitions()
+    {
+        auto& access = SdkAccess("ReadAnimAssociationDefinitions");
+        CheckSdkAccess(access, access.ReadAnimationAssociationDefinitions(ownerGeneration), "ReadAnimAssociationDefinitions");
+    }
+    void CAnimManagerDE::CreateAnimAssocGroups()
+    {
+        auto& access = SdkAccess("CreateAnimAssocGroups");
+        CheckSdkAccess(access, access.CreateAnimationAssociationGroups(ownerGeneration), "CreateAnimAssocGroups");
+    }
+    void CAnimManagerDE::LoadAnimFile(const char* filename)
+    {
+        const auto copied = CopySdkString(filename, "LoadAnimFile");
+        auto&      access = SdkAccess("LoadAnimFile");
+        CheckSdkAccess(access, access.LoadAnimationFile(ownerGeneration, copied), "LoadAnimFile");
+    }
+    void CAnimManagerDE::LoadAnimFile(RwStream* stream, bool flag, const char* name)
+    {
+        const auto copied = CopySdkString(name, "LoadAnimFile(stream)");
+        auto&      access = SdkAccess("LoadAnimFile(stream)");
+        CheckSdkAccess(access, access.LoadAnimationFileFromStream(ownerGeneration, reinterpret_cast<std::uintptr_t>(stream), flag, copied),
+                       "LoadAnimFile(stream)");
+    }
+    void CAnimManagerDE::LoadAnimFiles()
+    {
+        auto& access = SdkAccess("LoadAnimFiles");
+        CheckSdkAccess(access, access.LoadAnimationFiles(ownerGeneration), "LoadAnimFiles");
+    }
+    void CAnimManagerDE::RemoveLastAnimFile()
+    {
+        auto& access = SdkAccess("RemoveLastAnimFile");
+        CheckSdkAccess(access, access.RemoveLastAnimationFile(ownerGeneration), "RemoveLastAnimFile");
+    }
+    int CAnimManagerDE::RpAnimBlendClumpGetNumAssociations(RpClump* clump)
+    {
+        // The real SDK returns before native access for a null clump. Keep that
+        // exact CPU-only result while refusing an unqualified nonnull list.
+        if (!clump)
+            return 0;
+        static_assert(sizeof(int) == sizeof(std::int32_t));
+        auto&        access = SdkAccess("RpAnimBlendClumpGetNumAssociations");
+        std::int32_t count = 0;
+        const auto   status = access.ReadClumpAnimationAssociationCount(ownerGeneration, reinterpret_cast<std::uintptr_t>(clump), count);
+        CheckSdkAccess(access, status, "RpAnimBlendClumpGetNumAssociations");
+        return static_cast<int>(count);
+    }
+    void CAnimManagerDE::RpAnimBlendClumpUpdateAnimations(RpClump* clump, float delta, bool flag)
+    {
+        // As in the SDK wrapper, null is a no-op. A nonnull clump requires its
+        // current qualified RenderWare owner and is never read through a guessed layout.
+        if (!clump)
+            return;
+        std::uint32_t deltaBits = 0;
+        static_assert(sizeof(deltaBits) == sizeof(delta));
+        std::memcpy(&deltaBits, &delta, sizeof(deltaBits));
+        auto& access = SdkAccess("RpAnimBlendClumpUpdateAnimations");
+        CheckSdkAccess(access, access.UpdateClumpAnimations(ownerGeneration, reinterpret_cast<std::uintptr_t>(clump), deltaBits, flag),
+                       "RpAnimBlendClumpUpdateAnimations");
+    }
+    CAnimManagerDE::AnimBlendAssoc_type CAnimManagerDE::AddAnimation(RpClump* clump, AssocGroupId group, AnimationId animation)
+    {
+        // Classic returns before touching manager or group state for a null
+        // clump. Keep that observable CPU-only path independent of providers.
+        if (!clump)
+            return nullptr;
+        auto&               access = SdkAccess("AddAnimation");
+        AnimBlendAssoc_type result;
+        const auto          status = access.AddAnimationById(ownerGeneration, clump, group, animation, result);
+        CheckSdkAccess(access, status, "AddAnimation");
+        return result;
+    }
+    CAnimManagerDE::AnimBlendAssoc_type CAnimManagerDE::AddAnimation(RpClump* clump, CAnimBlendHierarchy* hierarchy, int id)
+    {
+        if (!clump)
+            return nullptr;
+        if (!hierarchy)
+            throw std::invalid_argument("DE AddAnimation requires a hierarchy for a nonnull clump");
+        auto&               access = SdkAccess("AddAnimation(hierarchy)");
+        AnimBlendAssoc_type result;
+        const auto          status = access.AddAnimationByHierarchy(ownerGeneration, clump, hierarchy, id, result);
+        CheckSdkAccess(access, status, "AddAnimation(hierarchy)");
+        return result;
+    }
+    CAnimManagerDE::AnimBlendAssoc_type CAnimManagerDE::AddAnimationAndSync(RpClump* clump, CAnimBlendAssociation* association, AssocGroupId group,
+                                                                            AnimationId animation)
+    {
+        if (!clump)
+            return nullptr;
+        if (!association)
+            throw std::invalid_argument("DE AddAnimationAndSync requires a source association for a nonnull clump");
+        auto&               access = SdkAccess("AddAnimationAndSync");
+        AnimBlendAssoc_type result;
+        const auto          status = access.AddAnimationAndSync(ownerGeneration, clump, association, group, animation, result);
+        // The synchronization source stays borrowed, including on failure.
+        // Never allow a broken issuer to destroy it as a new SDK product.
+        if (result.get() == association)
+        {
+            result.release();
+            Require(ClockResult::OwnerConflict, "AddAnimationAndSync");
+        }
+        CheckSdkAccess(access, status, "AddAnimationAndSync");
+        return result;
+    }
+    CAnimManagerDE::AnimBlendAssoc_type CAnimManagerDE::BlendAnimation(RpClump* clump, AssocGroupId group, AnimationId animation, float delta)
+    {
+        if (!clump || !IsValidAnim(static_cast<std::uint32_t>(group), static_cast<std::uint32_t>(animation)))
+            return nullptr;
+        auto&               access = SdkAccess("BlendAnimation");
+        AnimBlendAssoc_type result;
+        const auto          status = access.BlendAnimationById(ownerGeneration, clump, group, animation, delta, result);
+        CheckSdkAccess(access, status, "BlendAnimation");
+        return result;
+    }
+    CAnimManagerDE::AnimBlendAssoc_type CAnimManagerDE::BlendAnimation(RpClump* clump, CAnimBlendHierarchy* hierarchy, int id, float delta)
+    {
+        if (!clump)
+            return nullptr;
+        if (!hierarchy)
+            throw std::invalid_argument("DE BlendAnimation requires a hierarchy for a nonnull clump");
+        auto&               access = SdkAccess("BlendAnimation(hierarchy)");
+        AnimBlendAssoc_type result;
+        const auto          status = access.BlendAnimationByHierarchy(ownerGeneration, clump, hierarchy, id, delta, result);
+        CheckSdkAccess(access, status, "BlendAnimation(hierarchy)");
+        return result;
+    }
+    CAnimManagerDE::AnimBlendAssoc_type CAnimManagerDE::RpAnimBlendClumpGetFirstAssociation(RpClump* clump)
+    {
+        if (!clump)
+            return nullptr;
+        auto&               access = SdkAccess("RpAnimBlendClumpGetFirstAssociation");
+        AnimBlendAssoc_type result;
+        const auto          status = access.GetFirstClumpAssociation(ownerGeneration, clump, result);
+        CheckSdkAccess(access, status, "RpAnimBlendClumpGetFirstAssociation");
+        return result;
+    }
+    CAnimManagerDE::AnimBlendAssoc_type CAnimManagerDE::RpAnimBlendClumpGetAssociation(RpClump* clump, const char* name)
+    {
+        if (!clump)
+            return nullptr;
+        const auto          copied = CopySdkString(name, "RpAnimBlendClumpGetAssociation");
+        auto&               access = SdkAccess("RpAnimBlendClumpGetAssociation(name)");
+        AnimBlendAssoc_type result;
+        const auto          status = access.GetClumpAssociationByName(ownerGeneration, clump, copied, result);
+        CheckSdkAccess(access, status, "RpAnimBlendClumpGetAssociation(name)");
+        return result;
+    }
+    CAnimManagerDE::AnimBlendAssoc_type CAnimManagerDE::RpAnimBlendClumpGetAssociation(RpClump* clump, AnimationId animation)
+    {
+        if (!clump)
+            return nullptr;
+        auto&               access = SdkAccess("RpAnimBlendClumpGetAssociation(id)");
+        AnimBlendAssoc_type result;
+        const auto          status = access.GetClumpAssociationById(ownerGeneration, clump, animation, result);
+        CheckSdkAccess(access, status, "RpAnimBlendClumpGetAssociation(id)");
+        return result;
     }
     CAnimManagerDE::AnimBlendAssoc_type CAnimManagerDE::CreateAnimAssociation(AssocGroupId requestedGroup, AnimationId requestedAnimation)
     {

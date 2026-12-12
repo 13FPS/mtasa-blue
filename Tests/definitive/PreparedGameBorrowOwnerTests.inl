@@ -316,6 +316,119 @@ namespace PreparedGameBorrowOwnerFixture
         Check(foreignLedger.Release(foreignToken, firstIdentity) == ClockResult::Ok && !foreignToken,
               "test-only comparison issuer independently retires its own CPU token without touching the Runtime");
         std::puts("Production prepared game borrow current and stale refusal completed");
+
+        // Exercise the same sink and production Begin that the adapter uses,
+        // with no test product or hand-carried constructor bundle in between.
+        // Use the fixture's qualified player data in an owned pool, allowing
+        // script and engine identities to disagree without changing the game.
+        namespace Pool = NativePedPoolProfile;
+        for (const auto& pin : Pool::Code)
+            WorldGroundOwnerFixture::Writes::Apply(&writes, pin.rva, pin.bytes, pin.size, PAGE_EXECUTE_READ);
+        writes.Global(NativePlayerInfoProfile::PlayerVtableRva, fixture.image + Pool::Code[1].rva, PAGE_READONLY);
+        std::vector<std::uint8_t> slots(Pool::NativeCapacity * Pool::ObjectStride);
+        std::vector<std::uint8_t> flags(Pool::NativeCapacity, Pool::EmptyBit);
+        flags[0] = flags[1] = 1;
+        std::memcpy(slots.data(), fixture.statsPed.data(), fixture.statsPed.size());
+        std::memcpy(slots.data() + Pool::ObjectStride, fixture.statsPed.data(), fixture.statsPed.size());
+        struct PoolHeader
+        {
+            std::uint8_t* objects;
+            std::uint8_t* flags;
+            std::int32_t  capacity, cursor;
+            std::uint8_t  owns;
+        } header{slots.data(), flags.data(), static_cast<std::int32_t>(Pool::NativeCapacity), -1, 1};
+        static_assert(offsetof(PoolHeader, owns) == Pool::OwnsOffset);
+        writes.Global(Pool::RootRva, reinterpret_cast<std::uintptr_t>(&header));
+        writes.Global(NativePlayerInfoProfile::BankRva, reinterpret_cast<std::uintptr_t>(slots.data()));
+
+        CGamePreparedSessionDE session;
+        std::uint64_t          retired = 0;
+        for (unsigned attempt = 0; attempt < 2; ++attempt)
+        {
+            NativeClockService    loaded;
+            ClockServiceStateV1   state;
+            ClockServiceRequestV1 invalid;
+            invalid.reserved[0] = NativeClockService::GameTimingAfterApplicationFrameV1;
+            Check(!loaded.BeginGameSessionFrames(invalid, state, session) && !state.generation,
+                  "loaded session refuses producer-supplied internal timing options");
+            ClockNumericAssociationIssuedTest::admittedImage = fixture.image;
+            const bool began = loaded.BeginGameSessionFrames({}, state, session);
+            ClockNumericAssociationIssuedTest::admittedImage = 0;
+            const auto selected = state.generation;
+            Check(began && selected && selected != retired && state.bound && runtime.frameHooked.load(),
+                  "each loaded service attempt binds a new application timing generation");
+            SessionPreparationStateV1 receipt;
+            receipt.frames = 99;
+            Check(!session.Read(selected, receipt) && receipt.frames == 99 && !runtime.preparedGameBorrow.IsRetained(),
+                  "producer cannot claim a prepared session before the first actual callback");
+            engine.Pulse(loaded, selected);
+            Check(session.Read(selected, receipt) && receipt.frames == 1 && receipt.generation == selected &&
+                      receipt.phase == SessionPreparationPhase::Retained && receipt.result == ClockResult::Ok &&
+                      receipt.playerResult == ClockResult::NotInitialized && !receipt.sampleSequence && receipt.missingProviders == SessionProviderMask &&
+                      runtime.preparedGameBorrow.IsRetained(),
+                  "engine retains the prepared bank and reports missing provider facets without advertising gameplay");
+            receipt.frames = 99;
+            Check(!session.Read(selected + 1, receipt) && receipt.frames == 99 && !loaded.End(selected + 1) && !runtime.stopping.load(),
+                  "a mismatched generation cannot read the receipt or close the active owner");
+            engine.Pulse(loaded, selected);
+            Check(session.Read(selected, receipt) && receipt.frames == 2 && receipt.phase == SessionPreparationPhase::Retained &&
+                      runtime.preparedGameBorrow.IsRetained(),
+                  "second frame revalidates the same token without acquiring a competing graph");
+            if (attempt)
+            {
+                DefinitiveLocalPlayer::SampleV1 sample;
+                sample.generation = 71;
+                sample.sequence = 8;
+                sample.localPedHandle = 1;
+                sample.sampleAtMs = GetTickCount64();
+                session.PlayerSamples().Publish(sample);
+                std::uint32_t                   handle = 123;
+                CLocalPlayerSelectionDE::Reader playerReader(session.PlayerSamples(), runtime.access);
+                Check(playerReader.Read(handle) != ClockResult::Ok && handle == 123, "script producer cannot substitute for the engine callback");
+                engine.Pulse(loaded, selected);
+                Check(session.Read(selected, receipt) && receipt.playerResult == ClockResult::Ok && receipt.frontendGeneration == 71 &&
+                          receipt.sampleSequence == 8,
+                      "qualified ped slot and native player-info owner match the same fresh script handle");
+                ++sample.sequence;
+                sample.localPedHandle = 257;
+                sample.sampleAtMs = GetTickCount64();
+                session.PlayerSamples().Publish(sample);
+                engine.Pulse(loaded, selected);
+                Check(session.Read(selected, receipt) && receipt.playerResult == ClockResult::BindingChanged && !receipt.frontendGeneration &&
+                          !receipt.sampleSequence && receipt.phase == SessionPreparationPhase::Retained,
+                      "a live pool slot for another ped cannot borrow the current local player identity");
+                sample.localPedHandle = 1;
+                sample.sampleAtMs = GetTickCount64() - DefinitiveLocalPlayer::MaxAgeMs - 1;
+                session.PlayerSamples().Publish(sample);
+                engine.Pulse(loaded, selected);
+                Check(session.Read(selected, receipt) && receipt.playerResult == ClockResult::Expired && !receipt.sampleSequence,
+                      "stale producer observations expire even when the script is no longer polling");
+                session.PlayerSamples().Clear();
+                engine.Pulse(loaded, selected);
+                Check(session.Read(selected, receipt) && receipt.playerResult == ClockResult::NotInitialized && !receipt.sampleSequence,
+                      "withdrawn producer observation stops qualifying before the next engine frame");
+                std::puts("Loaded session script and local player identity checks completed");
+            }
+            else
+            {
+                session.OnSessionFrame(runtime.access, runtime.clock, selected + 1);
+                engine.Pulse(loaded, selected);
+                Check(session.Read(selected, receipt) && receipt.phase == SessionPreparationPhase::Revoked && receipt.result == ClockResult::OwnerConflict &&
+                          receipt.frames == 3 && runtime.preparedGameBorrow.IsRetained(),
+                      "a stale callback closes publication permanently without losing cleanup ownership");
+            }
+            const auto stop = [&]() noexcept { return loaded.End(selected); };
+            {
+                ApiOperation busy;
+                Check(busy.acquired && !session.End(stop) && !session.Read(selected, receipt) && runtime.preparedGameBorrow.IsRetained(),
+                      "busy producer retirement revokes receipt reads and keeps the graph for retry");
+            }
+            Check(session.End(stop) && !session.Read(selected, receipt) && !loaded.IsRetained() && !runtime.preparedGameBorrow.IsRetained() &&
+                      !runtime.bound.load() && !runtime.frameHooked.load() && !runtime.inFlight.load(),
+                  "producer retry releases the exact stopped graph and completes native retirement");
+            retired = selected;
+        }
+        std::puts("Loaded session engine capture and producer retirement completed");
         untouched = before;
         Check(graph.ReadServices(untouched) == ClockResult::Stopped && untouched.Same(before) && ClockTestFaults::clockDataWrites.load() == beforeWrites &&
                   ClockTestFaults::weaponExchanges.load() == beforeWeapons && !runtime.nativeTouched.load() && runtime.pedModelCreations.empty() &&

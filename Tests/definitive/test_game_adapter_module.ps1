@@ -41,6 +41,11 @@ $sourceNames = @('Client/sdk/core/DefinitiveLocalPlayerSample.h', 'Client/sdk/ga
     'Client/game_de/NativeFunctionRange.h', 'Client/game_de/NativeFunctionRange.cpp',
     'Client/game_de/NativeImageAccess.h', 'Client/game_de/NativeImageAccess.cpp',
     'Client/game_de/CClockDE.h', 'Client/game_de/CClockDE.cpp', 'Client/sdk/game/CClock.h',
+    'Client/game_de/CGamePreparedSessionDE.h','Client/game_de/CGamePreparedSessionDE.cpp','Client/sdk/game/CGameSessionPreparation.h',
+    'Client/game_de/CLocalPlayerSelectionDE.h','Client/game_de/CLocalPlayerSelectionDE.cpp',
+    'Client/game_de/CGamePreparedBorrowDE.h','Client/game_de/CGamePreparedBorrowDE.cpp','Client/game_de/NativePreparedGameBorrow.h',
+    'Client/game_de/NativeGameEnvironmentAccess.h','Client/game_de/NativeGameLifecycleAccess.h','Client/game_de/NativePlayerInteractionAccess.h',
+    'Client/game_de/NativePlayerSpawnAccess.h','Client/game_de/NativePlayerMotionAccess.h','Client/game_de/NativePlayerPoseAccess.h',
     'Client/game_de/CKeyGenDE.h', 'Client/game_de/CKeyGenDE.cpp', 'Client/sdk/game/CKeyGen.h',
     'Shared/sdk/CAsyncLoadingPolicy.h', 'Client/game_de/CAsyncLoadingDE.h', 'Client/game_de/CAsyncLoadingDE.cpp',
     'Client/game_de/CGameDE.h', 'Client/game_de/CGameDE.cpp', 'Client/game_de/CGameTimingDE.h', 'Client/game_de/CGameTimingDE.cpp', 'Client/sdk/game/CGame.h',
@@ -401,6 +406,8 @@ if ($detoursCompilerExit -eq 0) {
 $moduleSource = Join-Path $taskRoot 'Client/game_de/GameAdapter.cpp'
 if ((Test-Path -LiteralPath $moduleSource) -and $detoursLibraryExit -eq 0) {
     $moduleArguments = $common + @('/LD','/DMTA_GAME_DE_EXPORTS', $moduleSource, (Join-Path $taskRoot 'Client/game_de/NativePadReader.cpp'),
+        (Join-Path $taskRoot 'Client/game_de/CGamePreparedBorrowDE.cpp'),(Join-Path $taskRoot 'Client/game_de/CGamePreparedSessionDE.cpp'),
+        (Join-Path $taskRoot 'Client/game_de/CLocalPlayerSelectionDE.cpp'),
         (Join-Path $taskRoot 'Client/game_de/NativeImageAccess.cpp'),
         (Join-Path $taskRoot 'Client/game_de/NativePedPoolReader.cpp'),
         (Join-Path $taskRoot 'Client/game_de/NativePedTransformReader.cpp'),
@@ -587,7 +594,9 @@ if ($compilerExit -eq 0 -and $moduleExit -eq 0) {
 }
 $constructorAdapterContractTested = -not $FrontendAdmissionOnly -and
     (($testOutput -join "`n").Contains('Production constructor preparation optional adapter contract fixture completed'))
-$constructorAdapterContractRequired = [bool]$FrontendAdmissionOnly -or $constructorAdapterContractTested
+$sessionAdapterContractTested = -not $FrontendAdmissionOnly -and
+    (($testOutput -join "`n").Contains('Production loaded session optional adapter contract fixture completed'))
+$constructorAdapterContractRequired = [bool]$FrontendAdmissionOnly -or ($constructorAdapterContractTested -and $sessionAdapterContractTested)
 $moveAnimAdapterContractTested = -not $FrontendAdmissionOnly -and
     (($testOutput -join "`n") -match 'Production movement workload optional adapter contract fixture completed (\d+) checks')
 $moveAnimAdapterContractChecks = if ($moveAnimAdapterContractTested) { [int]$Matches[1] } else { 0 }
@@ -612,6 +621,7 @@ $record = [ordered]@{ recordedAt=[DateTimeOffset]::Now.ToString('o'); directory=
     normalBackendUnchanged=$normalBackendUnchanged;
     frontendAdmissionOnly=[bool]$FrontendAdmissionOnly;
     actualConstructorPreparationAdapterContractTested=$constructorAdapterContractTested;
+    actualSessionPreparationAdapterContractTested=$sessionAdapterContractTested;
     actualMoveAnimWorkloadAdapterContractTested=$moveAnimAdapterContractTested; moveAnimWorkloadAdapterChecks=$moveAnimAdapterContractChecks;
     detoursCompilerExit=$detoursCompilerExit; detoursLibraryExit=$detoursLibraryExit; detoursLibrary=$detoursLibrary;
     detoursLibrarySha256=$(if (Test-Path -LiteralPath $detoursLibrary) { (Get-FileHash -LiteralPath $detoursLibrary -Algorithm SHA256).Hash.ToLowerInvariant() } else { $null });

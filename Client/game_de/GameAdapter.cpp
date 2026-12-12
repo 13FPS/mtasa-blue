@@ -28,6 +28,7 @@
 #include "NativeMovementInput.h"
 #include "NativePadUpdateControl.h"
 #include "NativeClockService.h"
+#include "CGamePreparedSessionDE.h"
 #include "NativeMoveAnimWorkload.h"
 #include "NativeImageAccess.h"
 #include "NativeGameTimeReader.h"
@@ -95,6 +96,8 @@ namespace mta::game_de
                 BeginApplicationObservation,
                 BeginStartupObservation,
                 BeginConstructorPreparation,
+                BeginSessionPreparation,
+                ReadSessionPreparation,
                 Submit,
                 Renew,
                 Read,
@@ -122,6 +125,15 @@ namespace mta::game_de
             }
             bool EndClock(std::uint64_t selected = 0) noexcept
             {
+                if (sessionGeneration)
+                {
+                    if (selected && selected != sessionGeneration)
+                        return false;
+                    if (!preparedSession.End([this]() noexcept { return nativeClock.End(sessionGeneration); }))
+                        return false;
+                    sessionGeneration = 0;
+                    return true;
+                }
                 if (moveAnimWorkloadAttemptPending && !moveAnimWorkloadActive && !moveAnimWorkloadGeneration)
                 {
                     MoveAnimWorkloadStateV1 refused;
@@ -172,7 +184,8 @@ namespace mta::game_de
                             result = Status::InvalidArgument;
                             break;
                         }
-                        if (current->nativeMovement.IsBound() || current->nativeClock.IsRetained() || current->moveAnimWorkloadAttemptPending)
+                        if (current->nativeMovement.IsBound() || current->nativeClock.IsRetained() || current->sessionGeneration ||
+                            current->moveAnimWorkloadAttemptPending)
                         {
                             result = Status::Unsupported;
                             break;
@@ -440,7 +453,7 @@ namespace mta::game_de
                 return result;
             }
             static Status ClockService(IGameAdapter* adapter, ClockAction action, const ClockServiceRequestV1* request, const ClockCommandV1* command,
-                                       std::uint64_t generation, ClockServiceStateV1* output) noexcept
+                                       std::uint64_t generation, ClockServiceStateV1* output, SessionPreparationStateV1* session = nullptr) noexcept
             {
                 // The same retained-adapter registry prevents optional service
                 // calls from borrowing an arbitrary or already released object.
@@ -463,7 +476,7 @@ namespace mta::game_de
                     switch (action)
                     {
                         case ClockAction::Begin:
-                            if (current->nativeMovement.IsBound() || current->nativeClock.IsRetained())
+                            if (current->sessionGeneration || current->nativeMovement.IsBound() || current->nativeClock.IsRetained())
                                 break;
                             current->moveAnimWorkloadConfigured = false;
                             current->applicationObservationMode.store(false);
@@ -474,6 +487,7 @@ namespace mta::game_de
                         case ClockAction::BeginApplicationObservation:
                         case ClockAction::BeginStartupObservation:
                         case ClockAction::BeginConstructorPreparation:
+                        case ClockAction::BeginSessionPreparation:
                         {
                             if (!NativeClockService::ValidateRequest(*request) || output->size != sizeof(*output) || output->version != ClockServiceVersionV1 ||
                                 output->reserved[0] || output->reserved[1])
@@ -481,7 +495,7 @@ namespace mta::game_de
                                 result = Status::InvalidArgument;
                                 break;
                             }
-                            if (current->nativeMovement.IsBound() || current->nativeClock.IsRetained())
+                            if (current->sessionGeneration || current->nativeMovement.IsBound() || current->nativeClock.IsRetained())
                                 break;
                             current->moveAnimWorkloadConfigured = false;
                             // Reset only after the prior callback/context is
@@ -493,12 +507,16 @@ namespace mta::game_de
                             ClockServiceStateV1 next;
                             if (action == ClockAction::BeginConstructorPreparation)
                                 completed = current->nativeClock.BeginGameConstructorFrames(*request, next, &ConstructorPrepared, current);
+                            else if (action == ClockAction::BeginSessionPreparation)
+                                completed = current->nativeClock.BeginGameSessionFrames(*request, next, current->preparedSession);
                             else
                                 completed = current->nativeClock.BeginApplicationFrames(*request, next, &ObserveApplicationFrame, current);
                             if (next.generation)
                             {
                                 if (action == ClockAction::BeginConstructorPreparation)
                                     current->constructorPreparationGeneration.store(next.generation);
+                                else if (action == ClockAction::BeginSessionPreparation)
+                                    current->sessionGeneration = next.generation;
                                 else
                                 {
                                     std::uint64_t unbound = 0;
@@ -506,6 +524,26 @@ namespace mta::game_de
                                 }
                                 *output = next;
                             }
+                            break;
+                        }
+                        case ClockAction::ReadSessionPreparation:
+                        {
+                            if (!session || session->size != sizeof(*session) || session->version != SessionPreparationVersionV1 ||
+                                (current->sessionGeneration && current->sessionGeneration != generation))
+                            {
+                                result = Status::InvalidArgument;
+                                break;
+                            }
+                            for (auto value : session->reserved)
+                                if (value)
+                                    result = Status::InvalidArgument;
+                            if (result == Status::InvalidArgument)
+                                break;
+                            ClockServiceStateV1 state;
+                            completed = current->sessionGeneration && current->nativeClock.Read(state) && state.generation == generation && state.bound &&
+                                        state.active && !state.stopping && current->preparedSession.Read(generation, *session);
+                            if (!completed)
+                                result = Status::NotInitialized;
                             break;
                         }
                         case ClockAction::Submit:
@@ -521,7 +559,7 @@ namespace mta::game_de
                             completed = current->EndClock(generation);
                             break;
                     }
-                    if (result != Status::InvalidArgument)
+                    if (result == Status::Ok)
                         result = completed ? Status::Ok : Status::Unsupported;
                     break;
                 }
@@ -947,6 +985,7 @@ namespace mta::game_de
                     }
                     nextController.Reset();
                 }
+                preparedSession.PlayerSamples().Clear();
                 controller = nextController;
                 scriptOwnsObservation = false;
                 latest = observation;
@@ -1440,6 +1479,8 @@ namespace mta::game_de
                 scriptSequence = sample.sequence;
                 scriptTimestamp = sample.sampleAtMs;
                 scriptModel = sample.modelId;
+                if (scriptOwnsObservation)
+                    preparedSession.PlayerSamples().Publish(sample);
                 return Status::Ok;
             }
 
@@ -1470,6 +1511,7 @@ namespace mta::game_de
             void ClearObservation() noexcept
             {
                 controller.Reset();
+                preparedSession.PlayerSamples().Clear();
                 latest = {};
                 hasObservation = false;
                 scriptOwnsObservation = false;
@@ -1533,6 +1575,8 @@ namespace mta::game_de
             NativeMovementInput        nativeMovement;
             NativePadUpdateControl     nativePadUpdate;
             NativeClockService         nativeClock;
+            CGamePreparedSessionDE     preparedSession;
+            std::uint64_t              sessionGeneration = 0;
             NativeMoveAnimWorkload     moveAnimWorkload;
             bool                       moveAnimWorkloadConfigured = false, moveAnimWorkloadActive = false, moveAnimWorkloadAttemptPending = false;
             std::uint64_t              moveAnimWorkloadGeneration = 0;
@@ -2286,6 +2330,22 @@ namespace mta::game_de
         if (version != ConstructorPreparationVersionV1 || !adapter || !generation || !output)
             return Status::InvalidArgument;
         return GameAdapter::ReadConstructorPreparation(adapter, generation, output);
+    }
+
+    extern "C" Status BeginGameSessionPreparationV1(std::uint32_t version, IGameAdapter* adapter, const ClockServiceRequestV1* request,
+                                                    ClockServiceStateV1* output) noexcept
+    {
+        if (version != SessionPreparationVersionV1 || !adapter || !request || !output)
+            return Status::InvalidArgument;
+        return GameAdapter::ClockService(adapter, GameAdapter::ClockAction::BeginSessionPreparation, request, nullptr, 0, output);
+    }
+
+    extern "C" Status ReadGameSessionPreparationV1(std::uint32_t version, IGameAdapter* adapter, std::uint64_t generation,
+                                                   SessionPreparationStateV1* output) noexcept
+    {
+        if (version != SessionPreparationVersionV1 || !adapter || !generation || !output)
+            return Status::InvalidArgument;
+        return GameAdapter::ClockService(adapter, GameAdapter::ClockAction::ReadSessionPreparation, nullptr, nullptr, generation, nullptr, output);
     }
 
     extern "C" Status SubmitGameClockCommandV1(std::uint32_t version, IGameAdapter* adapter, const ClockCommandV1* command) noexcept

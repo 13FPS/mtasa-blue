@@ -35,11 +35,12 @@
         headMatrix.up = {0.0f, 0.0f, 1.0f};
         Check(player->GetBoneRwMatrix(BONE_HEAD) == &headMatrix, "player bone matrix lookup returns the current mapped HAnim matrix");
         CVector headPosition;
-        Check(static_cast<CEntity*>(player)->GetBonePosition(BONE_HEAD, headPosition) && headPosition.fX == 1.0f && headPosition.fY == 2.0f &&
+        auto* playerComposition = dynamic_cast<CPlayerPedCompositionDE*>(player);
+        Check(playerComposition && playerComposition->GetBonePosition(BONE_HEAD, headPosition) && headPosition.fX == 1.0f && headPosition.fY == 2.0f &&
                   headPosition.fZ == 3.0f,
               "entity bone position reads the mapped HAnim translation");
         CVector untouchedPosition(7.0f, 8.0f, 9.0f);
-        Check(!static_cast<CEntity*>(player)->GetBonePosition(BONE_LEFTBREAST, untouchedPosition) && untouchedPosition.fX == 7.0f &&
+        Check(!playerComposition->GetBonePosition(BONE_LEFTBREAST, untouchedPosition) && untouchedPosition.fX == 7.0f &&
                   untouchedPosition.fY == 8.0f && untouchedPosition.fZ == 9.0f && !player->GetBoneRwMatrix(BONE_LEFTBREAST),
               "a missing player bone preserves outputs and has no raw matrix");
         CMatrix boneMatrix;

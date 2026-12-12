@@ -11,6 +11,7 @@
 
 #include "StdInc.h"
 #include "CPadSA.h"
+#include <CPadFeedbackPolicy.h>
 
 CControllerState* CPadSA::GetCurrentControllerState(CControllerState* ControllerState)
 {
@@ -69,9 +70,8 @@ void CPadSA::Clear()
 
 void CPadSA::SetHornHistoryValue(bool value)
 {
-    internalInterface->iCurrHornHistory++;
-    if (internalInterface->iCurrHornHistory >= MAX_HORN_HISTORY)
-        internalInterface->iCurrHornHistory = 0;
+    static_assert(MAX_HORN_HISTORY == MtaGame::PadFeedback::HornSlots);
+    internalInterface->iCurrHornHistory = MtaGame::PadFeedback::NextHornSlot(internalInterface->iCurrHornHistory);
     internalInterface->bHornHistory[internalInterface->iCurrHornHistory] = value;
 }
 

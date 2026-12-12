@@ -17,6 +17,17 @@ namespace mta::game_de
     class CClockDE;
     using ConstructorReadyHandler = void (*)(NativeGameTimingAccess&, CClockDE&, const NativeApplicationFrame&, void*);
     using GameTimingHandler = void (*)(NativeGameTimingAccess&, void*);
+    // The loaded owner supplies its own clock and epoch on the engine thread.
+    // A producer cannot select another clock or recover a native object here.
+    class GameSessionFrameSink
+    {
+    public:
+        virtual void OnSessionFrame(NativeGameTimingAccess&, CClockDE&, std::uint64_t) noexcept = 0;
+
+    protected:
+        ~GameSessionFrameSink() = default;
+    };
+
     // The producer owns requests, while the natural clock continuation owns
     // every SDK call and native restoration. Pending cleanup keeps this owner
     // alive; no partial CGame interface is advertised by this service.
@@ -40,6 +51,7 @@ namespace mta::game_de
         // The existing exported V1 clock path stays clock-only.
         bool BeginGameTiming(const ClockServiceRequestV1& request, ClockServiceStateV1& state, GameTimingHandler handler = nullptr,
                              void* context = nullptr) noexcept;
+        bool BeginGameSessionFrames(const ClockServiceRequestV1& request, ClockServiceStateV1& state, GameSessionFrameSink& sink) noexcept;
         // Reuse the native transaction/retirement owner for application-frame
         // observation without installing gameplay-only clock or timer hooks.
         // This internal mode cannot submit clock commands or grant writes.

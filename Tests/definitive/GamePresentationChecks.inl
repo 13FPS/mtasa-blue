@@ -158,6 +158,7 @@
                           Refused([&] { preferences.IsWideScreenEnabled(); }) && Refused([&] { sound.PauseAllSound(false); }),
                       "closed publication was silently renewed by a matching owner");
             }
+            for (const bool replaceStock : {true, false})
             {
                 // Use the real session consumer and product lifetime. The test
                 // supplies only the host-owned profile, presentation, sound and
@@ -177,7 +178,19 @@
                         return Assemble(graph, activeClock, samples, observation, profile, nullptr, transition, sounds);
                     }
                 };
-                auto     native = std::make_unique<CompleteAccess>();
+                struct LoadedOwner final : CompleteAccess
+                {
+                    std::array<std::uintptr_t, 8> bank{};
+                    std::array<unsigned char, 3>  models{};
+                    ClockResult                   ReadModelBankEntry(std::uint32_t model, NativeModelBankReader::Value& row) noexcept override
+                    {
+                        if (model != 0 && model != 7)
+                            return ClockResult::InvalidArgument;
+                        row = {model, reinterpret_cast<std::uintptr_t>(&bank[model]), bank[model]};
+                        return ClockResult::Ok;
+                    }
+                };
+                auto     native = std::make_unique<LoadedOwner>();
                 CClockDE activeClock(*native);
                 native->current = services;
                 native->current.generation = native->token.ownerGeneration;
@@ -222,7 +235,31 @@
                 candidate.sampleAtMs = GetTickCount64();
                 candidate.localPedHandle = native->value.handle;
                 session.PlayerSamples().Publish(candidate);
+                for (auto index : {0, 7})
+                {
+                    session.OnSessionFrame(*native, activeClock, generation);
+                    Check(session.Read(generation, receipt) && receipt.phase == SessionPreparationPhase::Retained && receipt.playerResult == ClockResult::Ok &&
+                              !session.BorrowGame() && !borrow.lifetime->consumed && !native->acquires,
+                          "a loading stock row consumed or revoked the waiting client");
+                    native->bank[index] = reinterpret_cast<std::uintptr_t>(&native->models[index == 0 ? 0 : 1]);
+                }
+                if (replaceStock)
+                    native->onManagerRead = [&] { native->bank[0] = reinterpret_cast<std::uintptr_t>(&native->models[2]); };
                 session.OnSessionFrame(*native, activeClock, generation);
+                if (replaceStock)
+                {
+                    Check(borrow.lifetime->consumed && !session.BorrowGame() && session.Read(generation, receipt) &&
+                              receipt.phase == SessionPreparationPhase::Revoked && receipt.result == ClockResult::BindingChanged,
+                          "a stock row replaced during construction reached publication");
+                    native->bank[0] = reinterpret_cast<std::uintptr_t>(&native->models[0]);
+                    session.OnSessionFrame(*native, activeClock, generation);
+                    Check(!session.BorrowGame() && !native->acquires && session.OnSessionStopping(generation),
+                          "a revoked stock claim was replayed on the next frame");
+                    native->retained.CloseIssuance();
+                    Check(session.End([&] { return !native->retained.IsRetained(); }) && !native->retained.IsRetained(),
+                          "the failed stock claim blocked producer retirement");
+                    continue;
+                }
                 auto* publishedGame = session.BorrowGame();
                 Check(publishedGame && session.Read(generation, receipt) && receipt.playerResult == ClockResult::Ok && receipt.sampleSequence == 1 &&
                           publishedGame->GetClock() == &activeClock && publishedGame->GetPools() && publishedGame->GetCamera() &&

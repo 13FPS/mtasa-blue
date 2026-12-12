@@ -107,6 +107,19 @@ namespace mta::game_de
         if (receipt.playerResult != ClockResult::Ok || closing.load())
             return;
 
+        // The script can identify a player before the model bank has both
+        // stock entries. Wait only before starting the one-shot client. Any
+        // failure after Start may already own the presentation claim.
+        CLocalPlayerSelectionDE::StockModels models;
+        const auto                           modelStatus = reader.CheckStockModels(&models);
+        if (modelStatus == ClockResult::NotInitialized)
+            return;
+        if (modelStatus != ClockResult::Ok)
+        {
+            receipt.result = modelStatus;
+            return;
+        }
+
         receipt.result = client->Start(*graph, current, samples, observation);
         if (receipt.result != ClockResult::Ok)
             return;
@@ -119,6 +132,18 @@ namespace mta::game_de
             receipt.result = reader.Observe(confirmed);
         if (receipt.result != ClockResult::Ok)
             return;
+        // A constructor can enter streaming and replace a model even when
+        // the player and service graph have not changed. Do not retain the
+        // observed addresses beyond this callback.
+        CLocalPlayerSelectionDE::StockModels confirmedModels;
+        receipt.result = reader.CheckStockModels(&confirmedModels);
+        if (receipt.result != ClockResult::Ok)
+            return;
+        if (!(models == confirmedModels))
+        {
+            receipt.result = ClockResult::BindingChanged;
+            return;
+        }
         auto* game = client->Current();
         if (!game || closing.load() || !CLocalPlayerSelectionDE::SameActor(observation, confirmed))
         {

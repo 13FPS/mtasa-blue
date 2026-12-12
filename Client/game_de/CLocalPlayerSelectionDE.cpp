@@ -60,7 +60,7 @@ namespace mta::game_de
         return Select(output, frontend, ordinal);
     }
 
-    ClockResult CLocalPlayerSelectionDE::Reader::CheckStockModels() const noexcept
+    ClockResult CLocalPlayerSelectionDE::Reader::CheckStockModels(StockModels* output) const noexcept
     {
         // Stock skin selection needs two distinct native model-bank entries.
         // Bookend both opaque slot reads in this same callback so a missing,
@@ -83,14 +83,16 @@ namespace mta::game_de
         { return entry.modelIndex == expectedIndex && entry.slotAddress != 0; };
         if (!validEntry(firstZero, 0) || !validEntry(firstSeven, 7) || !validEntry(lastZero, 0) || !validEntry(lastSeven, 7))
             return ClockResult::BindingChanged;
-        if (!firstZero.nativeModelInfo || !firstSeven.nativeModelInfo || !lastZero.nativeModelInfo || !lastSeven.nativeModelInfo)
-            return ClockResult::NotInitialized;
-
-        const auto sameEntry = [](const NativeModelBankReader::Value& first, const NativeModelBankReader::Value& second) noexcept
-        { return first.modelIndex == second.modelIndex && first.slotAddress == second.slotAddress && first.nativeModelInfo == second.nativeModelInfo; };
-        if (!sameEntry(firstZero, lastZero) || !sameEntry(firstSeven, lastSeven) || firstZero.slotAddress == firstSeven.slotAddress ||
-            firstZero.nativeModelInfo == firstSeven.nativeModelInfo)
+        const StockModels first{firstZero.slotAddress, firstZero.nativeModelInfo, firstSeven.slotAddress, firstSeven.nativeModelInfo};
+        const StockModels last{lastZero.slotAddress, lastZero.nativeModelInfo, lastSeven.slotAddress, lastSeven.nativeModelInfo};
+        if (!(first == last) || first.cjSlot == first.skin7Slot)
             return ClockResult::BindingChanged;
+        if (!first.cjModel || !first.skin7Model)
+            return ClockResult::NotInitialized;
+        if (first.cjModel == first.skin7Model)
+            return ClockResult::BindingChanged;
+        if (output)
+            *output = first;
         return ClockResult::Ok;
     }
 

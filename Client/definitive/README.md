@@ -71,8 +71,10 @@ before releasing the pool. The controlled spawn test uses this path with the
 production SDK wrappers and a test owner.
 
 The client must construct the game on the admitted Core producer inside the
-native frame. It checks both stock model slots before consuming Core's lease
-and resolves the CJ and skin 7 wrappers before publication. The camera and
+native frame. While either stock slot is empty, the adapter waits for another
+frame without consuming Core's lease. Once both are available, it resolves
+the CJ and skin 7 wrappers and checks that both slots and model identities
+survived construction. A changed row revokes the session. The camera and
 Deathmatch share one pool. The adapter checks the current actor and retained
 services before returning the borrowed game. A frontend restart or a different
 actor on a subsequent frame revokes the game. Core still requires native input

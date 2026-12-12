@@ -28,6 +28,17 @@ namespace mta::game_de
             std::uint32_t              frontendGeneration{}, sampleSequence{};
         };
 
+        // These opaque bank identities apply only within a single engine
+        // callback. They cannot establish model lifetime across frames.
+        struct StockModels
+        {
+            std::uintptr_t cjSlot{}, cjModel{}, skin7Slot{}, skin7Model{};
+            bool           operator==(const StockModels& other) const noexcept
+            {
+                return cjSlot == other.cjSlot && cjModel == other.cjModel && skin7Slot == other.skin7Slot && skin7Model == other.skin7Model;
+            }
+        };
+
         static bool SameActor(const Observation& first, const Observation& second) noexcept;
 
         void Publish(const DefinitiveLocalPlayer::SampleV1& sample) noexcept;
@@ -46,7 +57,7 @@ namespace mta::game_de
             ClockResult Read(std::uint32_t& handle) const noexcept override;
             ClockResult Select(std::uint32_t& handle, std::uint32_t& frontend, std::uint32_t& sequence) const noexcept;
             ClockResult Observe(Observation& output) const noexcept;
-            ClockResult CheckStockModels() const noexcept;
+            ClockResult CheckStockModels(StockModels* output = nullptr) const noexcept;
 
         private:
             const CLocalPlayerSelectionDE& samples;

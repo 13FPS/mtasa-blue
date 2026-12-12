@@ -36,11 +36,6 @@ namespace mta::game_de
                 auto* manager = dynamic_cast<CAESoundManager*>(&graph.Issuer());
                 if (!transition || !manager)
                     return ClockResult::NotInitialized;
-                // The native model directory can still be loading. Do not
-                // spend the presenter's one client claim on absent stock slots.
-                const auto models = CLocalPlayerSelectionDE::Reader(samples, graph.Issuer(), actor.frontendGeneration).CheckStockModels();
-                if (models != ClockResult::Ok)
-                    return models;
                 if (timing.Bind() != Status::Ok || streaming.Bind() != Status::Ok || state.Bind() != Status::Ok)
                     return ClockResult::UnsupportedBuild;
                 try

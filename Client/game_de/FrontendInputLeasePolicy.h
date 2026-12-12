@@ -49,8 +49,13 @@ namespace mta::game_de
                 Revoke(FrontendInputLeaseReason::NonNeutral);
                 return false;
             }
-            if (!Check(now, focused, true) || now > (std::numeric_limits<std::uint64_t>::max)() - FrontendInputLeaseLifetimeMsV1)
+            if (!Check(now, focused, true))
                 return false;
+            if (now > (std::numeric_limits<std::uint64_t>::max)() - FrontendInputLeaseLifetimeMsV1)
+            {
+                Revoke(FrontendInputLeaseReason::InvalidState);
+                return false;
+            }
             auto expires = deadline.load(std::memory_order_acquire);
             do
             {

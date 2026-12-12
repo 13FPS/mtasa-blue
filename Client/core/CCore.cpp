@@ -64,6 +64,7 @@
 #include "DefinitivePersistentFrontend.h"
 #include "FrontendCursorLeaseOwner.h"
 #include "NetworkModuleStartup.h"
+#include "DefinitiveGameSdkRead.h"
 #include <core/CStreamingMemorySettings.h>
 #include <type_traits>
 
@@ -4869,8 +4870,17 @@ void CCore::EnableChatInput(char* szCommand, DWORD dwColor)
 {
     if (m_pLocalGUI)
     {
-        if (m_pGame->GetSystemState() == SystemState::GS_PLAYING_GAME && m_pModManager->IsLoaded() && !IsOfflineMod() && !m_pGame->IsAtMenu() &&
-            !m_pLocalGUI->GetMainMenu()->IsVisible() && !m_pLocalGUI->GetConsole()->IsVisible() && !m_pLocalGUI->IsChatBoxInputEnabled())
+        if (!m_pGame)
+            return;
+        const auto gameState = DefinitiveGameSdkRead::TryRead<SystemState::Enum>([this] { return m_pGame->GetSystemState(); });
+        if (!gameState || *gameState != SystemState::GS_PLAYING_GAME)
+            return;
+        if (!m_pModManager->IsLoaded() || IsOfflineMod())
+            return;
+        const auto atMenu = DefinitiveGameSdkRead::TryRead<bool>([this] { return m_pGame->IsAtMenu(); });
+        if (!atMenu || *atMenu)
+            return;
+        if (!m_pLocalGUI->GetMainMenu()->IsVisible() && !m_pLocalGUI->GetConsole()->IsVisible() && !m_pLocalGUI->IsChatBoxInputEnabled())
         {
             CChat* pChat = m_pLocalGUI->GetChat();
             pChat->SetCommand(szCommand);
@@ -5172,10 +5182,9 @@ void CCore::ErrorMessageBoxCallBack(void* pData, uint uiButton)
 {
     CCore::GetSingleton().GetLocalGUI()->GetMainMenu()->GetQuestionWindow()->Reset();
 
-    SString* pstrTroubleLink = (SString*)pData;
+    SString* pstrTroubleLink = static_cast<SString*>(pData);
     if (uiButton == 1)
     {
-        uint uiErrorCode = (uint)pData;
         BrowseToSolution(*pstrTroubleLink, EXIT_GAME_FIRST);
     }
     delete pstrTroubleLink;
@@ -5761,7 +5770,12 @@ void CCore::DoPostFramePulse()
     }
 
     // This is the first frame in the menu?
-    if (m_pGame->GetSystemState() == SystemState::GS_FRONTEND)
+    // A missing game interface or unmapped DE state supplies no menu
+    // evidence. Skip only menu-specific work; other Core pulses still run.
+    std::optional<SystemState::Enum> gameState;
+    if (m_pGame)
+        gameState = DefinitiveGameSdkRead::TryRead<SystemState::Enum>([this] { return m_pGame->GetSystemState(); });
+    if (gameState && *gameState == SystemState::GS_FRONTEND)
     {
         if (m_menuFrame < 255)
             ++m_menuFrame;
@@ -5790,7 +5804,7 @@ void CCore::DoPostFramePulse()
             HandleCrashDumpEncryption();
         }
 
-        if (m_menuFrame >= 5 && !m_isNetworkReady && m_pNet->IsReady())
+        if (m_menuFrame >= 5 && !m_isNetworkReady && m_pNet && m_pNet->IsReady())
         {
             m_isNetworkReady = true;
 

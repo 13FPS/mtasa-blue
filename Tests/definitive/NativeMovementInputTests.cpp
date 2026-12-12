@@ -589,6 +589,21 @@ namespace
         Check(frontend.Begin(1, 77, 1000, true, neutral) && !frontend.Renew(1, 77, 1001, true, movement) &&
                   frontend.Read().reason == static_cast<std::uint32_t>(FrontendInputLeaseReason::NonNeutral),
               "movement lease support does not relax the existing frontend's exact-neutral authority");
+        FrontendInputLeasePolicy frontendOverflowAdmission;
+        Check(!frontendOverflowAdmission.Begin(1, 77, UINT64_MAX - 499, true, neutral) && !frontendOverflowAdmission.Read().generation &&
+                  frontendOverflowAdmission.Begin(1, 77, UINT64_MAX - 500, true, neutral),
+              "frontend admission rejects overflow and accepts the exact nonoverflowing deadline boundary");
+        Check(frontendOverflowAdmission.Check(UINT64_MAX - 1, true) && !frontendOverflowAdmission.Check(UINT64_MAX, true) &&
+                  frontendOverflowAdmission.Read().reason == static_cast<std::uint32_t>(FrontendInputLeaseReason::Expired),
+              "frontend deadline remains exclusive at the maximum representable timestamp");
+        FrontendInputLeasePolicy frontendOverflowRenewal;
+        Check(frontendOverflowRenewal.Begin(1, 77, UINT64_MAX - 500, true, neutral) && !frontendOverflowRenewal.Renew(1, 77, UINT64_MAX - 499, true, neutral) &&
+                  frontendOverflowRenewal.Read().reason == static_cast<std::uint32_t>(FrontendInputLeaseReason::InvalidState),
+              "overflowing frontend renewal permanently revokes the live lease as invalid state");
+        Check(frontendOverflowRenewal.Revoked() && !frontendOverflowRenewal.Check(UINT64_MAX - 499, true) &&
+                  !frontendOverflowRenewal.Renew(1, 77, UINT64_MAX - 499, true, neutral) &&
+                  frontendOverflowRenewal.Read().reason == static_cast<std::uint32_t>(FrontendInputLeaseReason::InvalidState),
+              "neither callback checks nor another renewal can revive overflow-revoked frontend input");
     }
 
     CControllerState     localExpectedCurrent, localExpectedPrevious;

@@ -20,7 +20,8 @@ namespace mta::game_de
         FocusLost,
         NonNeutral,
         Stopped,
-        NativeFailure
+        NativeFailure,
+        InvalidState
     };
 
     struct FrontendInputLeaseRequestV1
@@ -52,8 +53,9 @@ namespace mta::game_de
     // All calls belong to the initialized adapter's owning producer thread.
     // Begin's output is untouched for invalid requests; a native setup refusal
     // publishes its new generation so Read/End can retire partial ownership.
-    // Renew cannot extend a revoked/expired generation or accept movement. End
-    // can return Unsupported while the same producer must retry actual detach.
+    // Renew cannot extend a revoked/expired generation or accept movement; an
+    // invalid renewal timestamp also revokes the generation. End can return
+    // Unsupported while the same producer must retry actual detach.
     // This optional API never changes IGameAdapter's vtable or capabilities.
 #if defined(_WIN32) && defined(MTA_GAME_DE_EXPORTS)
     #define MTA_FRONTEND_INPUT_LEASE_EXPORT __declspec(dllexport)

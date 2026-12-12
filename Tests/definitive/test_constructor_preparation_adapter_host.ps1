@@ -115,14 +115,16 @@ try {
     $optionalExports=@('BeginGameConstructorPreparationV1','ReadGameConstructorPreparationV1','RenewGameClockServiceV1','ReadGameClockServiceV1','EndGameClockServiceV1','BeginGameSessionPreparationV1','ReadGameSessionPreparationV1')
     # Modes 2 and 3 omit one script sample export each. Mode 9 has no optional
     # exports, mode 10 has samples without frames, mode 11 frames without samples.
+    # Mode 12 has paired observations and no constructor preparation exports.
     $providerPaths=@()
-    for ($mode=1;$mode -le 11;++$mode) {
+    for ($mode=1;$mode -le 12;++$mode) {
         $exports=@($baseExports)
         if ($mode -ne 9) {
             if ($mode -ne 10) { $exports+=@('ReadGameLocalPlayerFrameV1') }
             if ($mode -notin 2,11) { $exports+=@('UpdateGameLocalPlayerSampleV1') }
             if ($mode -notin 3,11) { $exports+=@('ReadGameLocalPlayerSampleV1') }
             for ($index=0;$index -lt $optionalExports.Count;++$index) {
+                if ($mode -eq 12 -and $index -lt 2) { continue }
                 if ($mode -ne ($index+2)) { $exports+=@($optionalExports[$index]) }
             }
         }
@@ -150,8 +152,12 @@ try {
     $record['actualLocalPlayerFrameTested']=$text.Contains('Core local player frame fixture completed')
     $record['actualLocalPlayerCameraTargetTested']=$text.Contains('Core local player camera target fixture completed')
     $record['actualPairedLocalPlayerFrameTested']=$text.Contains('Core paired local player frame fixture completed')
+    if ($text -notmatch 'Passed (\d+) Core prepared player owner checks') { throw 'Prepared player owner check count is absent.' }
+    $record['preparedPlayerChecks']=[int]$Matches[1]
+    $record['actualPreparedPlayerOwnerTested']=$record.preparedPlayerChecks -gt 0 -and $record.sourceHashes.path -contains 'Client/core/DefinitivePreparedPlayer.h'
     $record.success=$record.actualCoreConstructorPreparationOwnerTested -and $record.actualLoadedSessionPreparationTested -and
-        $record.actualLocalPlayerFrameTested -and $record.actualLocalPlayerCameraTargetTested -and $record.actualPairedLocalPlayerFrameTested
+        $record.actualLocalPlayerFrameTested -and $record.actualLocalPlayerCameraTargetTested -and $record.actualPairedLocalPlayerFrameTested -and
+        $record.actualPreparedPlayerOwnerTested
 } catch {
     $record.failure=$_.Exception.Message
     $record.success=$false

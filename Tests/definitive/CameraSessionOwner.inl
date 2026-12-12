@@ -8,6 +8,8 @@ bool              cameraSphereValue{}, cameraWidescreen{};
 float             cameraSphereRadius{};
 CVector           cameraSphereCenter{};
 std::uintptr_t    cameraMainTarget{};
+std::uintptr_t              localPlayerAddress = 1234;
+std::function<void()>       afterCameraJumpCut;
 NativeWorldEntity lastCameraEntity{};
 eCamMode          lastCameraMode = MODE_NONE;
 int               lastCameraSwitchStyle = -1;
@@ -105,7 +107,12 @@ ClockResult RestoreCameraWithJumpCut() noexcept override
 {
     const auto admitted = CheckCameraSessionGeneration(current.generation);
     if (admitted == ClockResult::Ok)
+    {
         ++cameraJumpCutRestores;
+        cameraMainTarget = localPlayerAddress;
+        if (auto callback = std::exchange(afterCameraJumpCut, {}))
+            callback();
+    }
     return admitted;
 }
 

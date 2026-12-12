@@ -33,6 +33,7 @@
     #include "DefinitiveFrontendStartup.h"
     #include "DefinitiveFrontendClockReference.h"
     #include "DefinitiveFrontendRuntime.h"
+    #include "DefinitivePreparedPlayer.h"
     #include "DefinitiveLocalInputRuntime.h"
     #include "DefinitiveStartupGameTime.h"
 #endif
@@ -344,6 +345,14 @@ CORE_API DefinitiveFrontendRuntime::Status MTA_ReadDEFrontendRuntimeLocalPlayerV
                                                                                   DefinitiveLocalPlayer::SampleV1* output)
 {
     return DefinitiveFrontendRuntime::ReadLocalPlayerOwner(handle, generation, output);
+}
+
+// Explicit opt-in on the completed runtime owner. Menu startup and ordinary
+// player publication must never trigger constructor work or clock admission.
+CORE_API DefinitivePreparedPlayer::Status MTA_StepDEFrontendRuntimePreparedPlayerV1(void* handle, const DefinitivePreparedPlayer::RequestV1* request,
+                                                                                    DefinitivePreparedPlayer::StateV1* output)
+{
+    return DefinitivePreparedPlayer::StepOwner(handle, request, output);
 }
 
 CORE_API DefinitiveFrontendRuntime::Status MTA_PulseDEFrontendRuntime(void* handle)

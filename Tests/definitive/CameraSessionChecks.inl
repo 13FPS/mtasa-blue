@@ -21,13 +21,47 @@
 
         const auto restoresBefore = owner.cameraRestores;
         const auto jumpCutsBefore = owner.cameraJumpCutRestores;
+        const auto selectedPlayer = owner.localPlayerAddress;
+        const auto priorMainTarget = owner.cameraMainTarget;
+        const auto readsBeforeCut = owner.cameraMainTargetReads;
         inheritedCamera.Restore();
         inheritedCamera.RestoreWithJumpCut();
-        Check(owner.cameraRestores == restoresBefore + 1 && owner.cameraJumpCutRestores == jumpCutsBefore + 1,
+        Check(owner.cameraRestores == restoresBefore + 1 && owner.cameraJumpCutRestores == jumpCutsBefore + 1 && owner.cameraMainTarget == selectedPlayer &&
+                  owner.cameraMainTargetReads == readsBeforeCut + 2,
               "camera restore paths were conflated or retried");
 
+        owner.localPlayerAddress = 0;
+        Check(Refused([&] { inheritedCamera.RestoreWithJumpCut(); }) && owner.cameraJumpCutRestores == jumpCutsBefore + 1,
+              "jump cut entered without a selected local player");
+        owner.localPlayerAddress = selectedPlayer;
+        owner.cameraSessionStatus = ClockResult::Busy;
+        Check(Refused([&] { inheritedCamera.RestoreWithJumpCut(); }) && owner.cameraJumpCutRestores == jumpCutsBefore + 1,
+              "jump cut entered with no way to confirm its main target");
+        owner.cameraSessionStatus = ClockResult::Ok;
+        owner.duringCameraSession = [&] { ++owner.localPlayerAddress; };
+        Check(Refused([&] { inheritedCamera.RestoreWithJumpCut(); }) && owner.cameraJumpCutRestores == jumpCutsBefore + 1,
+              "jump cut followed a different player selected during target preflight");
+        owner.localPlayerAddress = selectedPlayer;
+        owner.afterCameraJumpCut = [&] { owner.cameraMainTarget = 0; };
+        Check(Refused([&] { inheritedCamera.RestoreWithJumpCut(); }) && owner.cameraJumpCutRestores == jumpCutsBefore + 2 && !owner.cameraMainTarget,
+              "an acknowledged jump cut with no target was accepted or replayed");
+        owner.afterCameraJumpCut = [&] { ++owner.localPlayerAddress; };
+        Check(Refused([&] { inheritedCamera.RestoreWithJumpCut(); }) && owner.cameraJumpCutRestores == jumpCutsBefore + 3 &&
+                  owner.cameraMainTarget == selectedPlayer,
+              "the previous target was accepted after the local player changed during jump cut");
+        owner.localPlayerAddress = selectedPlayer;
+        owner.afterCameraJumpCut = [&] { owner.cameraSessionStatus = ClockResult::Busy; };
+        Check(Refused([&] { inheritedCamera.RestoreWithJumpCut(); }) && owner.cameraJumpCutRestores == jumpCutsBefore + 4,
+              "a refused readback was treated as successful focus or retried the jump cut");
+        owner.cameraSessionStatus = ClockResult::Ok;
+        ++owner.localPlayerAddress;
+        inheritedCamera.RestoreWithJumpCut();
+        Check(owner.cameraMainTarget == owner.localPlayerAddress && owner.cameraJumpCutRestores == jumpCutsBefore + 5 &&
+                  owner.cameraRestores == restoresBefore + 1,
+              "a later explicit jump cut reused the previous player or issued an ordinary restore");
+        owner.localPlayerAddress = selectedPlayer;
+
         const auto mainTargetReadsBefore = owner.cameraMainTargetReads;
-        const auto priorMainTarget = owner.cameraMainTarget;
         owner.cameraMainTarget = 0;
         Check(inheritedCamera.GetTargetEntity() == nullptr && owner.cameraMainTargetReads == mainTargetReadsBefore + 2,
               "null main camera target was not confirmed through its registered identity reader");

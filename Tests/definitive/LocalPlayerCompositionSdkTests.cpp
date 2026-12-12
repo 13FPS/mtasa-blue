@@ -32,6 +32,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <optional>
 #include <stdexcept>
@@ -986,8 +987,57 @@ namespace
     // Share the controlled player service callbacks with the integrated owner fixture.
     struct SpawnOwner : local_player_owner_fixture::PlayerServicesAccess<Owner>
     {
+        using Services = local_player_owner_fixture::PlayerServicesAccess<Owner>;
+        using Transform = NativePedTransformReader::Value;
         bool        stockPlayer = true, skinLoaded = true, wrongStreamingRow{};
         ClockResult streamingResult = ClockResult::Ok;
+        bool                            skipMatrix{};
+        std::function<void(Transform&)> onTransform;
+        std::function<void()>           afterCollisionReset;
+
+        ClockResult SetReferencedPedMatrix(const NativePedReferenceToken& selected, const CMatrix& matrix, bool& committed) noexcept override
+        {
+            if (!skipMatrix)
+                return Services::SetReferencedPedMatrix(selected, matrix, committed);
+            committed = false;
+            return Admit(selected);
+        }
+
+        ClockResult ReadReferencedPedTransform(const NativePedReferenceToken& selected, Transform& output) noexcept override
+        {
+            const auto result = Services::ReadReferencedPedTransform(selected, output);
+            if (result == ClockResult::Ok && onTransform)
+            {
+                auto callback = std::move(onTransform);
+                callback(output);
+            }
+            return result;
+        }
+
+        ClockResult RecheckPedTransform(const Transform& expected) noexcept override
+        {
+            Transform  current;
+            const auto result = Services::ReadReferencedPedTransform(token, current);
+            if (result != ClockResult::Ok)
+                return result;
+            if (!local_player_owner_fixture::PlayerRegistryAccess<Owner>::SamePoolValue(current.ped, expected.ped) || current.matrix != expected.matrix ||
+                current.positionAddress != expected.positionAddress || std::memcmp(&current.position, &expected.position, sizeof(CVector)) ||
+                std::memcmp(&current.velocity, &expected.velocity, sizeof(CVector)) ||
+                std::memcmp(current.matrixRows.data(), expected.matrixRows.data(), sizeof(CVector) * current.matrixRows.size()))
+                return ClockResult::BindingChanged;
+            return ClockResult::Ok;
+        }
+
+        ClockResult ResetReferencedPedPhysicsCollisionState(const NativePedReferenceToken& selected) noexcept override
+        {
+            const auto result = Services::ResetReferencedPedPhysicsCollisionState(selected);
+            if (result == ClockResult::Ok && afterCollisionReset)
+            {
+                auto callback = std::move(afterCollisionReset);
+                callback();
+            }
+            return result;
+        }
 
         ClockResult ReadModelPlayerPredicate(std::uint32_t model, bool& result) noexcept override
         {

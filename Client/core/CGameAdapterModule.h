@@ -93,6 +93,8 @@ public:
     bool                 ReadNativeSessionPreparation(std::uint64_t generation, mta::game_de::SessionPreparationStateV1& state);
     bool                 ReadNativeLocalPlayerFrame(std::uint64_t generation, mta::game_de::LocalPlayerFrameV1& state);
     bool                 ReadNativeLocalPlayerFrame(std::uint64_t generation, mta::game_de::LocalPlayerFrameV1& state, DefinitiveLocalPlayer::SampleV1& script);
+    bool                 CanObservePreparedPlayer(bool prepare) const noexcept;
+    bool                 NativeClockPending() const noexcept { return m_clockAttemptPending; }
     bool                 HasGameTimeService() const noexcept;
     mta::game_de::Status ReadGameTimeState(mta::game_de::GameTimeStateV1& state) noexcept;
     mta::game_de::Status ReadFrontendAdmission(mta::game_de::FrontendAdmissionStateV1& state) noexcept;

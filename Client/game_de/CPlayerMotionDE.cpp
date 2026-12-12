@@ -32,6 +32,54 @@ namespace mta::game_de
             return native.matrix && SameVectorBits(native.matrixRows[0], expected.vRight) && SameVectorBits(native.matrixRows[1], expected.vFront) &&
                    SameVectorBits(native.matrixRows[2], expected.vUp) && SameVectorBits(native.matrixRows[3], expected.vPos);
         }
+
+        enum class PlacementPhase
+        {
+            Matrix,
+            PhysicsRepair
+        };
+
+        template <class Operation>
+        ClockResult VerifyPlacement(NativeGameTimingAccess& owner, const Operation& operation, const CMatrix& requested, bool committed,
+                                    PlacementPhase phase) noexcept
+        {
+            // Read raw values. Calling SDK getters here could start another
+            // repair or replace the position remembered at the commit point.
+            NativePedTransformReader::Value current;
+            auto                            result = owner.ReadReferencedPedTransform(operation.token, current);
+            if (result != ClockResult::Ok || (result = operation.Status()) != ClockResult::Ok)
+                return result;
+            NativePedPoolReader::Value selected;
+            result = owner.ResolvePedReference(operation.token, selected);
+            if (result != ClockResult::Ok || (result = operation.Status()) != ClockResult::Ok)
+                return result;
+            if (selected.handle != current.ped.handle || selected.nativePed != current.ped.nativePed || selected.slot != current.ped.slot ||
+                selected.generation != current.ped.generation || !current.positionAddress)
+                return ClockResult::BindingChanged;
+
+            // Classic SetMatrix may skip an absent matrix. Repair still
+            // places the inline position and clears both physical velocities.
+            if (committed ? !SameMatrixBits(current, requested) : current.matrix != 0)
+                return ClockResult::WriteFailure;
+            if ((committed || phase == PlacementPhase::PhysicsRepair) && !SameVectorBits(current.position, requested.vPos))
+                return ClockResult::WriteFailure;
+            if (phase == PlacementPhase::PhysicsRepair)
+            {
+                const CVector stopped{};
+                if (!SameVectorBits(current.velocity, stopped))
+                    return ClockResult::WriteFailure;
+                CVector angular;
+                result = owner.ReadReferencedPedVelocity(operation.token, NativePedVelocityKind::Angular, angular);
+                if (result != ClockResult::Ok || (result = operation.Status()) != ClockResult::Ok)
+                    return result;
+                if (!SameVectorBits(angular, stopped))
+                    return ClockResult::WriteFailure;
+            }
+            // The token lookup and velocity callback may have changed the
+            // actor's transform even if the client kept the same claim.
+            result = owner.RecheckPedTransform(current);
+            return result == ClockResult::Ok ? operation.Status() : result;
+        }
     }
 
     eEntityStatus CPlayerPedCompositionDE::GetEntityStatus()
@@ -182,14 +230,7 @@ namespace mta::game_de
         if (placementCommitted)
             RememberPhysicsPosition(requested.vPos);
         operation.Check(result, "SetMatrix");
-        if (placementCommitted)
-        {
-            auto&                           transformObservation = operation.Access<NativePedObservationAccess>();
-            NativePedTransformReader::Value readback;
-            operation.Check(transformObservation.ReadReferencedPedTransform(operation.token, readback), "SetMatrix readback");
-            if (!SameMatrixBits(readback, requested))
-                operation.Check(ClockResult::WriteFailure, "SetMatrix readback");
-        }
+        operation.Check(VerifyPlacement(playerOwner, operation, requested, placementCommitted, PlacementPhase::Matrix), "SetMatrix readback");
     }
 
     void CPlayerPedCompositionDE::MatrixConvertFromEulerAngles(float x, float y, float z, int unknown)
@@ -243,6 +284,9 @@ namespace mta::game_de
         if ((result = operation.Status()) != ClockResult::Ok)
             return result;
 
+        result = VerifyPlacement(playerOwner, operation, repairMatrix, placementCommitted, PlacementPhase::Matrix);
+        if (result != ClockResult::Ok)
+            return result;
         auto* placement = operation.TryAccess<NativePedPlacementAccess>();
         if (!placement)
         {
@@ -275,8 +319,8 @@ namespace mta::game_de
             return result;
 
         result = motion->ResetReferencedPedPhysicsCollisionState(operation.token);
-        if (result != ClockResult::Ok)
+        if (result != ClockResult::Ok || (result = operation.Status()) != ClockResult::Ok)
             return result;
-        return operation.Status();
+        return VerifyPlacement(playerOwner, operation, repairMatrix, placementCommitted, PlacementPhase::PhysicsRepair);
     }
 }

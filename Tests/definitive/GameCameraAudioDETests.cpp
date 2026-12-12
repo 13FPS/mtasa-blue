@@ -698,7 +698,7 @@ namespace
         ClockResult ReadLocalPlayerAddress(std::uintptr_t& address) noexcept override
         {
             ++localPedLookups;
-            address = 1234;  // selected actor has no registered SDK wrapper in this host
+            address = localPlayerAddress;  // selected actor has no registered SDK wrapper in this host
             if (retireDuringLookup)
                 ++current.generation;
             return ClockResult::Ok;
@@ -1808,10 +1808,11 @@ int main(int argc, char** argv)
         World activeWorld(prepared);
         CheckSessionWorld(prepared, first, activeWorld, owner);
         Check(bound.GetPools() == &pools, "prepared game lost its pools");
-        Check(bound.GetPedContext() == nullptr && owner.localPedLookups == 2, "local player fallback missed the camera's pool");
+        const auto lookupsBeforeContext = owner.localPedLookups;
+        Check(bound.GetPedContext() == nullptr && owner.localPedLookups == lookupsBeforeContext + 2, "local player fallback missed the camera's pool");
         auto* ped = static_cast<CPed*>(identity);
         bound.OnPedContextChange(ped);
-        Check(bound.GetPedContext() == ped && owner.localPedLookups == 2, "explicit ped context did not use its cache");
+        Check(bound.GetPedContext() == ped && owner.localPedLookups == lookupsBeforeContext + 2, "explicit ped context did not use its cache");
         Check(bound.GetCamera() == &camera && bound.GetAudioEngine() == &audio && bound.GetAESoundManager() == &manager && bound.GetSettings() == &settings,
               "prepared lookup lost provider");
         // A successful SetCurrentArea includes a native readback. Only

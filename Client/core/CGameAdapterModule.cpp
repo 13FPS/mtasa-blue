@@ -1007,6 +1007,16 @@ bool CGameAdapterModule::IsOwnerThread() const noexcept
     return m_adapter && m_ownerThread == GetCurrentThreadId();
 }
 
+bool CGameAdapterModule::CanObservePreparedPlayer(bool prepare) const noexcept
+{
+    // An observation must not consume a presentation client's one-shot
+    // handoff or reset someone else's clock after a tokenless failure.
+    return IsOwnerThread() && !m_clockAttemptPending && !m_moveAnimAttemptPending && !m_localLeaseAttemptPending && !m_presentationAttemptPending &&
+           !m_renderObservation && !m_renderObservationV2 && !m_renderObservationV3 && !m_renderObservationV4 && !m_renderObservationV5 &&
+           !m_renderObservationV6 && m_sessionPreparationBegin && m_sessionPreparationRead && m_localPlayerFrameRead && m_localPlayerRead &&
+           m_localPlayerUpdate && (!prepare || (m_constructorPreparationBegin && m_constructorPreparationRead));
+}
+
 bool CGameAdapterModule::BeginNativeSessionPreparation(const mta::game_de::ClockServiceRequestV1& request, mta::game_de::ClockServiceStateV1& state)
 {
     return BeginPreparation(request, state, true);

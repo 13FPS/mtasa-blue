@@ -9,6 +9,7 @@
 #include "DefinitiveFrontendClockReference.h"
 #include "DefinitivePersistentFrontend.h"
 #include "DefinitiveFrontendRuntime.h"
+#include "DefinitivePreparedPlayer.h"
 #include "DefinitiveFrontendBindingPersistence.h"
 #include "DefinitiveLocalInputRuntime.h"
 #include "DefinitiveStartupGameTime.h"
@@ -27,6 +28,7 @@ namespace DefinitiveFrontendStartup
         const bool                         runtimeMode;
         const std::uint64_t                runtimeGeneration;
         bool                               runtimeStopping = false, runtimeStopped = false;
+        DefinitivePreparedPlayer::Owner    preparedPlayer;
         DefinitiveFrontendRuntime::Failure runtimeFailure = DefinitiveFrontendRuntime::Failure::None;
 
         explicit Controller(bool runtime = false, std::uint64_t generation = 0) : runtimeMode(runtime), runtimeGeneration(generation)
@@ -276,6 +278,18 @@ namespace DefinitiveFrontendStartup
         Status ShutdownRuntime() noexcept
         {
             namespace Runtime = DefinitiveFrontendRuntime;
+            // A host can stop between any two player pulses. Drain its own
+            // clock before releasing runtime services, including a failed
+            // admission without a usable clock token.
+            if (preparedPlayer.Active())
+            {
+                if (!core)
+                    return Status::Busy;
+                runtimeStopping = true;
+                const auto stopped = preparedPlayer.Stop(*this, core->m_DefinitiveAdapter);
+                if (stopped != Status::Ok)
+                    return stopped;
+            }
             // Even a stopped CPU view still borrows Core until Release. Parked
             // session services cannot be destroyed behind that opaque handle.
             if (clockPending || !lastClockRetired || (core && core->m_frontendResources) || !state[LastViewCleanupComplete])
@@ -589,6 +603,15 @@ namespace DefinitiveFrontendStartup
             return result;
         }
 
+        Status StepPlayer(const DefinitivePreparedPlayer::RequestV1& request, DefinitivePreparedPlayer::StateV1& output) noexcept
+        {
+            if (!runtimeMode || request.runtimeGeneration != runtimeGeneration)
+                return Status::InvalidArgument;
+            if (!core || runtimeStopped)
+                return Status::Stopped;
+            return preparedPlayer.Step(*this, core->m_DefinitiveAdapter, request, output);
+        }
+
         Status BeginPresentation(mta::game_de::PresentationPolicyStateV1& output) noexcept
         {
             const auto admitted = CheckClockAdmission();
@@ -653,8 +676,15 @@ namespace DefinitiveFrontendStartup
             auto prepared = Bind();
             if (prepared == Status::Ok)
                 prepared = Pulse();
-            if (prepared != Status::Ok && lastClockRetired && state[Phase] == 2)
-                core->m_frontendStartupAccepting = true;
+            // The preparation pulse can itself start another runtime
+            // workload. Check admission again and do not reopen the direct
+            // frontend path between that pulse and EnterClock.
+            if (prepared == Status::Ok)
+                prepared = CheckClockAdmission();
+            if (prepared == Status::Ok)
+                core->m_frontendStartupAccepting = false;
+            else if (lastClockRetired && state[Phase] == 2)
+                RefreshLocalBorrowGate();
             return prepared;
         }
 
@@ -671,12 +701,7 @@ namespace DefinitiveFrontendStartup
             // its native callback context, without poisoning GUI view state.
             lastClockRetired = true;
             clockPending = false;
-            // A refused Begin may have reset the adapter's native binding.
-            // Keep the next same-Core view's Bind admission tied to the actual
-            // backend rather than a stale successful pre-clock preparation.
-            state[ExactImageBound] =
-                (core->m_DefinitiveAdapter.GetCapabilities() & mta::game_de::NativePadBindingCapabilities) == mta::game_de::NativePadBindingCapabilities;
-            core->m_frontendStartupAccepting = state[Phase] == 2;
+            RefreshLocalBorrowGate();
         }
 
         Status RunClock(const DefinitiveFrontendClockReference::Request& request) noexcept
@@ -1000,6 +1025,19 @@ namespace DefinitiveFrontendStartup
         return Status::Ok;
     }
 
+    Status StepPreparedPlayerOwner(void* handle, const DefinitivePreparedPlayer::RequestV1* request, DefinitivePreparedPlayer::StateV1* output) noexcept
+    {
+        // The script sample exchange can borrow an existing view's lock.
+        // Starting or advancing a new native lease must take its own lock.
+        Operation  operation;
+        const auto status = operation.Validate(handle);
+        if (status != Status::Ok)
+            return status;
+        if (!request || !output)
+            return Status::InvalidArgument;
+        return activeStartup->StepPlayer(*request, *output);
+    }
+
     Status PulseRuntimeOwner(void* handle) noexcept
     {
         Operation  operation;
@@ -1136,6 +1174,14 @@ namespace DefinitiveLocalInputRuntime
     Status DisableOwner(void* handle) noexcept
     {
         return DefinitiveFrontendStartup::StopLocalOwner(handle, true);
+    }
+}
+
+namespace DefinitivePreparedPlayer
+{
+    Status StepOwner(void* handle, const RequestV1* request, StateV1* output) noexcept
+    {
+        return DefinitiveFrontendStartup::StepPreparedPlayerOwner(handle, request, output);
     }
 }
 

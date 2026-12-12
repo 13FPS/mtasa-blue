@@ -4,6 +4,10 @@
  * PURPOSE: Exercise actual Core optional preparation ownership without GTA
  *****************************************************************************/
 #include "../../Client/core/CGameAdapterModule.h"
+#include "ConstructorFixtureStats.h"
+#if !defined(MTA_CONSTRUCTOR_PROVIDER)
+    #include "../../Client/core/DefinitivePreparedPlayer.h"
+#endif
 // The shared weapon policy consumes MTA's existing Windows SDK type names.
 // Admit those real declarations before the policy in this standalone host.
 #include <windows.h>
@@ -18,21 +22,6 @@
 #include <type_traits>
 
 using namespace mta::game_de;
-struct ConstructorFixtureStats
-{
-    std::uint32_t  beforeConfigure = 0, factories = 0, initializes = 0;
-    std::uint32_t  begins = 0, reads = 0, renewals = 0, clockReads = 0, ends = 0, resets = 0, shutdowns = 0, releases = 0;
-    std::uint32_t  badBegin = 0, badRead = 0, completed = 3, registered = 4, flags = 0;
-    std::uint32_t  lastVersion = 0, maximumDuration = 0;
-    std::uintptr_t initializedAdapter = 0, lastAdapter = 0;
-    Status         beginStatus = Status::Ok, readStatus = Status::Ok;
-    bool           allowCleanup = true;
-    std::uint32_t      frameReads = 0;
-    LocalPlayerFrameV1 frame;
-    DefinitiveLocalPlayer::SampleV1 sample;
-    Status                          sampleStatus = Status::Ok;
-    std::uint32_t                   sampleReads = 0, sampleWrites = 0, frameReadsAtSample = 0;
-};
 
 #if defined(MTA_CONSTRUCTOR_PROVIDER)
 // This controlled DLL describes only the optional ABI. Its methods never
@@ -57,7 +46,12 @@ namespace
             ++initializes;
             return Status::Ok;
         }
-        Status Pulse() noexcept override { return Status::Ok; }
+        Status Pulse() noexcept override
+        {
+            if (stats)
+                ++stats->pulses;
+            return Status::Ok;
+        }
         Status Reset() noexcept override
         {
             if (stats)
@@ -86,7 +80,10 @@ namespace
         Status        GetLocalObservation(LocalObservation&) noexcept override { return Status::Unsupported; }
         Status        SubmitControlActions(const ControlActionFrame&) noexcept override { return Status::Unsupported; }
         Status        GetMtaInputState(MtaInputState&) noexcept override { return Status::Unsupported; }
-        Status        BindNativeInput() noexcept override { return Status::Unsupported; }
+        Status        BindNativeInput() noexcept override
+        {
+            return stats && stats->allowInputBinding && producer == GetCurrentThreadId() ? Status::Ok : Status::Unsupported;
+        }
         Status        ReadNativeControllerState(std::uint32_t, NativeControllerState&) noexcept override { return Status::Unsupported; }
         Status        ReadNativeDeviceState(NativeDeviceState&) noexcept override { return Status::Unsupported; }
         Status        BeginNativeMovementTrial() noexcept override { return Status::Unsupported; }
@@ -141,6 +138,10 @@ namespace mta::game_de
         stats->lastVersion = version;
         stats->lastAdapter = reinterpret_cast<std::uintptr_t>(adapter);
         stats->maximumDuration = request->maximumDurationMs;
+        // A refusal before admission leaves the previous clock's final
+        // snapshot readable. It cannot supply a token for the new attempt.
+        if (stats->refuseBeforeToken)
+            return Status::Unsupported;
         clockState = {};
         clockState.generation = 16 + stats->begins;
         clockState.producerThread = producer;
@@ -163,6 +164,15 @@ namespace mta::game_de
                 break;
             case 5:
                 next.reserved[1] = 1;
+                break;
+            case 6:
+                next.active = 0;
+                break;
+            case 7:
+                // Simulate a provider returning the retired constructor's
+                // generation as its newly active loaded clock.
+                --clockState.generation;
+                next.generation = clockState.generation;
                 break;
             default:
                 break;
@@ -236,6 +246,8 @@ namespace mta::game_de
     {
         if (version != SessionPreparationVersionV1)
             return Status::InvalidArgument;
+        if (stats)
+            ++stats->sessionBegins;
         return BeginGameConstructorPreparationV1(ConstructorPreparationVersionV1, adapter, request, output);
     }
     extern "C" Status ReadGameSessionPreparationV1(std::uint32_t version, IGameAdapter* adapter, std::uint64_t generation,
@@ -296,6 +308,9 @@ namespace mta::game_de
                 next.frontendGeneration = 3;
                 next.sampleSequence = 5;
                 break;
+            case 21:
+                next.frames = 3;
+                break;
             case 18:
                 next.phase = SessionPreparationPhase::Waiting;
                 next.result = ClockResult::NotInitialized;
@@ -345,7 +360,7 @@ namespace mta::game_de
         if (!Owner(adapter) || version != ClockServiceVersionV1 || !pending || generation != clockState.generation)
             return Status::InvalidArgument;
         ++stats->renewals;
-        return Status::Ok;
+        return stats->renewStatus;
     }
     extern "C" Status ReadGameClockServiceV1(std::uint32_t version, IGameAdapter* adapter, ClockServiceStateV1* output) noexcept
     {
@@ -398,8 +413,7 @@ namespace
             Check(loaded != nullptr, "Core owns the loaded optional provider module");
             const auto address = GetProcAddress(loaded, "ConfigureConstructorFixture");
             Check(address != nullptr, "fixture config export available only to this host test");
-            using Configure = void (*)(ConstructorFixtureStats*) noexcept;
-            Configure configure = nullptr;
+            decltype(&ConfigureConstructorFixture) configure = nullptr;
             static_assert(sizeof(configure) == sizeof(address));
             std::memcpy(&configure, &address, sizeof(configure));
             configure(&stats);
@@ -916,6 +930,383 @@ namespace
         Check(host.module.Pulse(), "older and partial providers remain usable through their unchanged ABI6 contract");
         host.Close();
     }
+
+    namespace Prepared = DefinitivePreparedPlayer;
+    using Prepared::Action;
+    using Prepared::Phase;
+    using Result = DefinitiveFrontend::Status;
+
+    // Supply just the frontend lifecycle around the production transaction,
+    // module owner and actual DLL calls. Each native generation is independent.
+    struct PreparedHost : Host
+    {
+        using Host::Host;
+        const std::uint64_t runtimeGeneration = 0x10000000bull;
+        bool                runtimeMode = true, runtimeStopping = false, runtimeStopped = false;
+        Result              admission = Result::Ok, preparation = Result::Ok;
+        unsigned            preparations = 0, entries = 0, retirements = 0;
+        Prepared::Owner     owner;
+        Prepared::StateV1   state;
+
+        Result CheckClockAdmission() const noexcept { return entries == retirements ? admission : Result::Busy; }
+        Result PrepareClock() noexcept
+        {
+            ++preparations;
+            return preparation;
+        }
+        void                EnterClock() noexcept { ++entries; }
+        void                ClockRetired() noexcept { ++retirements; }
+        Prepared::RequestV1 Request(Action action) const
+        {
+            Prepared::RequestV1 request;
+            request.runtimeGeneration = runtimeGeneration;
+            request.action = action;
+            if (action == Action::Advance || action == Action::End)
+                request.transaction = state.transaction;
+            else
+                request.maximumDurationMs = 17000;
+            return request;
+        }
+        Result Run(Action action) { return owner.Step(*this, module, Request(action), state); }
+        void   Reject(Prepared::RequestV1 request, Result expected = Result::InvalidArgument)
+        {
+            const auto prior = state;
+            Check(owner.Step(*this, module, request, state) == expected && Same(prior, state), "rejected command must preserve the whole observation");
+        }
+        void Ready()
+        {
+            stats.registered = stats.completed = state.constructor.totalRows;
+            stats.flags = ConstructorPreparationComplete | ConstructorPreparationReadyNotified;
+        }
+        bool Unpaired() const { return !state.paired && Same(state.frame, LocalPlayerFrameV1{}) && Same(state.script, DefinitiveLocalPlayer::SampleV1{}); }
+    };
+
+    void PreparedAdmission(const wchar_t* path)
+    {
+        PreparedHost host(path);
+        auto&        state = host.state;
+        state.frame.frame = 900;
+        state.script.localPedHandle = 51;
+        const auto begin = host.Request(Action::PrepareAndObserve);
+        const auto malformed = [&](auto change)
+        {
+            auto request = begin;
+            change(request);
+            host.Reject(request);
+        };
+        malformed([](auto& r) { --r.size; });
+        malformed([](auto& r) { ++r.version; });
+        malformed([](auto& r) { r.reserved[0] = 1; });
+        malformed([](auto& r) { r.reserved[1] = 1; });
+        malformed([](auto& r) { r.runtimeGeneration = 0; });
+        malformed([](auto& r) { r.runtimeGeneration &= UINT32_MAX; });
+        malformed([](auto& r) { r.action = static_cast<Action>(99); });
+        malformed([](auto& r) { r.transaction = 1; });
+        malformed([](auto& r) { r.maximumDurationMs = 0; });
+        malformed([](auto& r) { r.maximumDurationMs = ClockServiceMaximumDurationMsV1 + 1; });
+        --state.size;
+        host.Reject(begin);
+        ++state.size;
+        ++state.version;
+        host.Reject(begin);
+        --state.version;
+        host.Reject(host.Request(Action::Advance));
+        host.Reject(host.Request(Action::End));
+        host.runtimeMode = false;
+        host.Reject(begin);
+        host.runtimeMode = true;
+        host.runtimeStopping = true;
+        host.Reject(begin, Result::Stopped);
+        host.runtimeStopping = false;
+        host.runtimeStopped = true;
+        host.Reject(begin, Result::Stopped);
+        host.runtimeStopped = false;
+        host.admission = Result::Busy;
+        host.Reject(begin, Result::Busy);
+        Check(!host.preparations, "argument and admission failures must precede frontend preparation");
+        host.admission = Result::Ok;
+        host.preparation = Result::Failed;
+        host.Reject(begin, Result::Failed);
+        Check(host.preparations == 1 && !host.entries && !host.stats.begins && !host.owner.Active(), "failed frontend preparation admitted a native clock");
+        host.preparation = Result::Ok;
+        ClockServiceStateV1 unrelated;
+        Check(host.module.BeginNativeSessionPreparation({}, unrelated), "admit a separate clock before testing owner exclusion");
+        host.Reject(begin, Result::Failed);
+        Check(host.stats.begins == 1 && !host.stats.ends && !host.stats.resets && host.preparations == 1 &&
+                  host.module.EndNativeClockService(unrelated.generation),
+              "an unrelated owner must retire its own clock");
+        host.Close();
+    }
+
+    void PreparedRequestStability(const wchar_t* path)
+    {
+        struct CallbackHost final : PreparedHost
+        {
+            using PreparedHost::PreparedHost;
+            Prepared::RequestV1 command;
+            Result              PrepareClock() noexcept
+            {
+                // Binding and pulsing can invoke a callback that reuses the
+                // caller's command buffer on this same producer thread.
+                command.action = Action::End;
+                command.maximumDurationMs = 0;
+                return PreparedHost::PrepareClock();
+            }
+        } host(path);
+        host.command = host.Request(Action::PrepareAndObserve);
+        const auto duration = host.command.maximumDurationMs;
+        const auto result = host.owner.Step(host, host.module, host.command, host.state);
+        Check(host.command.action == Action::End && !host.command.maximumDurationMs && result == Result::Ok && host.state.phase == Phase::Preparing &&
+                  host.state.transaction && host.owner.Active() && host.entries == 1 && !host.retirements && host.stats.begins == 1 &&
+                  !host.stats.sessionBegins && host.stats.maximumDuration == duration,
+              "a preparation callback must not replace the admitted action or duration");
+        Check(host.Run(Action::End) == Result::Ok && host.state.phase == Phase::Idle && !host.owner.Active() && !host.module.NativeClockPending() &&
+                  host.stats.ends == 1 && !host.stats.resets && host.retirements == 1,
+              "the original request must leave one valid transaction for explicit cleanup");
+        host.Close();
+    }
+
+    void PreparedObservations(PreparedHost& host)
+    {
+        auto& stats = host.stats;
+        auto& state = host.state;
+        stats.badRead = 18;
+        Check(host.Run(Action::Advance) == Result::Ok && state.phase == Phase::Observing && state.session.phase == SessionPreparationPhase::Waiting &&
+                  state.session.generation == 18 && host.Unpaired(),
+              "a waiting graph remains observable on the second clock");
+        stats.badRead = 0;
+        Check(host.Run(Action::Advance) == Result::Ok && state.session.phase == SessionPreparationPhase::Retained && host.Unpaired() && !stats.sampleReads &&
+                  !stats.frameReads,
+              "only a retained session with a selected player should attempt the pair");
+        stats.badRead = 20;
+        auto& sample = stats.sample;
+        auto& frame = stats.frame;
+        frame.generation = 18;
+        frame.frame = 4;
+        frame.frontendGeneration = sample.generation = 3;
+        frame.sampleSequence = sample.sequence = 5;
+        frame.nativeModel = 72;
+        frame.position[0] = -12;
+        sample.localPedHandle = 0x502;
+        sample.heading = 45;
+        const auto paired = [&]
+        {
+            frame.sampleAtMs = sample.sampleAtMs = GetTickCount64();
+            Check(host.Run(Action::Advance) == Result::Ok && state.paired == 1 && Same(state.frame, frame) && Same(state.script, sample) &&
+                      state.session.frames == frame.frame && state.session.missingProviders && !host.module.IsGameplayReady(),
+                  "matching script and loaded frame must survive a different native model and missing client services");
+        };
+        const auto mismatch = [&](auto mutate)
+        {
+            paired();
+            const auto good = state;
+            mutate();
+            frame.sampleAtMs = sample.sampleAtMs = GetTickCount64();
+            const auto reads = stats.frameReads;
+            Check(host.Run(Action::Advance) == Result::Ok && Same(state.session, good.session) && host.Unpaired() && stats.frameReads == reads + 1,
+                  "a newer valid pair cannot accompany the previous session receipt or leak old observation values");
+            frame = good.frame;
+            sample = good.script;
+        };
+        mismatch([&] { ++frame.frame; });
+        mismatch([&] { frame.frontendGeneration = ++sample.generation; });
+        mismatch([&] { frame.sampleSequence = ++sample.sequence; });
+        paired();
+        stats.readStatus = Status::Busy;
+        Check(host.Run(Action::Advance) == Result::Ok && !state.session.generation && host.Unpaired(),
+              "an unavailable session clears all three previous observation values");
+        stats.readStatus = Status::Ok;
+        paired();
+    }
+
+    void PreparedLifecycle(const wchar_t* path)
+    {
+        PreparedHost host(path);
+        auto&        stats = host.stats;
+        auto&        state = host.state;
+        Check(host.Run(Action::PrepareAndObserve) == Result::Ok && host.owner.Active() && state.phase == Phase::Preparing && state.transaction &&
+                  state.runtimeGeneration == host.runtimeGeneration && host.entries == 1 && stats.begins == 1 && !stats.sessionBegins &&
+                  stats.maximumDuration == 17000,
+              "prepare acquires one frontend transaction and the first native generation");
+        const auto advance = host.Request(Action::Advance);
+        host.Reject(host.Request(Action::Observe), Result::Busy);
+        auto invalid = advance;
+        invalid.transaction = 0;
+        host.Reject(invalid);
+        invalid = advance;
+        ++invalid.runtimeGeneration;
+        host.Reject(invalid);
+        invalid = advance;
+        invalid.maximumDurationMs = 1;
+        host.Reject(invalid);
+        invalid.action = Action::End;
+        host.Reject(invalid);
+        invalid.maximumDurationMs = 0;
+        ++invalid.transaction;
+        host.Reject(invalid);
+        const auto  before = state;
+        Result      step{}, stop{};
+        std::thread foreign(
+            [&]
+            {
+                step = host.Run(Action::Advance);
+                stop = host.owner.Stop(host, host.module);
+            });
+        foreign.join();
+        Check(step == Result::WrongThread && stop == Result::WrongThread && Same(before, state) && !stats.renewals && !stats.ends && !stats.pulses,
+              "foreign and stale actions cannot poll or retire the producer's transaction");
+        stats.readStatus = Status::NotInitialized;
+        Check(host.Run(Action::Advance) == Result::Ok && !state.constructor.generation && state.phase == Phase::Preparing,
+              "preparation waits for its first publication");
+        stats.readStatus = Status::Ok;
+        Check(host.Run(Action::Advance) == Result::Ok && state.constructor.generation == 17 && state.constructor.completedRows == 3 && stats.renewals == 2 &&
+                  stats.pulses == 2,
+              "one renewal and pulse per advance captures the current constructor prefix");
+        host.Ready();
+        stats.flags = ConstructorPreparationComplete;
+        Check(host.Run(Action::Advance) == Result::Ok && state.phase == Phase::Preparing && !stats.ends,
+              "a complete bank must await its explicit readiness notification");
+        host.Ready();
+        stats.allowCleanup = false;
+        Check(host.Run(Action::Advance) == Result::Ok && state.phase == Phase::Switching && stats.ends == 1 && !stats.sessionBegins && !host.retirements,
+              "a busy constructor drain must block the loaded clock and keep Core pinned");
+        const auto reads = stats.reads;
+        Check(host.Run(Action::Advance) == Result::Ok && state.phase == Phase::Switching && stats.ends == 2 && stats.reads == reads && stats.renewals == 4 &&
+                  stats.pulses == 4,
+              "a drain retry must not replay constructor work");
+        stats.allowCleanup = true;
+        Check(host.Run(Action::Advance) == Result::Ok && state.phase == Phase::Observing && state.transaction == advance.transaction &&
+                  state.constructor.generation == 17 && stats.ends == 3 && stats.sessionBegins == 1 && stats.begins == 2 && stats.maximumDuration == 17000 &&
+                  host.entries == 1 && !host.retirements,
+              "clock handoff must retain the transaction and acquire a separate loaded owner immediately");
+        PreparedObservations(host);
+        stats.allowCleanup = false;
+        Check(host.Run(Action::End) == Result::Busy && state.phase == Phase::Draining && host.Unpaired() && !host.retirements && host.owner.Active(),
+              "requested retirement clears the pair even when the owner remains pinned");
+        const auto renewals = stats.renewals;
+        stats.allowCleanup = true;
+        Check(host.Run(Action::End) == Result::Ok && state.phase == Phase::Idle && !host.owner.Active() && stats.renewals == renewals &&
+                  !host.module.NativeClockPending() && host.retirements == 1,
+              "an exact End retry must retire once without further observations");
+        Check(host.Run(Action::Observe) == Result::Ok && state.transaction != advance.transaction && state.phase == Phase::Observing &&
+                  !state.constructor.generation && host.Unpaired() && stats.sessionBegins == 2,
+              "direct observation requires a new transaction without constructor replay");
+        host.Reject(advance);
+        stats.allowCleanup = false;
+        Check(host.owner.Stop(host, host.module) == Result::Busy && host.owner.Active() && host.retirements == 1,
+              "shutdown keeps the native clock and controller pinned until the callback drains");
+        stats.allowCleanup = true;
+        Check(host.owner.Stop(host, host.module) == Result::Ok && host.owner.Stop(host, host.module) == Result::Ok && !host.owner.Active() &&
+                  host.retirements == 2 && stats.ends == 7 && !stats.resets,
+              "shutdown retries retire exactly once per transaction");
+        host.Close();
+    }
+
+    void PreparedFailures(const wchar_t* path)
+    {
+        PreparedHost host(path);
+        auto&        stats = host.stats;
+        auto&        state = host.state;
+        stats.beginStatus = Status::Unsupported;
+        stats.allowCleanup = false;
+        Check(host.Run(Action::PrepareAndObserve) == Result::Busy && state.phase == Phase::Draining && state.transaction && host.owner.Active() &&
+                  stats.ends == 1 && !stats.resets && !host.retirements,
+              "failed admission must retain its exact cleanup token and the producer");
+        stats.allowCleanup = true;
+        Check(host.Run(Action::End) == Result::Ok && state.phase == Phase::Idle && stats.ends == 2 && host.retirements == 1,
+              "End discharges failed admission without starting another clock");
+        Check(host.Run(Action::Observe) == Result::Failed && state.phase == Phase::Idle && stats.ends == 3 && host.retirements == 2,
+              "an immediately retired refusal still reports failure");
+        stats.beginStatus = Status::Ok;
+        stats.badBegin = 6;
+        Check(host.Run(Action::Observe) == Result::Failed && !host.owner.Active() && stats.ends == 4 && !stats.resets,
+              "success with an inactive clock cannot start observation");
+        stats.badBegin = 4;
+        stats.allowCleanup = false;
+        Check(host.Run(Action::Observe) == Result::Busy && state.phase == Phase::Draining && stats.resets == 1 && stats.ends == 4 &&
+                  host.module.NativeClockPending(),
+              "a malformed admission with no trustworthy generation requires Reset");
+        stats.allowCleanup = true;
+        Check(host.Run(Action::End) == Result::Ok && stats.resets == 2 && !host.module.NativeClockPending(),
+              "retry the failed Reset without inventing a clock token");
+        stats.badBegin = 0;
+        const auto start = [&]
+        {
+            Check(host.Run(Action::PrepareAndObserve) == Result::Ok && host.Run(Action::Advance) == Result::Ok && state.constructor.completedRows == 3,
+                  "fresh constructor generation after cleanup");
+        };
+        start();
+        --stats.completed;
+        --stats.registered;
+        Check(host.Run(Action::Advance) == Result::Failed && !host.owner.Active() && stats.ends == 5,
+              "a regressing constructor acknowledgement must retire the generation");
+        ++stats.completed;
+        ++stats.registered;
+        start();
+        stats.flags = ConstructorPreparationFailed;
+        Check(host.Run(Action::Advance) == Result::Failed && !host.owner.Active() && stats.ends == 6 && state.constructor.flags == ConstructorPreparationFailed,
+              "a failed row is terminal and cannot trigger the loaded clock");
+        stats.flags = 0;
+        start();
+        host.Ready();
+        stats.refuseBeforeToken = true;
+        Check(host.Run(Action::Advance) == Result::Failed && state.phase == Phase::Idle && stats.ends == 7 && stats.resets == 3 && !stats.clockReads &&
+                  !host.module.NativeClockPending(),
+              "a tokenless loaded refusal must never reuse the constructor's readable final generation");
+        stats.refuseBeforeToken = false;
+        stats.completed = 3;
+        stats.registered = 4;
+        stats.flags = 0;
+        start();
+        host.Ready();
+        stats.badBegin = 7;
+        Check(host.Run(Action::Advance) == Result::Failed && !host.owner.Active() && stats.ends == 9,
+              "the loaded clock must identify a generation distinct from the completed constructor");
+        stats.badBegin = 0;
+        Check(host.Run(Action::Observe) == Result::Ok && host.Run(Action::Advance) == Result::Ok && state.session.frames == 4,
+              "observe the loaded clock's first retained frame ordinal");
+        stats.badRead = 21;
+        Check(host.Run(Action::Advance) == Result::Failed && state.phase == Phase::Idle && host.Unpaired() && !host.owner.Active() &&
+                  !host.module.NativeClockPending() && stats.ends == 10 && host.entries == host.retirements,
+              "an otherwise valid receipt from an earlier frame must retire this generation");
+        Check(host.Run(Action::Observe) == Result::Ok && host.Run(Action::Advance) == Result::Ok && state.session.frames == 3 &&
+                  host.Run(Action::End) == Result::Ok,
+              "the next clock can begin with a lower frame ordinal");
+        stats.badRead = 0;
+        stats.renewStatus = Status::Unsupported;
+        const auto reads = stats.reads;
+        Check(host.Run(Action::Observe) == Result::Ok && host.Run(Action::Advance) == Result::Failed && !host.owner.Active() && stats.reads == reads,
+              "an expired lease cannot publish another observation");
+        stats.renewStatus = Status::Ok;
+        stats.badRead = 19;
+        stats.allowCleanup = false;
+        Check(host.Run(Action::Observe) == Result::Ok && host.Run(Action::Advance) == Result::Busy && state.phase == Phase::Draining &&
+                  state.session.phase == SessionPreparationPhase::Revoked && host.Unpaired(),
+              "a revoked session must start cleanup immediately");
+        stats.allowCleanup = true;
+        Check(host.Run(Action::Advance) == Result::Ok && !host.owner.Active() && state.phase == Phase::Idle && stats.reads == reads + 1,
+              "only retirement can advance a revoked session");
+        Check(host.Run(Action::Observe) == Result::Ok, "start a session before runtime shutdown");
+        host.runtimeStopping = true;
+        Check(host.Run(Action::Advance) == Result::Ok && state.phase == Phase::Idle && !host.owner.Active() && stats.reads == reads + 1 &&
+                  host.entries == host.retirements,
+              "runtime shutdown closes an active transaction without another observation");
+        host.Close();
+    }
+
+    void PreparedOptionalGroups(const wchar_t* path, bool observeOnly)
+    {
+        PreparedHost host(path);
+        host.Reject(host.Request(Action::PrepareAndObserve), Result::Failed);
+        if (!observeOnly)
+            host.Reject(host.Request(Action::Observe), Result::Failed);
+        Check(!host.preparations && !host.entries && !host.stats.begins && !host.stats.resets,
+              "missing prerequisites must refuse before frontend preparation or clock admission");
+        if (observeOnly)
+            Check(host.Run(Action::Observe) == Result::Ok && host.stats.sessionBegins == 1 && host.Run(Action::End) == Result::Ok,
+                  "direct observation requires no constructor exports");
+        host.Close();
+    }
 }
 int wmain(int argc, wchar_t** argv)
 {
@@ -925,16 +1316,24 @@ int wmain(int argc, wchar_t** argv)
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     try
     {
-        Check(sizeof(void*) == 8 && argc == 12, "focused loader host requires eleven explicit x64 fixture DLLs");
+        Check(sizeof(void*) == 8 && argc == 13, "focused loader host requires twelve explicit x64 fixture DLLs");
         CompleteProvider(argv[1]);
         for (unsigned mode = 1; mode <= 5; ++mode)
             MalformedAdmission(argv[1], mode);
-        for (int index = 1; index < argc; ++index)
+        for (int index = 1; index <= 11; ++index)
         {
             LoadedSessionProvider(argv[index], index <= 3 || index >= 10, index <= 3 || index == 11, index == 1);
             if ((index >= 2 && index <= 6) || index == 9)
                 MissingGroup(argv[index]);
         }
+        const auto previous = checks;
+        PreparedAdmission(argv[1]);
+        PreparedRequestStability(argv[1]);
+        PreparedLifecycle(argv[1]);
+        PreparedFailures(argv[1]);
+        for (int index = 2; index < argc; ++index)
+            PreparedOptionalGroups(argv[index], index == 12);
+        std::cout << "Passed " << checks - previous << " Core prepared player owner checks\n";
         std::cout << "Core paired local player frame fixture completed\n";
         std::cout << "Core local player camera target fixture completed\n";
         std::cout << "Core local player frame fixture completed\n";

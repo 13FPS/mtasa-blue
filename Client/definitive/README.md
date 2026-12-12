@@ -80,6 +80,34 @@ Eleven service groups still lack complete providers. General world entities,
 the sound manager and the mandatory client manager directory remain required
 for a live game.
 
+### Running a prepared player transaction
+
+The retained Core runtime exports `MTA_StepDEFrontendRuntimePreparedPlayerV1`
+for a hidden runtime on its producer thread. Use the Core runtime generation
+from its snapshot. The bridge and the two native clocks have their own
+generations. The versioned request and result are in
+[`DefinitivePreparedPlayer.h`](../core/DefinitivePreparedPlayer.h).
+
+1. Start with a zero transaction and a duration of 1–30,000 milliseconds per
+   clock. `PrepareAndObserve` explicitly admits constructor writes.
+   `Observe` requires an already prepared game. Neither acquires presentation.
+2. Keep delivering fresh script samples. Call `Advance` with the returned
+   transaction and zero duration in place of ordinary runtime pulses, well
+   within the 500 ms lease. Core waits for completion and ready notification,
+   retires the constructor and starts the loaded session on a new clock.
+3. Use the frame and script only when the step returns `Ok` with `paired`
+   set. A newer publication can leave a retained session temporarily unpaired.
+   The receipt still reports missing providers. No SDK object crosses this API.
+4. Call `End` with the same transaction and zero duration. If cleanup returns
+   `Busy` with phase `Draining`, keep the runtime alive and retry. Shutdown
+   also drains pending work before releasing Core. A refused start without
+   an admitted transaction preserves the caller's output.
+
+The isolated runtime tests load the release Core DLL. The release backend
+rejects an unbound test process and preserves ordinary player delivery.
+A controlled adapter exercises the successful handoff and a busy shutdown.
+Neither test starts GTA or a network session.
+
 `CLocalPlayerPoolSessionDE` connects the script sample reader to the concrete
 player factory and pool. The reader rejects another frontend generation,
 expired observations and replacement actors. Call `Retire` on the engine thread

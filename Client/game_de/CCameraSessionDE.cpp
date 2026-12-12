@@ -4,12 +4,14 @@
  * PURPOSE: Preserve camera SDK policies through one prepared game binding
  ****************************************************************************/
 #include "CCameraSessionDE.h"
+#include "CPoolsDE.h"
 #include <game/CEntityPhysicsState.h>
 #include <game/CCameraTransitionPose.h>
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 
 namespace mta::game_de
 {
@@ -93,7 +95,47 @@ namespace mta::game_de
     {
         auto  operation = BeginOperation();
         auto& owner = operation.Owner<NativeCameraSphereVisibleAccess>();
+        auto&      players = operation.Owner<NativePlayerInfoAccess>();
+        auto&      pools = GetCameraPools();
+        const auto localPlayer = [&]
+        {
+            std::uintptr_t player{};
+            operation.Check(players.ReadLocalPlayerAddress(player), "RestoreWithJumpCut player");
+            if (!player)
+                throw std::runtime_error("DE camera jump cut requires a local player");
+            return player;
+        };
+        const auto registration = [&]
+        {
+            // The camera can be restored before a client has claimed the
+            // player. Once registered, the same address can be reused by a
+            // later ped allocation or a new client after a reconnect.
+            const auto*             row = pools.GetLocalPlayerRow();
+            auto*                   player = row ? row->pEntity : nullptr;
+            const auto              claim = player ? pools.LocalPlayerClaimVersion(*player) : 0;
+            NativePedReferenceToken reference;
+            if (player)
+                operation.Check(pools.ReadBorrowedPedReference(player, reference), "RestoreWithJumpCut registration");
+            operation.Validate();
+            return std::make_tuple(player, claim, reference.ownerGeneration, reference.slot, reference.version);
+        };
+        const auto mainTarget = [&]
+        {
+            std::uintptr_t target{};
+            operation.Check(owner.ReadCameraMainTarget(target), "RestoreWithJumpCut main target");
+            return target;
+        };
+
+        // Check the readback channel before entering the one-shot native
+        // effect. Only JumpCut unconditionally selects the player as target.
+        const auto selected = localPlayer();
+        const auto binding = registration();
+        mainTarget();
+        if (registration() != binding || localPlayer() != selected)
+            throw std::runtime_error("DE local player changed before camera jump cut");
         operation.Check(owner.RestoreCameraWithJumpCut(), "RestoreWithJumpCut");
+        if (mainTarget() != selected || registration() != binding || localPlayer() != selected)
+            throw std::runtime_error("DE camera jump cut did not retain focus on the selected player");
     }
 
     void CCameraSessionDE::SetWidescreen(bool enabled)

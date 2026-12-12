@@ -19,6 +19,8 @@ namespace mta::game_de
         virtual ClockResult ReadPlayerMoveState(const NativePedReferenceToken&, PedMoveState::Enum&) noexcept = 0;
         virtual ClockResult ReadPlayerPedState(const NativePedReferenceToken&, PedState::Enum&) noexcept = 0;
         virtual ClockResult WritePlayerPedState(const NativePedReferenceToken&, PedState::Enum) noexcept = 0;
+        virtual ClockResult ReadPlayerStatic(const NativePedReferenceToken&, bool&) noexcept = 0;
+        virtual ClockResult WritePlayerStatic(const NativePedReferenceToken&, bool) noexcept = 0;
 
     protected:
         ~NativePlayerStateAccess() = default;

@@ -271,6 +271,7 @@ namespace PlayerMoveAnimSetterOwnerFixture
                 apply(pin.rva, pin.bytes.data(), pin.size, PAGE_EXECUTE_READ);
             writes.Global(Player::PlayerIndexRva, std::uint8_t{0});
             code(NativePlayerStateProfile::Code);
+            code(NativePlayerStateProfile::StaticCode);
             Store(ped + 0x5fc, std::uint32_t{1});
             Store(ped + 0x600, std::uint32_t{7});
         }
@@ -426,6 +427,46 @@ namespace PlayerMoveAnimSetterOwnerFixture
                       Store(ped + 0x5fc, std::uint32_t{1});
                   });
             std::printf("Production local player ped and movement state checks completed\n");
+            pulse("local-player-static",
+                  [&](NativeGameTimingAccess& access)
+                  {
+                      auto*      states = dynamic_cast<NativePlayerStateAccess*>(&access);
+                      const auto flags = [&]
+                      {
+                          std::uint32_t raw{};
+                          std::memcpy(&raw, pool.objects + 0x30, sizeof(raw));
+                          return raw;
+                      };
+                      const auto previous = flags();
+                      Store(ped + 0x30, std::uint32_t{0x80040001});
+                      bool value = true;
+                      Check(states && states->ReadPlayerStatic(fixedToken, value) == ClockResult::Ok && !value,
+                            "the independent script-created hold does not supply the player's static bit");
+                      Check(states->WritePlayerStatic(fixedToken, true) == ClockResult::Ok && flags() == 0x80040005 &&
+                                states->ReadPlayerStatic(fixedToken, value) == ClockResult::Ok && value,
+                            "only the static bit changes when the registered player becomes static");
+                      {
+                          NativePedPoseMutation placement;
+                          Check(placement && states->ReadPlayerStatic(fixedToken, value) == ClockResult::Busy && value &&
+                                    states->WritePlayerStatic(fixedToken, false) == ClockResult::Busy,
+                                "teleport's temporary static bit is neither exposed nor changed");
+                      }
+                      auto stale = fixedToken;
+                      ++stale.version;
+                      Check(states->WritePlayerStatic(stale, false) != ClockResult::Ok && flags() == 0x80040005, "stale player cannot clear the bit");
+                      for (const auto& pin : NativePlayerStateProfile::StaticCode)
+                      {
+                          const auto changed = static_cast<unsigned char>(pin.bytes[0] ^ 1);
+                          apply(pin.rva, &changed, 1, PAGE_EXECUTE_READ);
+                          Check(states->WritePlayerStatic(fixedToken, false) == ClockResult::BindingChanged && flags() == 0x80040005,
+                                "drift in placement, rebuild, enrollment or collision dispatch blocks the write");
+                          apply(pin.rva, pin.bytes, pin.size, PAGE_EXECUTE_READ);
+                      }
+                      Check(states->WritePlayerStatic(fixedToken, false) == ClockResult::Ok && flags() == 0x80040001,
+                            "clearing static preserves collision, script-created hold and the high bit");
+                      Store(ped + 0x30, previous);
+                  });
+            std::printf("Production local player static flag checks completed\n");
             pulse("local-player-moving-list", [&](NativeGameTimingAccess& access) { CheckMovingList(access, fixedToken, ped); });
             std::printf("Production local player moving list admission and allocation checks completed\n");
         }

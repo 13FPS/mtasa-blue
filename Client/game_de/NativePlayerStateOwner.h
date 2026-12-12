@@ -7,6 +7,7 @@
 #include "NativeGameTimingAccess.h"
 #include "NativeImageAccess.h"
 #include "NativePedOxygenProfile.h"
+#include "NativePedPoseMutation.h"
 #include "NativePlayerInfoProfile.h"
 #include "NativePlayerStateProfile.h"
 #include "NativeStreamingCompletionContext.h"
@@ -75,38 +76,32 @@ namespace mta::game_de
         }
         ClockResult WritePlayerPedState(const NativePedReferenceToken& source, PedState::Enum state) noexcept final
         {
-            const auto token = source;
             const auto desired = static_cast<std::uint32_t>(state);
             if (desired >= PedState::PED_NUM_STATES)
                 return ClockResult::InvalidArgument;
-            const auto binding = BindPlayerState();
-            if (!binding.stop)
-                return ClockResult::NotInitialized;
-            std::uintptr_t player{};
-            std::uint32_t  original{};
-            auto           result = Observe(binding, token, player, NativePlayerStateProfile::PedOffset, original);
-            if (result != ClockResult::Ok)
-                return result;
-            if (original >= PedState::PED_NUM_STATES)
-                return ClockResult::BindingChanged;
-            if (original == desired)
-                return ClockResult::Ok;
+            return Write(source, NativePlayerStateProfile::PedOffset, desired);
+        }
 
-            // CPedSA::SetPedState assigns one int. Never replay a store after
-            // a native transition, or undo it if the player changes afterwards.
-            result = Exchange(player + NativePlayerStateProfile::PedOffset, original, desired);
-            if (result == ClockResult::OwnerConflict)
-                return result;
+        ClockResult ReadPlayerStatic(const NativePedReferenceToken& source, bool& value) noexcept final
+        {
+            // A nested SDK read during teleport would see a temporary bit.
+            NativePedPoseMutation pose;
+            if (!pose)
+                return ClockResult::Busy;
+            const auto     token = source;
+            std::uintptr_t player{};
+            std::uint32_t  flags{};
+            const auto     result = Observe(BindPlayerState(), token, player, NativePlayerStateProfile::FlagsOffset, flags);
             if (result == ClockResult::Ok)
-            {
-                std::uint32_t applied{};
-                result = Observe(binding, token, player, NativePlayerStateProfile::PedOffset, applied);
-                if (result == ClockResult::Ok && applied != desired)
-                    result = ClockResult::WriteFailure;
-            }
-            if (result != ClockResult::Ok)
-                binding.stop(result);
+                value = (flags & NativePlayerStateProfile::StaticMask) != 0;
             return result;
+        }
+        ClockResult WritePlayerStatic(const NativePedReferenceToken& source, bool value) noexcept final
+        {
+            NativePedPoseMutation pose;
+            if (!pose)
+                return ClockResult::Busy;
+            return Write(source, NativePlayerStateProfile::FlagsOffset, value ? NativePlayerStateProfile::StaticMask : 0u);
         }
 
     protected:
@@ -115,7 +110,54 @@ namespace mta::game_de
     private:
         virtual NativePlayerStateBinding BindPlayerState() noexcept = 0;
 
-        static ClockResult Admit(const NativePlayerStateBinding& binding, const NativePedReferenceToken& token, std::uintptr_t& player) noexcept
+        ClockResult Write(NativePedReferenceToken token, std::size_t offset, std::uint32_t desired) noexcept
+        {
+            const auto binding = BindPlayerState();
+            if (!binding.stop)
+                return ClockResult::NotInitialized;
+            std::uintptr_t player{};
+            std::uint32_t  original{};
+            auto           result = Observe(binding, token, player, offset, original);
+            if (result != ClockResult::Ok)
+                return result;
+            // CEntitySA::SetStatic changes only bIsStatic. Preserve the
+            // independent waiting bit and leave moving-list membership alone.
+            if (offset == NativePlayerStateProfile::FlagsOffset)
+                desired |= original & ~NativePlayerStateProfile::StaticMask;
+            else if (original >= PedState::PED_NUM_STATES)
+                return ClockResult::BindingChanged;
+            if (original == desired)
+                return ClockResult::Ok;
+
+            // Never replay a store after a native transition or undo it if
+            // the player changes afterwards.
+            result = Exchange(player + offset, original, desired);
+            if (result == ClockResult::OwnerConflict)
+                return result;
+            if (result == ClockResult::Ok)
+            {
+                std::uint32_t applied{};
+                result = Observe(binding, token, player, offset, applied);
+                if (result == ClockResult::Ok && applied != desired)
+                    result = ClockResult::WriteFailure;
+            }
+            if (result != ClockResult::Ok)
+                binding.stop(result);
+            return result;
+        }
+
+        template <std::size_t Count>
+        static bool Pins(std::uintptr_t image, const std::array<NativePedPoolProfile::Pin, Count>& pins) noexcept
+        {
+            std::array<unsigned char, NativePedRebuildProfile::Entry.size()> bytes{};
+            for (const auto& pin : pins)
+                if (!pin.size || pin.size > bytes.size() || !NativeImageAccess::ReadImage(image, image + pin.rva, bytes.data(), pin.size, false, true) ||
+                    std::memcmp(bytes.data(), pin.bytes, pin.size))
+                    return false;
+            return true;
+        }
+        static ClockResult Admit(const NativePlayerStateBinding& binding, const NativePedReferenceToken& token, std::uintptr_t& player,
+                                 std::size_t offset) noexcept
         {
             NativePedPoolReader::Value ped;
             auto                       result = binding.Select(token, ped);
@@ -125,14 +167,9 @@ namespace mta::game_de
                 return ClockResult::BindingChanged;
             if ((result = binding.check()) != ClockResult::Ok)
                 return result;
-            std::array<unsigned char, NativePlayerStateProfile::MovementStates.size()> bytes{};
-            for (const auto& pin : NativePlayerStateProfile::Code)
-            {
-                if (pin.size > bytes.size() || !NativeImageAccess::ReadImage(binding.image, binding.image + pin.rva, bytes.data(), pin.size, false, true) ||
-                    std::memcmp(bytes.data(), pin.bytes, pin.size))
-                    return ClockResult::BindingChanged;
-            }
-            if (!binding.Current(ped))
+            const bool valid = offset == NativePlayerStateProfile::FlagsOffset ? Pins(binding.image, NativePlayerStateProfile::StaticCode)
+                                                                               : Pins(binding.image, NativePlayerStateProfile::Code);
+            if (!valid || !binding.Current(ped))
                 return ClockResult::BindingChanged;
             player = ped.nativePed;
             return ClockResult::Ok;
@@ -141,13 +178,13 @@ namespace mta::game_de
         static ClockResult Observe(const NativePlayerStateBinding& binding, const NativePedReferenceToken& token, std::uintptr_t& player, std::size_t offset,
                                    std::uint32_t& output) noexcept
         {
-            auto result = Admit(binding, token, player);
+            auto result = Admit(binding, token, player, offset);
             if (result != ClockResult::Ok)
                 return result;
             std::uint32_t first{}, second{};
             if (!NativeStreamingCompletionContext::At(player, offset, first))
                 return ClockResult::ReadFailure;
-            if ((result = Admit(binding, token, player)) != ClockResult::Ok)
+            if ((result = Admit(binding, token, player, offset)) != ClockResult::Ok)
                 return result;
             if (!NativeStreamingCompletionContext::At(player, offset, second))
                 return ClockResult::ReadFailure;

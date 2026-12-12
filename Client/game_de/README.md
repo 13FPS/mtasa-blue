@@ -124,7 +124,9 @@ wrapper. A contact entity lookup requires a registered ped. The standing
 transition and movement state are independent of contact. Unfreezing keeps
 friction disabled at the static mass threshold.
 The timing owner reads movement and ped state for a registered local player
-and can change ped state. Its moving-list and world membership operations
+and can change ped state. `IsStatic` and `SetStatic` use the independent static
+flag. They refuse nested placement and preserve the separate movement hold.
+The moving-list and world membership operations
 check the actor, pool allocation and sector links before and after the
 native call. These paths cover registered peds only. Other entity kinds and
 the rest of each player service still require their own native owners.

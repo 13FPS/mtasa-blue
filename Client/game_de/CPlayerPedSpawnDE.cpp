@@ -118,12 +118,22 @@ namespace mta::game_de
 
     bool CPlayerPedCompositionDE::IsStatic()
     {
-        return SpawnOperation(*this).ReadFlag(PlayerFlag::Static);
+        PlayerOperation op(*this);
+        auto&           access = op.Access<NativePlayerStateAccess>();
+        bool            value{};
+        op.Check(access.ReadPlayerStatic(op.token, value), "IsStatic");
+        return value;
     }
 
     void CPlayerPedCompositionDE::SetStatic(bool value)
     {
-        SpawnOperation(*this).WriteFlag(PlayerFlag::Static, value);
+        PlayerOperation op(*this);
+        auto&           access = op.Access<NativePlayerStateAccess>();
+        op.Check(access.WritePlayerStatic(op.token, value), "SetStatic");
+        bool applied{};
+        op.Check(access.ReadPlayerStatic(op.token, applied), "SetStatic readback");
+        if (applied != value)
+            RequireSpawnResult(ClockResult::WriteFailure, "static flag readback");
     }
 
     void CPlayerPedCompositionDE::SetFrozen(bool frozen)

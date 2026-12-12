@@ -44,6 +44,14 @@ namespace mta::game_de
     public:
         virtual ClockResult ReadPlayerFlag(const NativePedReferenceToken&, PlayerFlag, bool&) noexcept = 0;
         virtual ClockResult WritePlayerFlag(const NativePedReferenceToken&, PlayerFlag, bool) noexcept = 0;
+        ClockResult         ReadPlayerStatic(const NativePedReferenceToken& token, bool& value) noexcept final
+        {
+            return ReadPlayerFlag(token, PlayerFlag::Static, value);
+        }
+        ClockResult WritePlayerStatic(const NativePedReferenceToken& token, bool value) noexcept final
+        {
+            return WritePlayerFlag(token, PlayerFlag::Static, value);
+        }
         // Contact, standing and targeting are independent. In particular a
         // player can be standing on a surface with no SDK entity wrapper.
         virtual ClockResult ReadPlayerContact(const NativePedReferenceToken&, std::uintptr_t&) noexcept = 0;

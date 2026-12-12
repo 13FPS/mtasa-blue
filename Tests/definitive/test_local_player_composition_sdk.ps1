@@ -14,10 +14,10 @@ $scratchRoot=Join-Path $taskRoot ('Build/tmp/playercomp-'+$id)
 [IO.Directory]::CreateDirectory($scratchRoot)|Out-Null
 $previousEnvironment=@{}
 foreach($name in @('TEMP','TMP','VCToolsInstallDir','INCLUDE','LIB','LIBPATH','PATH')){$previousEnvironment[$name]=[Environment]::GetEnvironmentVariable($name,'Process')}
-$markers=@('localPlayerCompositionSdkTested','localPlayerCompositionSingleBaseTested','localPlayerCompositionOwnerTested','localPlayerCompositionDispatchTested','localPlayerCompositionPureSurfaceTested')
+$markers=@('localPlayerCompositionSdkTested','localPlayerCompositionSingleBaseTested','localPlayerCompositionOwnerTested','localPlayerCompositionDispatchTested','localPlayerCompositionPureSurfaceTested','deathmatchSpawnTested')
 $record=[ordered]@{schema='mta_local_player_composition_sdk_tests_v1';directory=$outputRoot;success=$false;recordedAt=[DateTimeOffset]::Now.ToString('o');
     sourceHashes=@();sourcesUnchanged=$true;generatedFixture=$null;results=@();failure=$null;scratchDirectory=$scratchRoot;scratchRemoved=$false;
-    scope='Actual player composition and spawn operations, service binding, pool identity, model readback, player state/contact and animation dispatch, and 59 pure omission probes.';
+    scope='Production Deathmatch spawn methods with a registered SDK player and controlled client and engine services. Tests also cover model readback, player state, contact, animation and 59 pure omission probes.';
     nativeEngineCodeExecuted=$false;gameLaunched=$false;gameAttached=$false;installationChanged=$false;completeCGameReady=$false;completePedReady=$false;fullMtaReady=$false;productionFactoryPublished=$false}
 foreach($marker in $markers){$record[$marker]=$false}
 function Sha([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
@@ -90,7 +90,22 @@ try {
             }
         }
     }
+    # Compile both Deathmatch entry points alongside the genuine SDK player.
+    # The other client services come from the same fixture as the packet tests.
+    $methods=@(
+        @('Client/mods/deathmatch/logic/CClientPed.cpp','bool CClientPed::Spawn('),
+        @('Client/mods/deathmatch/logic/CPacketHandler.cpp','void CPacketHandler::Packet_PlayerSpawn(')
+    )
+    foreach($method in $methods){[void]$observed.Add($method[0])}
     $record.sourceHashes=@($observed|Sort-Object|ForEach-Object{[ordered]@{path=$_;sha256=Sha (Join-Path $taskRoot $_)}})
+    $definitions=foreach($method in $methods){
+        $source=[IO.File]::ReadAllText((Join-Path $taskRoot $method[0]))
+        $pattern='(?ms)^'+[regex]::Escape($method[1])+'.*?^\}'
+        $found=[regex]::Matches($source,$pattern)
+        if($found.Count -ne 1){throw "Expected one definition of $($method[1])"}
+        $found[0].Value
+    }
+    $definitions | Set-Content -LiteralPath (Join-Path $scratchRoot 'LocalPlayerSpawnMethods.generated.inl') -Encoding utf8NoBOM
     $generated=Join-Path $scratchRoot 'LocalPlayerCompositionFixture.generated.h'
     $record.generatedFixture=Write-LocalPlayerCompositionFixture $taskRoot $generated
     $null=Write-PedIntelligenceFixture $taskRoot (Join-Path $scratchRoot 'PedIntelligenceFixture.generated.h')
@@ -120,7 +135,7 @@ try {
         $exe=Join-Path $directory 'local_player_composition_sdk_tests.exe'
         $compileFlags=@()
         $importLibraries=@()
-        $expectedChecks=177
+        $expectedChecks=186
         if ($GameDeDll) {
             if ($architecture -ne 'x64') { throw 'The supplied Game DE module requires the x64 fixture.' }
             $module=(Resolve-Path -LiteralPath $GameDeDll).Path
@@ -150,6 +165,7 @@ try {
         $result['localPlayerCompositionOwnerTested']=$stdout.Contains('Actual local player composition owner admission fixture completed')
         $result['localPlayerCompositionDispatchTested']=$stdout.Contains('Actual local player composition inherited dispatch fixture completed')
         $result['localPlayerCompositionPureSurfaceTested']=$stdout.Contains('All 58 local player SDK methods and one backend hook remain abstract')
+        $result['deathmatchSpawnTested']=$stdout.Contains('Deathmatch spawn packet exercised the registered DE player')
         $bits=if($architecture -eq 'x86'){32}else{64}
         if($result.test.exitCode -ne 0 -or $result.test.timedOut -or $result.checks -ne $expectedChecks -or $result.pointerBits -ne $bits){throw "$architecture composition SDK checks failed."}
         foreach($marker in $markers){if(-not $result[$marker]){throw "$architecture required marker missing: $marker"}}

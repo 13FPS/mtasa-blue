@@ -787,6 +787,7 @@ bool CClientPed::Spawn(const CVector& vecPosition, float fRotation, unsigned sho
             return false;
 
         auto* const       pSpawnPed = m_pPlayerPed;
+        const bool        requireRender = m_bIsLocalPlayer && m_localPlayerCleanup;
         const auto        selectionVersion = m_modelSelectionVersion;
         CModelInfo* const pSpawnModelInfo = m_pModelInfo;
         const auto        spawnModelRegistration = m_clientModel;
@@ -794,26 +795,32 @@ bool CClientPed::Spawn(const CVector& vecPosition, float fRotation, unsigned sho
         auto              isSpawnStillCurrent = [&]
         {
             return registered() && m_ulModel == usModel && m_modelSelectionVersion == selectionVersion && m_pModelInfo == pSpawnModelInfo &&
-                   m_clientModel == spawnModelRegistration && m_pPlayerPed == pSpawnPed &&
+                   m_clientModel == spawnModelRegistration && m_pPlayerPed == pSpawnPed && (!requireRender || m_localPlayerCleanup) &&
                    (!m_bIsLocalPlayer || (pLocalPlayerManager && player && pLocalPlayerManager->GetLocalPlayer() == player && HasLocalModel()));
         };
         if (!isSpawnStillCurrent())
             return false;
 
-        // DE can accept a queued skin before the native actor changes. Force
-        // its existing blocking install path and verify readback before spawn.
-        if (m_bIsLocalPlayer && m_localPlayerCleanup)
+        // DE can publish the selected ID before the native actor has a clump.
+        // Confirm both through the same actor before applying any spawn state.
+        auto hasInstalledDEModel = [&]
         {
-            const auto installedModel = pSpawnPed->GetModelIndex();
             if (!isSpawnStillCurrent())
                 return false;
-            if (installedModel != usModel)
-            {
-                if (!_ChangeModel() || !isSpawnStillCurrent())
-                    return false;
-                if (pSpawnPed->GetModelIndex() != usModel || !isSpawnStillCurrent())
-                    return false;
-            }
+            const auto installedModel = pSpawnPed->GetModelIndex();
+            if (!isSpawnStillCurrent() || installedModel != usModel)
+                return false;
+            auto* const clump = pSpawnPed->GetRpClump();
+            if (!isSpawnStillCurrent() || !clump)
+                return false;
+            const auto confirmedModel = pSpawnPed->GetModelIndex();
+            return isSpawnStillCurrent() && confirmedModel == usModel;
+        };
+
+        if (requireRender && !hasInstalledDEModel())
+        {
+            if (!isSpawnStillCurrent() || !_ChangeModel() || !isSpawnStillCurrent() || !hasInstalledDEModel())
+                return false;
         }
 
         // Remove us from our car
@@ -906,9 +913,9 @@ bool CClientPed::Spawn(const CVector& vecPosition, float fRotation, unsigned sho
         SetIsDead(false);
         if (!isSpawnStillCurrent())
             return false;
-        // Resurrection and state restoration can rebuild the actor. A
-        // successful early install cannot vouch for the final native skin.
-        if (m_bIsLocalPlayer && m_localPlayerCleanup && pSpawnPed->GetModelIndex() != usModel)
+        // Resurrection and state restoration can rebuild the actor or withdraw
+        // its clump, so validate the DE skin again before reporting success.
+        if (requireRender && !hasInstalledDEModel())
             return false;
         return isSpawnStillCurrent();
     }
@@ -4442,7 +4449,19 @@ bool CClientPed::_ChangeModel()
     }
 
     if (currentModel == m_ulModel)
-        return true;
+    {
+        if (!m_bIsLocalPlayer || !m_localPlayerCleanup)
+            return true;
+        // A failed DE install can leave the new model ID on an actor whose
+        // old clump has already been destroyed. Reuse the normal blocking
+        // path to rebuild it while retaining the current model reference.
+        const auto  version = m_modelSelectionVersion;
+        auto* const clump = player->GetRpClump();
+        if (m_pPlayerPed != player || !HasLocalModel() || !m_localPlayerCleanup || version != m_modelSelectionVersion || m_ulModel != currentModel)
+            return false;
+        if (clump)
+            return true;
+    }
 
     const auto                    requestedId = m_ulModel;
     std::shared_ptr<CClientModel> requestedRegistration;

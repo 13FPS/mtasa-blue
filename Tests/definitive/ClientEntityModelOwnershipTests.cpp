@@ -300,6 +300,15 @@ struct CClientVehicle : EntityStreaming
 struct Player
 {
     unsigned long         id = 400;
+    bool                  rendered = true;
+    unsigned              installs{};
+    std::function<void()> onClump;
+    void*                 GetRpClump()
+    {
+        if (onClump)
+            onClump();
+        return rendered ? this : nullptr;
+    }
     std::function<void()> onSwitch, afterSwitch, collectSatchels, onRead;
     bool                  refuseRead = false;
     unsigned long GetModelIndex() const
@@ -312,6 +321,7 @@ struct Player
     }
     void                  SetModelIndex(unsigned long value)
     {
+        ++installs;
         if (onSwitch)
             onSwitch();
         id = value;
@@ -385,6 +395,7 @@ struct CClientPed
         }
     }
     bool ownsActor = true;
+    bool          m_localPlayerCleanup = false;
     bool HasLocalModel() const { return m_pPlayerPed && ownsActor; }
     Player* m_pUnconfirmedSkinOwner = nullptr;
     CModelInfo* m_pUnconfirmedSkin = nullptr;
@@ -499,6 +510,27 @@ int main(int argc, char** argv)
         Check(destroyed == 0 && object.m_usModel == 400 && object.m_pModelInfo == previous && vehicle.m_usModel == 400 && vehicle.m_pModelInfo == previous &&
                   vehicle.m_pVehicle,
               "an unavailable replacement must preserve the current object and vehicle");
+        return 0;
+    }
+    if (argc == 2 && std::strcmp(argv[1], "missing-skin-clump") == 0)
+    {
+        CClientPed p;
+        Check(p.SetModel(1000), "initial skin setup");
+        auto*      current = game.GetModelInfo(1000);
+        const auto initial = p.actor.installs;
+        p.actor.rendered = false;
+        Check(p._ChangeModel() && p.actor.installs == initial && current->refs == 1, "Classic unexpectedly rebuilt a matching skin");
+        p.m_localPlayerCleanup = true;
+        p.actor.onClump = [&] { p.ownsActor = false; };
+        Check(!p._ChangeModel() && p.actor.installs == initial && current->refs == 1, "lost actor reached a same-ID repair");
+        p.actor.onClump = {};
+        p.ownsActor = true;
+        p.actor.afterSwitch = [&] { p.actor.rendered = true; };
+        Check(p._ChangeModel() && p.actor.rendered && p.actor.installs == initial + 1 && current->refs == 1 && multiplayer.automatic,
+              "same-ID repair must rebuild the clump and balance the previous reference");
+        Check(p._ChangeModel() && p.actor.installs == initial + 1 && current->refs == 1, "intact clump was rebuilt twice");
+        p.ReleaseLoadedModel();
+        Check(!current->refs, "same-ID repair retained an extra reference");
         return 0;
     }
     if (argc == 2 && std::strcmp(argv[1], "skin-not-installed") == 0)

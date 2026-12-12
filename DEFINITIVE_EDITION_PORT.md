@@ -51,10 +51,13 @@ still need the corresponding services from the current model owner.
 [Model providers](Client/game_de/CGameStockPlayerModelsDE.cpp) ·
 [Game and streaming tests](Tests/definitive/GameCameraAudioDETests.cpp)
 
-Deathmatch now checks that a queued DE skin reached the local actor before
-applying spawn state. A refused operation, a withdrawn player or a replaced
-team stops the spawn packet before it can fire `onClientPlayerSpawn`.
-The x86 and x64 tests use controlled clients. The player wrapper still needs
+Deathmatch checks the local DE actor's skin ID and render object before
+applying spawn state. If either is missing or the skin is wrong, it tries
+one blocking install. It checks both again after resurrection. A failed
+check, a withdrawn player or a replaced team suppresses `onClientPlayerSpawn`.
+All 19 spawn packet scenarios passed on x86 and x64. The x64 SDK test also
+sent spawn packets to a player registered in the DE pool with controlled
+engine services. The player wrapper still needs
 58 inherited SDK methods and a physics repair operation. It also needs a
 retail implementation of `NativePlayerSpawnAccess`, including the landing
 flag used during the initial local spawn. The adapter returns a null
@@ -62,6 +65,7 @@ flag used during the initial local spawn. The adapter returns a null
 from its authorized startup frame. These dependencies remain even with
 an x64 network DLL.
 [Player operations](Client/game_de/CPlayerPedSpawnDE.cpp) ·
+[Registered player test](Tests/definitive/LocalPlayerCompositionSdkTests.cpp) ·
 [Spawn packet tests](Tests/definitive/test_local_player_spawn.py)
 
 The DE game can classify stock player, vehicle and object models before their

@@ -38,6 +38,8 @@ class CClientEntity
 {
 };
 
+#include "LocalPlayerSpawnFixture.h"
+
 namespace
 {
     using namespace mta::game_de;
@@ -1204,6 +1206,77 @@ namespace
         }
     };
 
+    void CheckDeathmatchSpawn()
+    {
+        namespace packet = spawn_fixture;
+        SpawnOwner                              owner;
+        Game                                    game;
+        local_player_composition_fixture::Pools pools(owner);
+        game.pools = &pools;
+        packet::CClientGame   clientGame;
+        packet::CClientPlayer client;
+        packet::g_pClientGame = &clientGame;
+        packet::elementPlayer = packet::playerManager.localPlayer = &client;
+        client.m_bIsLocalPlayer = true;
+        client.m_localPlayerCleanup = 1;
+        CPedBorrowedFactoryDE<Player> factory(pools);
+        Check(factory.CreateLocalPlayer(owner.value.handle, nullptr, game, pools, nullptr, 7u) == ClockResult::Ok && pools.AssociateLocalPlayer(game, &client),
+              "Deathmatch could not claim the registered SDK player");
+        auto* row = pools.GetLocalPlayerRow();
+        client.m_pPlayerPed = row ? dynamic_cast<CPlayerPed*>(row->pEntity) : nullptr;
+        Check(client.m_pPlayerPed && row->pClientEntity == &client, "spawn received an unrelated SDK actor");
+
+        packet::CPacketHandler handler;
+        auto&                  events = packet::scenario;
+        auto                   spawn = [&](unsigned short skin)
+        {
+            events = {};
+            events.installSkinImmediately = false;
+            packet::NetBitStreamInterface data;
+            data.model = skin;
+            handler.Packet_PlayerSpawn(data);
+        };
+        owner.modelIndex = 7;
+        owner.skinType = 1;
+        spawn(0);
+        Check(events.blockingChanges == 1 && events.spawnEvents == 1 && events.deathResets == 1 && events.dimensionUpdates == 1 && owner.installs == 1 &&
+                  !owner.modelIndex && !owner.female,
+              "queued CJ was not installed before the spawn event");
+        Check(owner.order == "TFRSF" && owner.speed == 7.5f && !owner.stay && owner.vitalWrites == 1 && owner.health == 100.0f,
+              "packet skipped the SDK initial state, health or landing operations");
+
+        owner.ignore = true;
+        spawn(7);
+        Check(owner.installs == 2 && !owner.modelIndex && !events.spawnMutations && !events.spawnEvents && !events.deathResets,
+              "an ignored engine skin change reached spawn callbacks");
+        owner.ignore = false;
+        owner.order.clear();
+        owner.onReset = [&]
+        {
+            pools.InvalidateLocalPlayerClientEntity();
+            pools.AssociateLocalPlayer(game, &client);
+        };
+        spawn(0);
+        Check(owner.order == "T" && owner.vitalWrites == 1 && !events.spawnEvents && !events.dimensionUpdates,
+              "a reclaimed client at the same address inherited a pending spawn");
+        owner.onReset = {};
+        // A previous install can leave the correct numeric skin but no render
+        // object. Deathmatch must withhold success until both are present.
+        owner.render = 0;
+        spawn(0);
+        Check(events.blockingChanges == 1 && !events.spawnMutations && !events.spawnEvents && owner.vitalWrites == 1,
+              "a matching skin ID masked a missing clump");
+        owner.onInstall = [&] { owner.render = owner.value.objects + 24; };
+        spawn(0);
+        Check(events.blockingChanges == 1 && events.spawnEvents == 1 && owner.vitalWrites == 2 && owner.installs == 4,
+              "rebuilding the same skin did not allow a clean spawn retry");
+        pools.InvalidateLocalPlayerClientEntity();
+        Check(factory.Retire() == ClockResult::Ok && owner.releases == 1 && !pools.GetPedCount(), "packet fixture leaked the registered player");
+        packet::elementPlayer = packet::playerManager.localPlayer = nullptr;
+        packet::g_pClientGame = nullptr;
+        std::puts("Deathmatch spawn packet exercised the registered DE player");
+    }
+
     void CheckSpawnOperations()
     {
         SpawnOwner                              owner;
@@ -1416,6 +1489,7 @@ int main()
             Check(Refused([&] { unregistered.SetLanding(false); }, ClockResult::NotInitialized), "timing-only owner cannot supply spawn actions");
         }
         CheckSpawnOperations();
+        CheckDeathmatchSpawn();
         CheckLocalPlayerFactory();
         CheckCleanupLifetime();
         CheckOnDemandLocalPlayer();

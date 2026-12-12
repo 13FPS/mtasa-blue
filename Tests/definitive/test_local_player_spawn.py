@@ -30,6 +30,10 @@ CASES = (
     "spawn-packet-remote-replaced",
     "spawn-packet-changed-actor",
     "spawn-packet-lost-skin",
+    "spawn-packet-empty-clump",
+    "spawn-packet-repaired-clump",
+    "spawn-packet-lost-clump",
+    "spawn-packet-skin-changed-during-clump",
 )
 
 
@@ -53,6 +57,7 @@ def main():
     output.mkdir(parents=True)
     runner = Path(__file__)
     fixture = ROOT / "Tests/definitive/LocalPlayerSpawnTests.cpp"
+    header = fixture.with_name("LocalPlayerSpawnFixture.h")
     source_files = (LOGIC / "CClientPed.cpp", LOGIC / "CPacketHandler.cpp")
     receipt = {
         "platform": platform.system(),
@@ -67,6 +72,7 @@ def main():
         receipt["sourceHashes"][path.relative_to(ROOT).as_posix()] = hashlib.sha256(data).hexdigest()
         sources.append(data.decode("utf-8-sig").replace("\r\n", "\n"))
     receipt["sourceHashes"][fixture.relative_to(ROOT).as_posix()] = hashlib.sha256(fixture.read_bytes()).hexdigest()
+    receipt["sourceHashes"][header.relative_to(ROOT).as_posix()] = hashlib.sha256(header.read_bytes()).hexdigest()
     production = "\n\n".join((method(sources[0], "CClientPed", "Spawn"), method(sources[1], "CPacketHandler", "Packet_PlayerSpawn")))
 
     scratch = ROOT / "Build/tmp/local-player-spawn"
@@ -74,7 +80,8 @@ def main():
     with tempfile.TemporaryDirectory(dir=scratch) as temporary:
         work = Path(temporary)
         shutil.copyfile(fixture, work / fixture.name)
-        (work / "production.inl").write_text(production, encoding="utf-8")
+        shutil.copyfile(header, work / header.name)
+        (work / "LocalPlayerSpawnMethods.generated.inl").write_text(production, encoding="utf-8")
         env = dict(os.environ, TMP=temporary, TEMP=temporary, TMPDIR=temporary)
         for key in ("CL", "_CL_"):
             env.pop(key, None)

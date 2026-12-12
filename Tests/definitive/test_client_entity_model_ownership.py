@@ -100,7 +100,7 @@ def main():
                 with (output / "execute.log").open("wb") as log:
                     for case in ("ownership", "object-completion", "vehicle-completion", "release-refusal", "restore-refusal",
                                  "two-releases", "destruction-releases", "early-release", "final-restore",
-                                 "directory-absent", "directory-expired", "directory-lost-during-destroy", "skin-not-installed", "dff-owner"):
+                                 "directory-absent", "directory-expired", "directory-lost-during-destroy", "skin-not-installed", "missing-skin-clump", "dff-owner"):
                         if case == "dff-owner" and "#define HAS_DFF_INSTALL_CLUMP 1" not in pieces:
                             continue
                         args = [str(exe)] if case == "ownership" else [str(exe), case]

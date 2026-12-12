@@ -3690,6 +3690,8 @@ namespace ClockPrivateHierarchyParentWriteFixture {
     } elseif($Scope -eq 'PlayerMoveAnimSetterOwner'){
         $record['nativePlayerStateOwnerTested']=$text.Contains('Production local player ped and movement state checks completed')
         $record['nativePlayerStaticFlagTested']=$text.Contains('Production local player static flag checks completed')
+        $record['nativePlayerContactTested']=$text.Contains('Production local player contact checks completed')
+        if (-not $record.nativePlayerContactTested) { throw 'Local player contact checks incomplete' }
         if (-not $record.nativePlayerStaticFlagTested) { throw 'Local player static flag checks incomplete' }
         $record['nativePlayerMovingListTested']=$text.Contains('Production local player moving list admission and allocation checks completed')
         if (-not $record.nativePlayerMovingListTested) { throw 'Local player moving list checks incomplete' }

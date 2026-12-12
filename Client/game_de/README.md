@@ -120,7 +120,8 @@ claim across callbacks. Losing and reacquiring the same client address
 invalidates an in-progress operation. Entity selection supports registered
 peds and clearing the target. An unknown target cannot be reported as empty.
 The player can report stable contact even when the object lacks a registered
-wrapper. A contact entity lookup requires a registered ped. The standing
+wrapper. The native reader checks the support pointer before and after the
+lookup. Only a registered ped can be returned as an SDK entity. The standing
 transition and movement state are independent of contact. Unfreezing keeps
 friction disabled at the static mass threshold.
 The timing owner reads movement and ped state for a registered local player

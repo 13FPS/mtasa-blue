@@ -1377,6 +1377,12 @@ namespace
         owner.contactAddress = owner.value.nativePed;
         owner.onContactRead = [&] { owner.contactAddress = 0; };
         Check(Refused([&] { (void)player->IsStandingOnEntity(); }, ClockResult::BindingChanged), "contact replacement during observation is refused");
+        owner.contactAddress = owner.value.nativePed;
+        owner.onContactRead = [&] { owner.contactAddress = 0; };
+        Check(Refused([&] { (void)player->GetContactEntity(); }, ClockResult::BindingChanged), "registered support lost during lookup never escapes");
+        owner.onContactRead = [&] { owner.contactAddress = owner.value.nativePed; };
+        Check(Refused([&] { (void)player->GetContactEntity(); }, ClockResult::BindingChanged),
+              "support arriving during an empty lookup cannot become a null result");
         owner.contactAddress = 0;
         owner.order.clear();
         player->SetInitialState();

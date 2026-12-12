@@ -104,6 +104,18 @@ namespace mta::game_de
             return Write(source, NativePlayerStateProfile::FlagsOffset, value ? NativePlayerStateProfile::StaticMask : 0u);
         }
 
+        ClockResult ReadPlayerContact(const NativePedReferenceToken& source, std::uintptr_t& contact) noexcept final
+        {
+            NativePedPoseMutation pose;
+            if (!pose)
+                return ClockResult::Busy;
+            const auto     token = source;
+            std::uintptr_t player{};
+            // CPedSA::IsStandingOnEntity tests this pointer for presence. Only
+            // the SDK registry may turn it into a usable entity for the getter.
+            return Observe(BindPlayerState(), token, player, NativePlayerStateProfile::ContactOffset, contact);
+        }
+
     protected:
         ~NativePlayerStateOwner() = default;
 
@@ -167,21 +179,35 @@ namespace mta::game_de
                 return ClockResult::BindingChanged;
             if ((result = binding.check()) != ClockResult::Ok)
                 return result;
-            const bool valid = offset == NativePlayerStateProfile::FlagsOffset ? Pins(binding.image, NativePlayerStateProfile::StaticCode)
-                                                                               : Pins(binding.image, NativePlayerStateProfile::Code);
+            namespace P = NativePlayerStateProfile;
+            bool valid{};
+            switch (offset)
+            {
+                case P::PedOffset:
+                case P::MoveOffset:
+                    valid = Pins(binding.image, P::Code);
+                    break;
+                case P::FlagsOffset:
+                    valid = Pins(binding.image, P::StaticCode);
+                    break;
+                case P::ContactOffset:
+                    valid = Pins(binding.image, P::ContactCode);
+                    break;
+            }
             if (!valid || !binding.Current(ped))
                 return ClockResult::BindingChanged;
             player = ped.nativePed;
             return ClockResult::Ok;
         }
 
+        template <class Value>
         static ClockResult Observe(const NativePlayerStateBinding& binding, const NativePedReferenceToken& token, std::uintptr_t& player, std::size_t offset,
-                                   std::uint32_t& output) noexcept
+                                   Value& output) noexcept
         {
             auto result = Admit(binding, token, player, offset);
             if (result != ClockResult::Ok)
                 return result;
-            std::uint32_t first{}, second{};
+            Value first{}, second{};
             if (!NativeStreamingCompletionContext::At(player, offset, first))
                 return ClockResult::ReadFailure;
             if ((result = Admit(binding, token, player, offset)) != ClockResult::Ok)

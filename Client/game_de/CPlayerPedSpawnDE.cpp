@@ -70,12 +70,6 @@ namespace mta::game_de
             return ResolveEntity(read, "GetTargetedEntity");
         }
 
-        static ClockResult ReadContact(const void* context, std::uintptr_t& address) noexcept
-        {
-            const auto& op = *static_cast<const SpawnOperation*>(context);
-            return op.access->ReadPlayerContact(op.token, address);
-        }
-
         PlayerFootprints Footprints() const
         {
             PlayerFootprints value;
@@ -156,17 +150,32 @@ namespace mta::game_de
 
     CEntity* CPlayerPedCompositionDE::GetContactEntity() const
     {
-        return SpawnOperation(*this).ResolveEntity(&SpawnOperation::ReadContact, "GetContactEntity").entity;
+        PlayerOperation op(*this);
+        struct Contact
+        {
+            NativePlayerStateAccess&       access;
+            const NativePedReferenceToken& token;
+            static ClockResult             Read(const void* context, std::uintptr_t& address) noexcept
+            {
+                const auto& source = *static_cast<const Contact*>(context);
+                return source.access.ReadPlayerContact(source.token, address);
+            }
+        };
+        const Contact         contact{op.Access<NativePlayerStateAccess>(), op.token};
+        RegisteredPedIdentity result;
+        op.Check(ReadRegisteredEntityTarget(PedRegistry(), playerOwner, &Contact::Read, &contact, result), "GetContactEntity");
+        return result.entity;
     }
 
     bool CPlayerPedCompositionDE::IsStandingOnEntity() const
     {
         // This SDK predicate observes the presence of contact. The object can
         // have no published SDK wrapper, for example a streamed building.
-        SpawnOperation op(*this);
+        PlayerOperation op(*this);
+        auto&           access = op.Access<NativePlayerStateAccess>();
         std::uintptr_t first{}, second{};
-        op.Check(SpawnOperation::ReadContact(&op, first), "IsStandingOnEntity");
-        op.Check(SpawnOperation::ReadContact(&op, second), "IsStandingOnEntity");
+        op.Check(access.ReadPlayerContact(op.token, first), "IsStandingOnEntity");
+        op.Check(access.ReadPlayerContact(op.token, second), "IsStandingOnEntity");
         if (first != second)
             RequireSpawnResult(ClockResult::BindingChanged, "player contact");
         return first != 0;

@@ -142,6 +142,20 @@ namespace PlayerMoveAnimSetterOwnerFixture
         std::uint32_t raw{};
         std::memcpy(&raw, reinterpret_cast<void*>(ped + 0x5fc), sizeof(raw));
         Check(replaced == ClockResult::BindingChanged && raw == 1, "a late player selector change blocks the state store");
+        std::uintptr_t original{};
+        std::memcpy(&original, reinterpret_cast<void*>(ped + 0x798), sizeof(original));
+        Store(ped + 0x798, ped);
+        probe.calls = 0;
+        probe.field = ped + 0x798;
+        probe.bytes.fill(0);
+        probe.size = sizeof(std::uintptr_t);
+        std::uintptr_t output = 0x1234;
+        late = &probe;
+        const auto lost = local.ReadPlayerContact(token, output);
+        late = nullptr;
+        Store(ped + 0x798, original);
+        Check(lost == ClockResult::OwnerConflict && probe.calls == probe.trigger && output == 0x1234,
+              "losing the support in the last callback preserves the caller's prior result");
     }
     void Run(ClockImageFixture& fixture, unsigned scenario)
     {
@@ -272,6 +286,7 @@ namespace PlayerMoveAnimSetterOwnerFixture
             writes.Global(Player::PlayerIndexRva, std::uint8_t{0});
             code(NativePlayerStateProfile::Code);
             code(NativePlayerStateProfile::StaticCode);
+            code(NativePlayerStateProfile::ContactCode);
             Store(ped + 0x5fc, std::uint32_t{1});
             Store(ped + 0x600, std::uint32_t{7});
         }
@@ -467,6 +482,47 @@ namespace PlayerMoveAnimSetterOwnerFixture
                       Store(ped + 0x30, previous);
                   });
             std::printf("Production local player static flag checks completed\n");
+            pulse("local-player-contact",
+                  [&](NativeGameTimingAccess& access)
+                  {
+                      auto*                                      states = dynamic_cast<NativePlayerStateAccess*>(&access);
+                      constexpr std::array<std::size_t, 4>       offsets{0x798, 0x7b8, 0x7c8, 0x160};
+                      std::array<std::uintptr_t, offsets.size()> saved{};
+                      for (std::size_t i = 0; i != offsets.size(); ++i)
+                      {
+                          std::memcpy(&saved[i], pool.objects + offsets[i], sizeof(saved[i]));
+                          Store(ped + offsets[i], i ? ped : std::uintptr_t{});
+                      }
+                      std::uintptr_t contact = 1;
+                      Check(states && states->ReadPlayerContact(fixedToken, contact) == ClockResult::Ok && !contact,
+                            "other non-null physical associations cannot supply a missing support");
+                      constexpr std::uintptr_t unregistered = 0x123456789ab;
+                      Store(ped + 0x798, unregistered);
+                      Check(states->ReadPlayerContact(fixedToken, contact) == ClockResult::Ok && contact == unregistered,
+                            "presence preserves every address bit without dereferencing an unregistered target");
+                      Store(ped + 0x798, ped);
+                      auto stale = fixedToken;
+                      ++stale.version;
+                      Check(states->ReadPlayerContact(stale, contact) != ClockResult::Ok && contact == unregistered, "a stale player cannot report a contact");
+                      {
+                          NativePedPoseMutation placement;
+                          Check(placement && states->ReadPlayerContact(fixedToken, contact) == ClockResult::Busy && contact == unregistered,
+                                "contact is unavailable while an adapter placement owns the player");
+                      }
+                      for (const auto& pin : NativePlayerStateProfile::ContactCode)
+                      {
+                          const auto changed = static_cast<unsigned char>(pin.bytes[0] ^ 1);
+                          apply(pin.rva, &changed, 1, PAGE_EXECUTE_READ);
+                          Check(states->ReadPlayerContact(fixedToken, contact) == ClockResult::BindingChanged && contact == unregistered,
+                                "every constructor, reset, support and contact response pin is required");
+                          apply(pin.rva, pin.bytes, pin.size, PAGE_EXECUTE_READ);
+                      }
+                      Check(states->ReadPlayerContact(fixedToken, contact) == ClockResult::Ok && contact == ped,
+                            "a restored contact profile observes the actual current pointer");
+                      for (std::size_t i = 0; i != offsets.size(); ++i)
+                          Store(ped + offsets[i], saved[i]);
+                  });
+            std::printf("Production local player contact checks completed\n");
             pulse("local-player-moving-list", [&](NativeGameTimingAccess& access) { CheckMovingList(access, fixedToken, ped); });
             std::printf("Production local player moving list admission and allocation checks completed\n");
         }

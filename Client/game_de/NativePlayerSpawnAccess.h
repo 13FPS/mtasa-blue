@@ -52,9 +52,6 @@ namespace mta::game_de
         {
             return WritePlayerFlag(token, PlayerFlag::Static, value);
         }
-        // Contact, standing and targeting are independent. In particular a
-        // player can be standing on a surface with no SDK entity wrapper.
-        virtual ClockResult ReadPlayerContact(const NativePedReferenceToken&, std::uintptr_t&) noexcept = 0;
         virtual ClockResult ReadPlayerTargetRotation(const NativePedReferenceToken&, float&) noexcept = 0;
         virtual ClockResult WritePlayerTargetRotation(const NativePedReferenceToken&, float) noexcept = 0;
         // The player's selected entity is independent of the camera target.

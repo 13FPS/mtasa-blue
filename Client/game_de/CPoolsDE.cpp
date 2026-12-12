@@ -116,6 +116,8 @@ namespace mta::game_de
                 return result;
             if (claimedLocalSlot != PedCapacity)
                 return ClockResult::Busy;
+            if (client && lastClaimVersion == (std::numeric_limits<std::uint64_t>::max)())
+                return ClockResult::BindingChanged;
         }
         if (registration.registry || control.registration || link.pEntity || link.pClientEntity ||
             !MtaGame::CPedRegistryPolicy::MayCreate(pedRegistrationCount, PedCapacity) || control.version == (std::numeric_limits<std::uint64_t>::max)())
@@ -132,7 +134,10 @@ namespace mta::game_de
         registration.index = index;
         registration.version = control.version;
         if (localPlayer && client)
+        {
             claimedLocalSlot = index;
+            ++lastClaimVersion;
+        }
         return ClockResult::Ok;
     }
     ClockResult CPoolsDE::Detach(BorrowedPedRegistration& registration) noexcept
@@ -498,6 +503,14 @@ namespace mta::game_de
         return row && dynamic_cast<CPlayerPed*>(row->pEntity) ? row : nullptr;
     }
 
+    std::uint64_t CPoolsDE::LocalPlayerClaimVersion(const CPed& player) const noexcept
+    {
+        const auto index = claimedLocalSlot;
+        if (!Matches(index) || pedControls[index].expectedPed != &player || !pedControls[index].expectedClient)
+            return 0;
+        return lastClaimVersion;
+    }
+
     void CPoolsDE::ClearLocalPlayerClient(CPed* player, CClientEntity* client) noexcept
     {
         if (pendingClaim && pendingClaim->client == client && (!player || player == pendingClaim->player))
@@ -512,10 +525,11 @@ namespace mta::game_de
         // pair belongs to the old registration even after a save or owner reset.
         auto*      registered = control.expectedPed;
         const auto version = control.version;
+        const auto claim = lastClaimVersion;
         const auto stillOwned = [&]
         {
-            return claimedLocalSlot == index && Matches(index) && control.version == version && control.expectedPed == registered &&
-                   control.expectedClient == client;
+            return claimedLocalSlot == index && lastClaimVersion == claim && Matches(index) && control.version == version &&
+                   control.expectedPed == registered && control.expectedClient == client;
         };
         try
         {
@@ -602,8 +616,13 @@ namespace mta::game_de
             pedControls[index].version != version || row.pClientEntity != previous || pendingClaim->cancelled ||
             (claimedLocalSlot != PedCapacity && claimedLocalSlot != index))
             return false;
+        const bool newClaim = claimedLocalSlot != index;
+        if (newClaim && lastClaimVersion == (std::numeric_limits<std::uint64_t>::max)())
+            return false;
         if (!MtaGame::CPedRegistryPolicy::AssociateIfPresent(pedLinks, index, client))
             return false;
+        if (newClaim)
+            ++lastClaimVersion;
         claimedLocalSlot = index;
         pedControls[index].expectedClient = client;
         return true;

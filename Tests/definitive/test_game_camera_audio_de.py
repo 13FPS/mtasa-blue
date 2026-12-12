@@ -73,7 +73,9 @@ def main():
     if not all(obj.is_file() for obj in objects) or not any(project_objects(command) == expected_paths for command in link_commands):
         parser.error("the normal Game DE link did not include the current object set")
     required_objects = {"CGameClientServicesDE.obj", "CGameCameraAudioDE.obj", "CCameraCamsDE.obj", "CCameraTransitionDE.obj",
-                        "CPoolsDE.obj", "CGameDE.obj", "GameSdkStrings.obj", "CGameObjectGroupResetDE.obj"}
+                        "CPoolsDE.obj", "CGameDE.obj", "CGameStockPlayerModelsDE.obj", "GameSdkStrings.obj", "CGameObjectGroupResetDE.obj",
+                        "CWorldSessionDE.obj", "CWorldGroundDE.obj", "CWorldLineDE.obj", "CWorldAreaDE.obj", "CWorldJetpackHeightDE.obj",
+                        "CWorldIgnoreEntityDE.obj", "CAnimManagerDE.obj", "CModelInfoCJDE.obj"}
     if required_objects.difference(obj.name for obj in objects):
         parser.error("build the current Game DE Release x64 project first")
     output = ROOT / "Build/definitive-recovery" / ("game-camera-audio-" + uuid4().hex)
@@ -95,14 +97,18 @@ def main():
             return proc.stdout.decode(errors="replace")
 
         includes = [work, ROOT / "Shared/sdk", ROOT / "Client/sdk", ROOT / "Client/game_de",
-                    ROOT / "vendor/sparsehash/src/windows", ROOT / "vendor/sparsehash/src"]
-        options = ["/nologo", "/std:c++20", "/EHsc", "/MT", "/Gy", "/O2", "/DWIN32", "/DNOMINMAX",
+                    ROOT / "vendor/sparsehash/src/windows", ROOT / "vendor/sparsehash/src", ROOT / "vendor"]
+        options = ["/nologo", "/std:c++20", "/Zc:__cplusplus", "/EHsc", "/MT", "/Gy", "/O2", "/DWIN32", "/DNOMINMAX",
                    "/DMTA_RELEASE", "/D_CRT_SECURE_NO_WARNINGS", "/D_SCL_SECURE_NO_WARNINGS", *["/I" + str(path) for path in includes]]
         types = {"Game": "mta::game_de::CGameClientServicesDE", "Settings": "mta::game_de::CGameSettingsDE", "Audio": "mta::game_de::CAudioEngineDE",
-                 "Camera": "mta::game_de::CCameraTransitionDE", "Pools": "mta::game_de::CPoolsDE",
-                 "Model": "mta::game_de::CModelInfoRequestDE", "LegacyGame": "CGame", "Streaming": "mta::game_de::CStreamingDE"}
+                 "Camera": "mta::game_de::CCameraTransitionDE", "Pools": "mta::game_de::CPoolsDE", "World": "mta::game_de::CWorldSessionDE",
+                 "Model": "mta::game_de::CModelInfoRequestDE", "AnimManager": "mta::game_de::CAnimManagerDE",
+                 "LegacyGame": "CGame", "Core": "CCoreInterface", "Streaming": "mta::game_de::CStreamingDE", "Store": "CColStore"}
         required_methods = {"Game": {"GetCamera", "GetAudioEngine", "GetAESoundManager", "GetSettings", "GetPools", "InitLocalPlayer", "GetModelInfo",
+                                     "GetAnimManager", "GetWorld", "GetCollisionStore", "ResetModelFlags", "ResetAlphaTransparencies", "ResetModelTextureDictionaries",
                                      "RestoreDefaultObjectGroupProperties", "RestoreObjectModelGroups"},
+                            "World": {"FindGroundZFor3DPosition", "IsLineOfSightClear", "GetCurrentArea", "GetJetpackMaxHeight", "IgnoreEntity",
+                                      "HasCollisionBeenLoaded"},
                             "Model": {"IsValid", "GetInterface", "GetModel", "GetRefCount"},
                             "Settings": {"GetVolumetricShadowsEnabledByVideoSetting", "IsDynamicPedShadowsEnabledByVideoSetting",
                                          "ResetVolumetricShadows", "ResetDynamicPedShadows", "UpdateFieldOfViewFromSettings", "GetNumVideoModes",
@@ -116,16 +122,20 @@ def main():
             probe = work / "probe.cpp"
             probe.write_text('#include "CGameClientServicesDE.h"\n#include "CGameSettingsDE.h"\n#include "CAudioEngineDE.h"\n'
                              '#include "CCameraTransitionDE.h"\n#include "CPoolsDE.h"\n#include "CModelInfoRequestDE.h"\n#include "CStreamingDE.h"\n'
+                             '#include "CAnimManagerDE.h"\n#include "CWorldSessionDE.h"\n#include <game/CColStore.h>\n'
+                             + ('#include <SharedUtil.h>\n#include <core/CCoreInterface.h>\n' if label == "Core" else "")
                              + f"struct Receiver : {typename} {{}};\nvoid CheckAbstract(Receiver) {{}}\n")
             methods = missing_methods(run("inspect-" + label, ["cl", *options, "/Zs", probe], check=False))
             remaining = [name for name, _ in methods]
-            if label != "LegacyGame":
+            if label not in ("LegacyGame", "Core", "Store"):
                 outstanding[label] = remaining
             forbidden = required_methods.get(label, set())
             if forbidden.intersection(remaining):
                 raise RuntimeError(f"missing production {label} methods: {forbidden.intersection(remaining)}")
             (work / f"{label}.generated.inl").write_text("\n".join(sig + " override { std::abort(); }" for name, sig in methods
                                                                    if not (label == "Settings" and name in settings_receivers
+                                                                           or label == "Core" and name == "LogEvent"
+                                                                           or label == "Store" and name in ("AddRef", "RemoveRef", "HasCollisionLoaded")
                                                                            or label == "Model" and name == "GetParentID"
                                                                            or label == "LegacyGame" and name in ("GetBaseIDforTXD", "GetModelInfo"))))
 
@@ -157,10 +167,36 @@ def main():
             model_probes.append(f"class {manager} {{ public: static bool IsValidModel(unsigned long); }};\n"
                                 + method + f'\nextern "C" __declspec(dllexport) bool CanUse{kind}Model(CGame* game, DWORD model) {{\n'
                                 f'    g_pGame = game; return {manager}::IsValidModel(model);\n}}\n')
+        ped_source_path = ROOT / "Client/mods/deathmatch/logic/CClientPed.cpp"
+        ped_source = ped_source_path.read_text(encoding="utf-8-sig")
+
+        def production_ped_method(signature):
+            start = ped_source.index(signature)
+            return ped_source[start:ped_source.index("\n}", start) + 2]
+
+        ped_ground_methods = "\n".join(production_ped_method(signature) for signature in
+                                          ("float CClientPed::GetDistanceFromGround()", "bool CClientPed::IsOnGround(bool checkVehicles)"))
+        ped_ground_probe = ('#include <CVector.h>\n#include <CVector2D.h>\n#include <SharedUtil.Math.h>\n#include <game/CGame.h>\n#include <game/CWorld.h>\n'
+                            '#include <game/CPed.h>\n#include <stdexcept>\nusing namespace SharedUtil;\n'
+                            'class CClientPed { public:\n'
+                            '    explicit CClientPed(const CVector& position) : position(position) {}\n'
+                            '    void GetPosition(CVector& output) const { output = position; }\n'
+                            '    float GetDistanceFromGround(); bool IsOnGround(bool checkVehicles);\n'
+                            '    CVector position; CPed* m_pPlayerPed{};\n};\n' + ped_ground_methods + '\n'
+                            'extern "C" __declspec(dllexport) bool ProbeClientPedGroundDistance(CGame* game, float x, float y, float z, float* distance) noexcept {\n'
+                            '    if (!game || !distance) return false; g_pGame = game; CClientPed ped(CVector(x, y, z));\n'
+                            '    try { *distance = ped.GetDistanceFromGround(); return true; } catch (...) { return false; }\n}\n'
+                            'extern "C" __declspec(dllexport) bool ProbeClientPedIsOnGround(CGame* game, float x, float y, float z, bool* isOnGround) noexcept {\n'
+                            '    if (!game || !isOnGround) return false; g_pGame = game; CClientPed ped(CVector(x, y, z));\n'
+                            '    try { *isOnGround = ped.IsOnGround(true); return true; } catch (...) { return false; }\n}\n'
+                            'extern "C" __declspec(dllexport) bool ProbeClientPedGroundRefusal(CGame* game, float x, float y, float z) noexcept {\n'
+                            '    if (!game) return false; g_pGame = game; CClientPed ped(CVector(x, y, z));\n'
+                            '    try { (void)ped.GetDistanceFromGround(); } catch (const std::runtime_error&) { return true; } catch (...) { return false; }\n'
+                            '    return false;\n}\n')
         probe.write_text('#include <windows.h>\n#include <cstdint>\n#include <SharedUtil.Defines.h>\n#include <SharedUtil.IntTypes.h>\n'
                          '#include <game/CCamera.h>\n#include <game/CCameraTransitionFOV.h>\n'
                          '#include <game/CCameraTransitionView.h>\n#include <game/CGameModelQuery.h>\n#include <game/CModelInfoBounds.h>\n'
-                         '#include <game/CLocalPlayerPool.h>\nstatic CGame* g_pGame;\n' + "".join(model_probes)
+                         '#include <game/CLocalPlayerPool.h>\nstatic CGame* g_pGame;\n' + ped_ground_probe + "".join(model_probes)
                          + 'extern "C" __declspec(dllexport) MtaGame::CLocalPlayerPool* FindSelectedPool(CPools* pools) {\n'
                          '    return dynamic_cast<MtaGame::CLocalPlayerPool*>(pools);\n}\n'
                          + 'extern "C" __declspec(dllexport) bool ReadClientModelBounds(CGame* game, DWORD model, CBoundingBox* output) {\n'
@@ -183,7 +219,13 @@ def main():
         sources = [HOST, Path(__file__), ROOT / "Client/game_de/CGameCameraAudioDE.h", ROOT / "Client/game_de/CGameCameraAudioDE.cpp",
                    ROOT / "Client/game_de/CGameObjectGroupResetDE.h", ROOT / "Client/game_de/CGameObjectGroupResetDE.cpp",
                    ROOT / "Client/game_de/CGameClientServicesDE.h", ROOT / "Client/game_de/CGameClientServicesDE.cpp",
+                   ROOT / "Client/game_de/CAnimManagerDE.h", ROOT / "Client/game_de/CAnimManagerDE.cpp",
+                   *sorted((ROOT / "Client/game_de").glob("CWorld*DE.*")), ROOT / "Client/sdk/game/CWorld.h",
+                   ROOT / "Client/game_de/NativeCollisionStoreAccess.h", ROOT / "Client/sdk/game/CColStore.h", ROOT / "Client/sdk/game/CPed.h",
                    ROOT / "Client/game_de/CCameraCamsDE.h", ROOT / "Client/game_de/CGameDE.h", ROOT / "Client/game_de/CGameDE.cpp",
+                   ROOT / "Client/game_de/CModelInfoFlagResetDE.h",
+                   ROOT / "Client/game_de/CModelInfoCJDE.h", ROOT / "Client/game_de/CGameStockPlayerModelsDE.cpp",
+                   ROOT / "Client/game_de/NativeModelBackingReferenceController.cpp", ROOT / "Client/sdk/core/CCoreInterface.h",
                    ROOT / "Client/game_de/CModelInfoRequestDE.h", ROOT / "Client/game_de/CModelInfoRequestDE.cpp", ROOT / "Client/game_de/CModelInfoDE.h",
                    ROOT / "Client/game_de/CGameSettingsDE.h", ROOT / "Client/game_de/CGameDisplaySettingsDE.h",
                    ROOT / "Client/sdk/game/CGameSettingsProfile.h", ROOT / "Client/sdk/core/CCVarsInterface.h",
@@ -196,6 +238,8 @@ def main():
                    ROOT / "Client/sdk/game/CModelInfoLookup.h", ROOT / "Client/sdk/game/CGameModelVisibleTime.h",
                    ROOT / "Client/sdk/game/CModelInfoBounds.h", ROOT / "Client/sdk/game/CLocalPlayerPool.h",
                    ROOT / "Shared/mods/deathmatch/logic/lua/CLuaMultiReturn.h", engine_defs, *managers, ROOT / "Shared/sdk/CMatrix.h",
+                   ped_source_path, ROOT / "Shared/sdk/SharedUtil.Math.h", ROOT / "Shared/sdk/CVector.h", ROOT / "Shared/sdk/CVector2D.h",
+                   ROOT / "Client/sdk/game/CGame.h",
                    lua_callback, catalog_fixture, lua_dll, lua_lib, *(ROOT / "vendor/lua/src" / h for h in ("lua.h", "luaconf.h", "lauxlib.h"))]
         record = {"success": True, "checks": checks, "abstractMethods": outstanding, "normalObjects": str(object_dir), "normalObjectCount": len(objects),
                   "retailAudioRoot": env["MTA_DE_AUDIO_ROOT"] if args.cooked_root else None,

@@ -50,6 +50,14 @@ namespace mta::game_de
         void SetVoice(const char* typeName, const char* voiceName) override;
 
     protected:
+        // The SDK exposes some IDE properties as a single bit and others as
+        // alternatives in one packed field. Readers and writers share the map.
+        struct IdeField
+        {
+            std::uint16_t mask, enabled, disabled = 0;
+        };
+        static IdeField GetIdeField(eModelIdeFlag flag) noexcept;
+
         // The SDK's public GetModel is nonconst and may be overridden. Const
         // native reads need the same constructor key without casting away
         // constness or trusting a derived facade's public model identity.

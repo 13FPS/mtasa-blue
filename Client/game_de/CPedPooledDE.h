@@ -34,6 +34,7 @@ namespace mta::game_de
     {
     public:
         CEntitySAInterface* GetInterface() override;
+        CPedSAInterface*    GetPedInterface() noexcept override;
         ~CPedPooledDE() override = default;
         CPedPooledDE(const CPedPooledDE&) = delete;
         CPedPooledDE& operator=(const CPedPooledDE&) = delete;
@@ -42,11 +43,13 @@ namespace mta::game_de
 
     protected:
         CPedPooledDE(CPoolsDE& pools, NativeGameTimingAccess& owner) noexcept : registry(pools), nativeOwner(owner) {}
+        CPoolsDE& PedRegistry() const noexcept { return registry; }
 
     private:
         friend class CCamTargetDE;
         friend class CCameraTargetDE;
         friend class CPoolsEntityDE;
+        friend class CPlayerPedCompositionDE;
         using CameraTargetReader = ClockResult (*)(const void*, std::uintptr_t&) noexcept;
         // A complete confirmed lookup result lets the pool client adapter keep
         // the original CPU token and native identity through its final read.

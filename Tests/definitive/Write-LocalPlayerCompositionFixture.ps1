@@ -12,25 +12,39 @@ function Write-LocalPlayerCompositionFixture([string]$RepositoryRoot,[string]$Ou
     $class=$text.Substring($begin)
     $lines=@($class -split '\r?\n' | Where-Object {$_ -match '\s+override\b'})
     $pedRejectors=@($lines | Where-Object {
-        $_ -notmatch '\b(?:GetInterface|GetRpClump|GetOccupiedSeat|SetOccupiedSeat|ClearWeapons|AddProjectile|GetDistanceFromCentreOfMassToBaseOfModel)\s*\(' -and
+        $_ -notmatch '\b(?:GetInterface|GetPedInterface|GetRpClump|GetOccupiedSeat|SetOccupiedSeat|ClearWeapons|AddProjectile|GetDistanceFromCentreOfMassToBaseOfModel|IsPlayingAnimation|SetFrozen|GetContactEntity|IsStandingOnEntity|SetIsStanding|GetMoveState|GetPedState|SetPedState)\s*\(' -and
+        $_ -notmatch '\b(?:SetLanding|IsBackfaceCulled|SetBackfaceCulled|SetUpdateMetricsRequired|IsStaticWaitingForCollision|SetStaticWaitingForCollision|IsStatic|SetStatic|GetUnderwater|SetUnderwater)\s*\(' -and
+        $_ -notmatch '\b(?:GetTargetRotation|SetTargetRotation|GetFootBlood|SetFootBlood|SetModelIndex|Respawn)\s*\(' -and
         $_ -notmatch '\bGetWeapon\s*\(eWeapon(?:Type|Slot)\b' -and $_ -notmatch '\b(?:GetPedSound|GetVoice|SetVoice|ResetVoice|HasPedIntelligence|GetPedIntelligence)\s*\('
     })
-    if($lines.Count -ne 101 -or $pedRejectors.Count -ne 84){throw 'Expected 84 remaining ped and backend overrides from the rebuild fixture.'}
+    if($lines.Count -ne 101 -or $pedRejectors.Count -ne 59){throw "Expected 101 total and 59 remaining ped/backend overrides; got $($lines.Count) and $($pedRejectors.Count)."}
     $player=[IO.File]::ReadAllText((Join-Path $RepositoryRoot 'Client/sdk/game/CPlayerPed.h'))
     $playerRejectors=@(foreach($match in [regex]::Matches($player,'virtual\s+(?<signature>[^;{}]+?)\s*=\s*0\s*;')) {
         $signature=[regex]::Replace($match.Groups['signature'].Value,'\s+',' ').Trim()
-        if($signature -notmatch '\b(?:GetWanted|GetMoveAnim|SetMoveAnim)\s*\('){$signature+' override {Unqualified("Player");}'}
+        if($signature -notmatch '\b(?:GetWanted|GetMoveAnim|SetMoveAnim|SetInitialState|GetTargetedEntity|SetTargetedEntity)\s*\('){$signature+' override {Unqualified("Player");}'}
     })
-    if($playerRejectors.Count -ne 3){throw 'Strict remaining player surface changed.'}
+    if($playerRejectors.Count -ne 0){throw 'Strict remaining player surface changed.'}
     $rejectors=@($pedRejectors)+@($playerRejectors)
     $declarations=@($rejectors | ForEach-Object {([regex]::Replace($_,'\s+override\b.*$',' override;')).Replace('protected:','').Trim()})
-    if($declarations.Count -ne 87){throw 'Expected 86 SDK methods and one backend hook.'}
+    if($declarations.Count -ne 59){throw 'Expected 58 SDK methods and one backend hook.'}
+    $animationHeader=[IO.File]::ReadAllText((Join-Path $RepositoryRoot 'Client/sdk/game/CAnimManager.h'))
+    $animationHeader=[regex]::Replace($animationHeader,'(?s)/\*.*?\*/|//[^\r\n]*','')
+    $animationManagerRejectors=@(foreach($match in [regex]::Matches($animationHeader,'virtual\s+(?<signature>[^;{}]+?)\s*=\s*0\s*;')) {
+        $signature=[regex]::Replace($match.Groups['signature'].Value,'\s+',' ').Trim()
+        if($signature -notmatch '\bRpAnimBlendClumpGetAssociation\s*\(\s*RpClump\s*\*\s*[^,]+,\s*const char\s*\*\s*\w+\s*\)'){
+            $signature+' override {Unqualified("AnimationManager::unsupported");}'
+        }
+    })
+    if(-not $animationHeader.Contains('RpAnimBlendClumpGetAssociation(RpClump* pClump, const char* szAnimName)')){
+        throw 'Regular clump animation-name lookup signature changed.'
+    }
+    $animationManagerBase=@('class AnimationManagerBase : public CAnimManager {public:')+$animationManagerRejectors+@('};')
     $weaponHeader=[IO.File]::ReadAllText((Join-Path $RepositoryRoot 'Client/sdk/game/CWeapon.h'))
     $rejectingWeaponMethods=@(foreach($match in [regex]::Matches($weaponHeader,'virtual\s+(?<signature>[^;{}]+?)\s*=\s*0\s*;')) {
         $signature=[regex]::Replace($match.Groups['signature'].Value,'\s+',' ').Trim()
         if($signature -notmatch '\b(?:GetPed|GetSlot|SetAmmoInClip|SetAmmoTotal|Remove)\s*\('){$signature+' override {Unqualified("Weapon");}'}
     })
-    $body=@($prefix,'class WeaponBase : public CWeapon {public:')+@($rejectingWeaponMethods)+@('};',
+    $body=@($prefix)+$animationManagerBase+@('class WeaponBase : public CWeapon {public:')+@($rejectingWeaponMethods)+@('};',
         'class Player final : public mta::game_de::CPlayerPedCompositionDE { public:',
         'Player(mta::game_de::NativeGameTimingAccess& owner,const mta::game_de::NativePedReferenceToken& token,CGame& game,mta::game_de::CPoolsDE& pools,CWanted* wanted,std::uint32_t wrapperType,unsigned* destroyed=nullptr) : CPlayerPedCompositionDE(owner,token,game,pools,wanted,wrapperType),destructionCount(destroyed) {}',
         '~Player() override {if(destructionCount)++*destructionCount;}',
@@ -65,7 +79,7 @@ function Write-LocalPlayerCompositionFixture([string]$RepositoryRoot,[string]$Ou
     $body=@('#pragma once','#if defined(_MSC_VER)','#pragma warning(push)','#pragma warning(disable : 4100 4250)','#endif')+$body+@('#if defined(_MSC_VER)','#pragma warning(pop)','#endif')
     [IO.File]::WriteAllLines($OutputPath,$body,[Text.UTF8Encoding]::new($false))
     [ordered]@{path=$OutputPath;sha256=(Get-FileHash -LiteralPath $OutputPath -Algorithm SHA256).Hash.ToLowerInvariant();
-        inheritedSdkSignatures=84;rejectingPedSdkSignatures=83;rejectingPlayerSdkSignatures=3;rejectingBackendHooks=1;
-        pureOmissionProbes=87;historicalTestsExecuted=$false;productionFactoryPublished=$false;
+        inheritedSdkSignatures=111;rejectingPedSdkSignatures=58;rejectingPlayerSdkSignatures=0;rejectingBackendHooks=1;
+        pureOmissionProbes=59;animationManagerRejectors=$animationManagerRejectors.Count;historicalTestsExecuted=$false;productionFactoryPublished=$false;
         parentRebuild=$parent;parentPools=$poolReceipt}
 }

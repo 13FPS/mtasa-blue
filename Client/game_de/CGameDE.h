@@ -22,6 +22,8 @@
 #include <optional>
 #include <vector>
 
+class CCoreInterface;
+
 namespace mta::game_de
 {
     class CModelInfoRequestDE;
@@ -51,6 +53,10 @@ namespace mta::game_de
         bool                VerifySADataFileNames() override;
         bool                IsCheatEnabled(const char* name) override;
         bool                SetCheatEnabled(const char* name, bool enabled) override;
+        // Restore only defaults recorded by DE wrappers after successful
+        // mutations. Untracked wrappers have no model state to reset.
+        void ResetModelFlags() override;
+        void ResetAlphaTransparencies() override;
 
         void SetAsyncLoadingFromScript(bool enabled, bool forced) override;
         void SuspendASyncLoading(bool suspended, uint autoUnsuspendDelay = 0) override;
@@ -89,13 +95,17 @@ namespace mta::game_de
         // A cold CJ request can need skin 7 before either wrapper exists.
         // Install each slot's constructor before Deathmatch requests the skin.
         void BindModelInfoFactory(DWORD model, ModelInfoFactory create);
+        // The Core reporter outlives the session and both lazy stock models.
+        void BindStockPlayerModels(CCoreInterface& core);
+        void RestoreModelDefaults(const char* operation, void (*restore)(CModelInfo&));
 
         CWeaponInfo* ResolveWeaponInfoSlot(std::size_t slot) override;
         // Later startup services share this game's captured constructor graph.
         // A current native callback alone cannot renew an older game binding.
         // Historical unprepared constructor routes keep their existing policy.
-        void        RequirePreparedServiceBinding(const char* operation);
-        ClockResult PreparedServiceBindingStatus() const noexcept;
+        void          RequirePreparedServiceBinding(const char* operation);
+        ClockResult   PreparedServiceBindingStatus() const noexcept;
+        std::uint64_t PreparedServiceGeneration() const noexcept { return preparedServices.generation; }
 
         enum class ConstructorServices : unsigned char
         {
@@ -146,6 +156,7 @@ namespace mta::game_de
         NativeDataFileNamesReader                                                          dataFileNames;
         std::map<DWORD, ModelFactoryEntry>                                                 modelFactories;
         ModelInfoStore                                                                     modelInfo;
+        bool                                                                               restoringModels = false;
         int                                                                                checkStatus = 0;
         CPed*                                                                              pedContext = nullptr;
         PreWeaponFireHandler*                                                              preWeaponFireHandler = nullptr;

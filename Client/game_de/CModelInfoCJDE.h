@@ -1,27 +1,46 @@
 /****************************************************************************
  * PROJECT: Multi Theft Auto
  * LICENSE: See LICENSE in the repository root
- * PURPOSE: Bind the stock CJ model to its reserved player slot
+ * PURPOSE: Bind CJ and the default skin to their reserved player slots
  ****************************************************************************/
 #pragma once
 #include "CModelInfoStartupDE.h"
+#include "NativeModelForceUnloadAccess.h"
+#include "NativeModelPedVoiceAccess.h"
+#include "NativeModelTextureDictionaryAccess.h"
 #include <game/CColStore.h>
 #include <game/CGame.h>
+#include <optional>
 #include <stdexcept>
+#include <type_traits>
 
 namespace mta::game_de
 {
-    class CModelInfoCJDE : public CModelInfoStartupDE
+    class CModelInfoStockPlayerDE : public CModelInfoStartupDE
     {
-    public:
-        DWORD                      GetModel() final override { return 0; }
-        CBaseModelInfoSAInterface* GetInterface() final override { return reinterpret_cast<CBaseModelInfoSAInterface*>(ReadStockInterface(owner)); }
-        bool                       IsValid() final override { return GetInterface() != nullptr; }
-        unsigned int               GetParentID() final override { return 0; }
-        void                       SetIdeFlags(unsigned int ide) final override
+    protected:
+        // The leaf is constructible only from an already-issued stock slot
+        // capability and checked model services; the base binds that token
+        // before any model request or native reference acquisition.
+        CModelInfoStockPlayerDE(std::uint32_t slot, NativeModelClassificationAccess& classification, NativeModelLodAccess& lod, NativeModelTimeAccess& time,
+                                NativeModelWheelAccess& wheel, NativeModelObjectGroupAccess& groups, NativeModelDummiesAccess& dummies, CGame& game,
+                                NativeModelBackingReferenceAccess& referenceOwner, const NativeModelBackingReferenceToken& reference, CCoreInterface& core)
+            : CModelInfoStartupDE(RequireStockSlot(classification, slot, reference, referenceOwner), classification, lod, time, wheel, groups, dummies, game,
+                                  referenceOwner, reference, core),
+              owner(classification)
         {
-            if (!GetInterface())
-                return;
+        }
+
+    public:
+        DWORD                      GetModel() final override { return NativeModelIndex(); }
+        CBaseModelInfoSAInterface* GetInterface() final override
+        {
+            return reinterpret_cast<CBaseModelInfoSAInterface*>(ReadStockInterface(owner, NativeModelIndex()));
+        }
+        bool         IsValid() final override { return GetInterface() != nullptr; }
+        unsigned int GetParentID() final override { return 0; }
+        void         SetIdeFlags(unsigned int ide) final override
+        {
             // Peds use only the five base IDE flags. SetFlags owns the same
             // original-value record and preserves the current collision-loaded bit.
             unsigned short flags = 0;
@@ -39,8 +58,8 @@ namespace mta::game_de
         }
         bool IsDamageableAtomic() final override
         {
-            if (!GetInterface())
-                throw std::runtime_error("DE stock CJ metadata is absent");
+            if (!ReadStockInterface(owner, NativeModelIndex()))
+                throw std::runtime_error("DE stock player model metadata is absent");
             return false;
         }
         // Classic queues IPL restreams only for world-object IDs above 611.
@@ -63,8 +82,15 @@ namespace mta::game_de
         void*        GetVehicleSuspensionData() final override { RequireVehicle(); }
         void*        SetVehicleSuspensionData(void*) final override { RequireVehicle(); }
 
+        unsigned short GetTextureDictionaryID() final override;
+        void           SetTextureDictionaryID(unsigned short dictionary) final override;
+        void           ResetTextureDictionaryID() final override;
+        bool           ForceUnload() final override;
+        void           GetVoice(short* voiceType, short* voice) final override;
+        void           SetVoice(short voiceType, short voice) final override;
+
         // CClientModel allocates only empty slots and deallocates only a slot
-        // it allocated. This receiver always represents the original model 0.
+        // it allocated. Stock player slots cannot become custom allocations.
         void MakePedModel(const char*) final override { RequireCustomSlot(); }
         void MakeObjectModel(unsigned short) final override { RequireCustomSlot(); }
         void MakeObjectDamageableModel(std::uint16_t) final override { RequireCustomSlot(); }
@@ -73,58 +99,100 @@ namespace mta::game_de
         void MakeClumpModel(unsigned short) final override { RequireCustomSlot(); }
         void DeallocateModel() final override { RequireCustomSlot(); }
 
-    protected:
-        CModelInfoCJDE(NativeModelClassificationAccess& classification, NativeModelLodAccess& lod, NativeModelTimeAccess& time, NativeModelWheelAccess& wheel,
-                       NativeModelObjectGroupAccess& groups, NativeModelDummiesAccess& dummies, CGame& game, NativeModelBackingReferenceAccess& referenceOwner,
-                       const NativeModelBackingReferenceToken& reference, CCoreInterface& core)
-            : CModelInfoStartupDE(RequireStockSlot(classification, reference), classification, lod, time, wheel, groups, dummies, game, referenceOwner,
-                                  reference, core),
-              owner(classification)
+    private:
+        template <class Service>
+        Service& RequireModelService(const char* missing) const
         {
+            // Derive every optional interface from the classification owner,
+            // so no foreign model bank can supply the write side.
+            auto* service = dynamic_cast<Service*>(&owner);
+            if (!service)
+                throw std::runtime_error(missing);
+            return *service;
         }
 
-    private:
-        NativeModelClassificationAccess& owner;
+        struct Operation
+        {
+            bool& active;
+            explicit Operation(bool& active) : active(active)
+            {
+                if (active)
+                    throw std::runtime_error("DE stock player model operation is already in progress");
+                active = true;
+            }
+            ~Operation() { active = false; }
+        };
+
+        NativeModelClassificationAccess&                       owner;
+        std::optional<NativeModelTextureDictionaryObservation> originalTextureDictionary;
+        bool                                                   operationActive = false;
+
+        NativeModelTextureDictionaryObservation ReadTextureDictionary();
+        NativeModelPedVoiceObservation          ReadPedVoice();
+        void                                    ForgetStaleTextureDefault(const NativeModelAllocationIdentity& allocation);
+        void        VerifySameAllocation(const NativeModelAllocationIdentity& allocation, std::uintptr_t before, const char* operation);
+        static void RequireServiceResult(ClockResult result, const char* operation);
 
         void ChangeCollisionReference(void (CColStore::*change)(CollisionSlot))
         {
-            const auto* before = GetInterface();
+            const auto index = NativeModelIndex();
+            const auto before = ReadStockInterface(owner, index);
             if (!before)
-                throw std::runtime_error("DE stock CJ metadata is absent");
+                throw std::runtime_error("DE stock player model metadata is absent");
             auto* store = GameSession().GetCollisionStore();
             if (!store)
-                throw std::runtime_error("DE stock CJ requires the session collision store");
+                throw std::runtime_error("DE stock player model requires the session collision store");
             NativeModelBounds collider;
-            if (owner.ReadModelBounds(0, collider) != ClockResult::Ok || !collider.present || GetInterface() != before)
-                throw std::runtime_error("DE stock CJ collision slot could not be verified");
+            if (owner.ReadModelBounds(index, collider) != ClockResult::Ok || !collider.present || ReadStockInterface(owner, index) != before)
+                throw std::runtime_error("DE stock player model collision slot could not be verified");
             (store->*change)(collider.collisionSlot);
         }
 
-        static std::uintptr_t ReadStockInterface(NativeModelClassificationAccess& access)
+        static std::uintptr_t ReadStockInterface(NativeModelClassificationAccess& access, std::uint32_t modelIndex)
         {
             std::uintptr_t before{}, after{};
-            if (access.ReadModelInterface(0, before) != ClockResult::Ok)
-                throw std::runtime_error("DE stock CJ model interface read failed");
+            if (access.ReadModelInterface(modelIndex, before) != ClockResult::Ok)
+                throw std::runtime_error("DE stock player model interface read failed");
             if (!before)
                 return 0;
             NativeModelTypeObservation type;
             bool                       player{};
-            if (access.ReadModelType(0, type) != ClockResult::Ok || !type.hasModel || type.nativeType != static_cast<unsigned char>(eModelInfoType::PED) ||
-                access.ReadModelPlayerPredicate(0, player) != ClockResult::Ok || !player || access.ReadModelInterface(0, after) != ClockResult::Ok ||
-                after != before)
-                throw std::runtime_error("DE model slot zero could not be verified as the current stock CJ");
+            if (access.ReadModelType(modelIndex, type) != ClockResult::Ok || !type.hasModel ||
+                type.nativeType != static_cast<unsigned char>(eModelInfoType::PED) || access.ReadModelPlayerPredicate(modelIndex, player) != ClockResult::Ok ||
+                !player || access.ReadModelInterface(modelIndex, after) != ClockResult::Ok || after != before)
+                throw std::runtime_error("DE stock player model identity could not be verified");
             return before;
         }
-        static std::uint32_t RequireStockSlot(NativeModelClassificationAccess& access, const NativeModelBackingReferenceToken& reference)
+        static std::uint32_t RequireStockSlot(NativeModelClassificationAccess& access, std::uint32_t modelIndex,
+                                              const NativeModelBackingReferenceToken& reference, NativeModelBackingReferenceAccess& referenceOwner)
         {
-            if (!reference.ownerGeneration || !reference.serial || reference.modelIndex != 0)
-                throw std::invalid_argument("DE stock CJ requires a valid reference token for slot zero");
-            if (!ReadStockInterface(access))
-                throw std::runtime_error("DE stock CJ metadata is absent");
-            return 0;
+            if ((modelIndex != 0 && modelIndex != 7) || !reference.ownerGeneration || !reference.serial || reference.modelIndex != modelIndex ||
+                dynamic_cast<void*>(&access) != dynamic_cast<void*>(&referenceOwner))
+                throw std::invalid_argument("DE stock player model requires a current token for its slot");
+            if (!ReadStockInterface(access, modelIndex))
+                throw std::runtime_error("DE stock player model metadata is absent");
+            return modelIndex;
         }
         [[noreturn]] static void RequireVehicle() { throw std::logic_error("This model operation requires a vehicle"); }
         [[noreturn]] static void RequireCustomSlot() { throw std::logic_error("This model operation requires a custom allocation slot"); }
     };
-    static_assert(std::is_abstract_v<CModelInfoCJDE>);
+    // Keep distinct SDK types for CJ and its mandatory streaming dependency.
+    // The slot comes from the type, never from an unchecked caller token.
+    template <std::uint32_t Slot>
+    class CModelInfoPlayerSlotDE : public CModelInfoStockPlayerDE
+    {
+        static_assert(Slot == 0 || Slot == 7);
+
+    public:
+        static constexpr std::uint32_t ModelID = Slot;
+        CModelInfoPlayerSlotDE(NativeModelClassificationAccess& classification, NativeModelLodAccess& lod, NativeModelTimeAccess& time,
+                               NativeModelWheelAccess& wheel, NativeModelObjectGroupAccess& groups, NativeModelDummiesAccess& dummies, CGame& game,
+                               NativeModelBackingReferenceAccess& referenceOwner, const NativeModelBackingReferenceToken& reference, CCoreInterface& core)
+            : CModelInfoStockPlayerDE(Slot, classification, lod, time, wheel, groups, dummies, game, referenceOwner, reference, core)
+        {
+        }
+    };
+    using CModelInfoCJDE = CModelInfoPlayerSlotDE<0>;
+    using CModelInfoSkin7DE = CModelInfoPlayerSlotDE<7>;
+    static_assert(!std::is_abstract_v<CModelInfoCJDE> && !std::is_abstract_v<CModelInfoSkin7DE>);
 }

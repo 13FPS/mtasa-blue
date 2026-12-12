@@ -48,7 +48,8 @@ namespace mta::game_de
             return false;
         if (flag == eModelIdeFlag::IS_DAMAGABLE)
             return IsDamageableAtomic();
-        if (static_cast<unsigned>(flag) > static_cast<unsigned>(eModelIdeFlag::IS_CRANE))
+        const auto field = GetIdeField(flag);
+        if (!field.mask)
             return false;
 
         // GetFlags supplies the MTA SDK flag word. These are its flag and
@@ -56,42 +57,47 @@ namespace mta::game_de
         const auto flags = GetFlags();
         if (GetInterface() != before)
             throw std::runtime_error("DE model changed while reading IDE flags");
-        const auto special = (flags >> 11) & 0x0f;
+        return (flags & field.mask) == field.enabled;
+    }
+
+    CModelInfoDE::IdeField CModelInfoDE::GetIdeField(eModelIdeFlag flag) noexcept
+    {
+        constexpr auto special = [](unsigned value) { return IdeField{0x7800, static_cast<std::uint16_t>(value << 11)}; };
         switch (flag)
         {
             case eModelIdeFlag::IS_ROAD:
-                return (flags & (1u << 8)) != 0;
+                return {0x100, 0x100};
             case eModelIdeFlag::DRAW_LAST:
-                return (flags & (1u << 1)) != 0;
+                return {0x02, 0x02};
             case eModelIdeFlag::ADDITIVE:
             case eModelIdeFlag::IGNORE_LIGHTING:
-                return (flags & (1u << 2)) != 0;
+                return {0x04, 0x04};
             case eModelIdeFlag::NO_ZBUFFER_WRITE:
-                return (flags & (1u << 3)) != 0;
+                return {0x08, 0x08};
             case eModelIdeFlag::DONT_RECEIVE_SHADOWS:
-                return (flags & (1u << 4)) != 0;
+                return {0x10, 0x10};
             case eModelIdeFlag::IS_GLASS_TYPE_1:
-                return special == 4;
+                return special(4);
             case eModelIdeFlag::IS_GLASS_TYPE_2:
-                return special == 5;
+                return special(5);
             case eModelIdeFlag::IS_GARAGE_DOOR:
-                return special == 7;
+                return special(7);
             case eModelIdeFlag::IS_TREE:
-                return special == 1;
+                return special(1);
             case eModelIdeFlag::IS_PALM:
-                return special == 2;
+                return special(2);
             case eModelIdeFlag::DOES_NOT_COLLIDE_WITH_FLYER:
-                return (flags & (1u << 10)) != 0;
+                return {0x400, 0x400};
             case eModelIdeFlag::IS_TAG:
-                return special == 6;
+                return special(6);
             case eModelIdeFlag::DISABLE_BACKFACE_CULLING:
-                return (flags & (1u << 6)) == 0;
+                return {0x40, 0, 0x40};
             case eModelIdeFlag::IS_BREAKABLE_STATUE:
-                return special == 11;
+                return special(11);
             case eModelIdeFlag::IS_CRANE:
-                return special == 9;
+                return special(9);
             default:
-                return false;
+                return {};
         }
     }
 

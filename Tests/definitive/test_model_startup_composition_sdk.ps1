@@ -17,7 +17,7 @@ $record = [ordered]@{
     success = $false; failure = $null; recordedAt = [DateTimeOffset]::Now.ToString('o')
     sourceHashes = @(); sourcesUnchanged = $true; generatedFixture = $null; results = @(); checks = 0
     scratchDirectory = $scratchRoot; scratchRemoved = $false; actualModelStartupCompositionSdkTested = $false
-    scope = 'Actual composed LOD/time/dummies/object-group/wheel/unmodified/request/reference/diagnostics SDK receiver and per-model supported-upgrade CPU cache; controlled owner replies and one inherited model identity. Component discovery receives controlled names through the SDK owner. Remaining pure methods abort if called.'
+    scope = 'Actual composed model SDK receiver and constructible stock CJ leaf. The test owner supplies checked allocation, texture, ped voice, force-unload, flag, streaming, collision and component observations. Unrelated methods abort if called.'
     nativeEngineCodeExecuted = $false; gameLaunched = $false; gameAttached = $false
     installationChanged = $false; completeModelInfoReady = $false; productionFactoryPublished = $false
 }
@@ -86,7 +86,7 @@ try {
     $env:TMP = $scratchRoot
     foreach ($name in @('CL', '_CL_')) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
     $productionSources = @(
-        'Client/game_de/CModelInfoDE.cpp', 'Client/game_de/CModelInfoRequestDE.cpp', 'Client/game_de/CModelInfoReferenceDE.cpp',
+        'Client/game_de/CModelInfoCJDE.cpp', 'Client/game_de/CModelInfoDE.cpp', 'Client/game_de/CModelInfoRequestDE.cpp', 'Client/game_de/CModelInfoReferenceDE.cpp',
         'Client/game_de/CModelInfoDiagnosticsDE.cpp', 'Client/game_de/CModelInfoUnmodifiedDE.cpp', 'Client/game_de/CModelInfoWheelDE.cpp',
         'Client/game_de/CModelInfoObjectGroupDE.cpp', 'Client/game_de/CModelInfoDummiesDE.cpp', 'Client/game_de/CModelInfoTimeDE.cpp',
         'Client/game_de/CModelInfoLodDE.cpp', 'Client/game_de/CStreamingDE.cpp'
@@ -134,8 +134,8 @@ try {
     $record.generatedFixture = Write-ModelStartupCompositionFixture $taskRoot $generated
     # A fixture rejector must never mask one of the inherited production
     # methods, particularly the model identity shared with request/reference.
-    if ($record.generatedFixture['inheritedModelMethods'] -ne 61 -or $record.generatedFixture['rejectingModelMethods'] -ne 31 -or
-        $record.generatedFixture['inheritedCJMethods'] -ne 80 -or $record.generatedFixture['rejectingCJMethods'] -ne 12 -or
+    if ($record.generatedFixture['inheritedModelMethods'] -ne 67 -or $record.generatedFixture['rejectingModelMethods'] -ne 25 -or
+        $record.generatedFixture['inheritedCJMethods'] -ne 92 -or $record.generatedFixture['rejectingCJMethods'] -ne 0 -or
         $record.generatedFixture['inheritedStreamingMethods'] -ne 12 -or 'GetModel' -notin $record.generatedFixture['modelInheritedNames'] -or
         'IsDynamic' -notin $record.generatedFixture['modelInheritedNames'] -or
         'GetVehicleSupportedUpgrades' -notin $record.generatedFixture['modelInheritedNames'] -or
@@ -182,7 +182,7 @@ try {
     $summary = [regex]::Match($stdout.TrimEnd(), '(?:^|\r?\n)Passed (\d+) model startup composition SDK checks \((\d+)-bit; CPU provider doubles only\)$')
     if ($summary.Success) { $result.checks = [int]$summary.Groups[1].Value; $result.pointerBits = [int]$summary.Groups[2].Value }
     $result.actualModelStartupCompositionSdkTested = [regex]::Matches($stdout, '(?m)^Production model startup composition SDK fixture completed\r?$').Count -eq 1
-    if ($result.test.exitCode -ne 0 -or $result.test.timedOut -or $result.checks -ne 174 -or $result.pointerBits -ne 64 -or -not $result.actualModelStartupCompositionSdkTested -or
+    if ($result.test.exitCode -ne 0 -or $result.test.timedOut -or $result.checks -ne 493 -or $result.pointerBits -ne 64 -or -not $result.actualModelStartupCompositionSdkTested -or
         [regex]::Matches($stdout, '(?m)^Production model supported-upgrade cache SDK fixture completed\r?$').Count -ne 1 -or
         [regex]::Matches($stdout, '(?m)^Production model supported-upgrade discovery SDK fixture completed\r?$').Count -ne 1) {
         throw 'Composed model SDK checks, x64 summary or exact-once completion marker failed'

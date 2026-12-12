@@ -7,6 +7,7 @@
 #include "CPedRebuildDE.h"
 #include "CPedPooledDE.h"
 #include "CPlayerPedMoveAnimDE.h"
+#include "NativePlayerSpawnAccess.h"
 #include <array>
 #include <memory>
 
@@ -32,6 +33,33 @@ namespace mta::game_de
         CPedSound* GetPedSound() const noexcept override;
         void       ResetVoice() override;
         float      GetDistanceFromCentreOfMassToBaseOfModel() override;
+        bool               IsPlayingAnimation(char* animationName) override;
+        void               SetLanding(bool landing) override;
+        bool               IsBackfaceCulled() override;
+        void               SetBackfaceCulled(bool culled) override;
+        void               SetUpdateMetricsRequired(bool required) override;
+        bool               IsStaticWaitingForCollision() override;
+        void               SetStaticWaitingForCollision(bool waiting) override;
+        bool               IsStatic() override;
+        void               SetStatic(bool value) override;
+        void               SetFrozen(bool frozen) override;
+        void               SetIsStanding(bool standing) override;
+        CEntity*           GetContactEntity() const override;
+        bool               IsStandingOnEntity() const override;
+        PedMoveState::Enum GetMoveState() const override;
+        PedState::Enum     GetPedState() const override;
+        void               SetPedState(PedState::Enum state) override;
+        bool               GetUnderwater() override;
+        void               SetUnderwater(bool value) override;
+        float              GetTargetRotation() const override;
+        void               SetTargetRotation(float radians) override;
+        CEntity*           GetTargetedEntity() const override;
+        void               SetTargetedEntity(CEntity* entity) override;
+        std::uint32_t      GetFootBlood() const override;
+        void               SetFootBlood(std::uint32_t amount) override;
+        void               SetInitialState() override;
+        void               SetModelIndex(std::uint32_t model) override;
+        void               Respawn(CVector* position, bool cameraCut) override;
 
     protected:
         // Match CPedBorrowedFactoryDE's owner/token constructor prefix. Copying
@@ -55,6 +83,7 @@ namespace mta::game_de
     private:
         static NativeGameTimingAccess& RequirePoolOwner(CPoolsDE&, NativeGameTimingAccess&);
         bool                           IsSelectedLocalPlayer() const noexcept;
+        class SpawnOperation;
         NativeGameTimingAccess&        playerOwner;
         CPedIntelligenceDE*            intelligence = nullptr;
         WeaponSlots                    weapons{};
@@ -65,7 +94,7 @@ namespace mta::game_de
 #if defined(_MSC_VER)
     #pragma warning(pop)
 #endif
-    // Physical repair, initial state and targeting still need a backend.
+    // The inherited ped, physical and entity surfaces still need a backend.
     static_assert(std::is_abstract_v<CPlayerPedCompositionDE>);
     static_assert(std::is_convertible_v<CPlayerPedCompositionDE*, CPlayerPed*>);
     static_assert(std::is_convertible_v<CPlayerPedCompositionDE*, CPed*>);

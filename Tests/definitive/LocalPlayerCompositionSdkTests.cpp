@@ -7,7 +7,11 @@
 #include <SharedUtil.Defines.h>
 #include <SharedUtil.IntTypes.h>
 #include <CMatrix.h>
+#include <game/CAnimManager.h>
+#include <game/CAnimBlendAssociation.h>
+#include <game/CAnimBlendHierarchy.h>
 #include <game/CGame.h>
+#include <game/CModelInfo.h>
 #include <game/CPedIK.h>
 #include <game/CPedSound.h>
 #include <game/CProjectileInfo.h>
@@ -18,6 +22,7 @@
 #include "../../Client/game_de/CTaskManagerDE.h"
 #include <game/CWeapon.h>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -51,7 +56,55 @@ namespace
     {
         return a.version == b.version && a.ownerGeneration == b.ownerGeneration && a.slot == b.slot;
     }
-    struct Owner final : NativeGameTimingAccess
+    struct AnimationAssociation final : CAnimBlendAssociation
+    {
+        CAnimBlendAssociationSAInterface*    Constructor(CAnimBlendStaticAssociationSAInterface&) override { return nullptr; }
+        CAnimBlendAssociationSAInterface*    Constructor(RpClump*, CAnimBlendHierarchySAInterface*) override { return nullptr; }
+        void                                 Init(RpClump*, CAnimBlendHierarchySAInterface*) override {}
+        CAnimBlendAssociationSAInterface*    InitializeForCustomAnimation(RpClump*, CAnimBlendHierarchySAInterface*) override { return nullptr; }
+        void                                 FreeAnimBlendNodeArray() override {}
+        CAnimBlendAssociationSAInterface*    GetInterface() override { return nullptr; }
+        eAnimGroup                           GetAnimGroup() override { return static_cast<eAnimGroup>(0); }
+        eAnimID                              GetAnimID() override { return static_cast<eAnimID>(0); }
+        std::unique_ptr<CAnimBlendHierarchy> GetAnimHierarchy() override { return {}; }
+        float                                GetBlendAmount() override { return 0.f; }
+        void                                 SetBlendAmount(float) override {}
+        bool                                 IsPartial() const override { return false; }
+        void                                 RestrictToBonesOf(const CAnimBlendStaticAssociationSAInterface*) override {}
+        void                                 RestrictToBones(std::bitset<64>) override {}
+        void                                 SetCurrentProgress(float) override {}
+        float                                GetCurrentProgress() const override { return 0.f; }
+        void                                 SetCurrentSpeed(float) override {}
+        float                                GetCurrentSpeed() const override { return 0.f; }
+        float                                GetLength() const override { return 0.f; }
+        void                                 SetAnimID(short) override {}
+        void                                 SetAnimGroup(short) override {}
+        void                                 SetFlags(short) override {}
+    };
+    struct AnimationManager final : local_player_composition_fixture::AnimationManagerBase
+    {
+        bool                  associationPresent = true;
+        unsigned              lookups = 0;
+        RpClump*              lastClump = nullptr;
+        const char*           lastName = nullptr;
+        std::function<void()> onLookup;
+
+        std::unique_ptr<CAnimBlendAssociation> RpAnimBlendClumpGetAssociation(RpClump* clump, const char* name) override
+        {
+            ++lookups;
+            lastClump = clump;
+            lastName = name;
+            if (onLookup)
+            {
+                auto callback = std::move(onLookup);
+                callback();
+            }
+            if (!associationPresent)
+                return {};
+            return std::make_unique<AnimationAssociation>();
+        }
+    };
+    struct Owner : NativeGameTimingAccess
     {
         NativePedReferenceToken       token{19, 77, 37}, observed;
         NativePedPoolReader::Value    value;
@@ -59,6 +112,7 @@ namespace
         ClockResult                   status = ClockResult::Ok;
         float                         health = 83.25f, armor = 61.5f;
         std::uintptr_t                render;
+        std::function<void()>         onRenderRead;
         std::uint16_t                 modelIndex = 0x4321;
         std::uint32_t                 boundsModel{};
         NativeModelBounds             bounds;
@@ -210,6 +264,11 @@ namespace
             ++renderReads;
             observed = selected;
             output = render;
+            if (onRenderRead)
+            {
+                auto callback = std::move(onRenderRead);
+                callback();
+            }
             return status;
         }
         ClockResult ReadPedMoveAnim(const NativePedReferenceToken& selected, std::int32_t& output) noexcept override
@@ -258,8 +317,21 @@ namespace
     {
         CProjectileInfo* projectiles = nullptr;
         CPools*          pools = nullptr;
+        CAnimManager*         animations = nullptr;
         mutable bool     invalidateOnLookup = false;
+        unsigned              animationManagerReads = 0;
+        std::function<void()> onAnimationManagerLookup;
         CProjectileInfo* GetProjectileInfo() override { return projectiles; }
+        CAnimManager*         GetAnimManager() override
+        {
+            ++animationManagerReads;
+            if (onAnimationManagerLookup)
+            {
+                auto callback = std::move(onAnimationManagerLookup);
+                callback();
+            }
+            return animations;
+        }
         CPools*          GetPools() const noexcept override
         {
             if (std::exchange(invalidateOnLookup, false))
@@ -904,6 +976,409 @@ namespace
         }
         return false;
     }
+    template <class Action>
+    bool ThrowsRuntimeError(Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (const std::runtime_error&)
+        {
+            return true;
+        }
+        return false;
+    }
+    template <class Action>
+    bool ThrowsInvalidArgument(Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (const std::invalid_argument&)
+        {
+            return true;
+        }
+        return false;
+    }
+
+    // Keep engine state separate from the SDK wrapper. A successful return
+    // from a writer need not mean the requested state was actually installed.
+    struct SpawnOwner final : Owner, NativePlayerSpawnAccess
+    {
+        std::array<bool, 9>   flags{};
+        PlayerFootprints      footprints{};
+        float                 target{}, speed{}, mass{};
+        bool                  stay = true, ignore = false, female = false, cut = false, pedModel = true;
+        std::uintptr_t        allocation = 99, modelRender = 101;
+        std::uint64_t         serial = 1;
+        std::uintptr_t        targetAddress{}, contactAddress{};
+        PedMoveState::Enum    moveState = PedMoveState::PEDMOVE_STILL;
+        PedState::Enum        pedState = PedState::PED_IDLE;
+        bool                  changeTarget{};
+        unsigned              targetWrites{}, contactReads{}, moveStateReads{}, pedStateReads{}, pedStateWrites{}, massReads{};
+        std::uint32_t         skinType = 5, requestedModel{};
+        unsigned              writes{}, installs{}, resurrections{}, goggles{};
+        CVector               position{};
+        std::string           order;
+        std::function<void()> onReset, onSkinType, onInstall, onResurrect, onContactRead;
+        ClockResult           effect = ClockResult::Ok;
+
+        ClockResult Admit(const NativePedReferenceToken& selected) const noexcept { return Same(selected, token) ? effect : ClockResult::OwnerConflict; }
+        ClockResult ReadPlayerFlag(const NativePedReferenceToken& selected, PlayerFlag flag, bool& result) noexcept override
+        {
+            result = flags[static_cast<unsigned>(flag)];
+            return Admit(selected);
+        }
+        ClockResult WritePlayerFlag(const NativePedReferenceToken& selected, PlayerFlag flag, bool state) noexcept override
+        {
+            ++writes;
+            order += 'F';
+            if (!ignore && Admit(selected) == ClockResult::Ok)
+                flags[static_cast<unsigned>(flag)] = state;
+            return Admit(selected);
+        }
+        ClockResult ReadPlayerContact(const NativePedReferenceToken& selected, std::uintptr_t& address) noexcept override
+        {
+            ++contactReads;
+            address = contactAddress;
+            if (onContactRead)
+            {
+                auto callback = std::move(onContactRead);
+                callback();
+            }
+            return Admit(selected);
+        }
+        ClockResult ReadPlayerMoveState(const NativePedReferenceToken& selected, PedMoveState::Enum& state) noexcept override
+        {
+            ++moveStateReads;
+            state = moveState;
+            return Admit(selected);
+        }
+        ClockResult ReadPlayerPedState(const NativePedReferenceToken& selected, PedState::Enum& state) noexcept override
+        {
+            ++pedStateReads;
+            state = pedState;
+            return Admit(selected);
+        }
+        ClockResult WritePlayerPedState(const NativePedReferenceToken& selected, PedState::Enum state) noexcept override
+        {
+            ++pedStateWrites;
+            if (!ignore && Admit(selected) == ClockResult::Ok)
+                pedState = state;
+            return Admit(selected);
+        }
+        ClockResult ReadPedPhysicalScalar(const NativePedReferenceToken& selected, NativePedPhysicalScalarField field, float& output) noexcept override
+        {
+            ++massReads;
+            if (field != NativePedPhysicalScalarField::Mass)
+                return ClockResult::InvalidArgument;
+            output = mass;
+            return Admit(selected);
+        }
+        ClockResult ReadPlayerTargetRotation(const NativePedReferenceToken& selected, float& result) noexcept override
+        {
+            result = target;
+            return Admit(selected);
+        }
+        ClockResult WritePlayerTargetRotation(const NativePedReferenceToken& selected, float state) noexcept override
+        {
+            if (!ignore)
+                target = state;
+            return Admit(selected);
+        }
+        ClockResult ReadPlayerTarget(const NativePedReferenceToken& selected, std::uintptr_t& address) noexcept override
+        {
+            address = targetAddress;
+            if (changeTarget)
+                targetAddress = 0;
+            return Admit(selected);
+        }
+        ClockResult WritePlayerTarget(const NativePedReferenceToken& selected, const NativePedReferenceToken* wanted) noexcept override
+        {
+            ++targetWrites;
+            if (wanted && !Same(*wanted, token))
+                return ClockResult::OwnerConflict;
+            if (!ignore)
+                targetAddress = wanted ? value.nativePed : 0;
+            return Admit(selected);
+        }
+        ClockResult ReadPlayerFootprints(const NativePedReferenceToken& selected, PlayerFootprints& result) noexcept override
+        {
+            result = footprints;
+            return Admit(selected);
+        }
+        ClockResult WritePlayerFootprints(const NativePedReferenceToken& selected, PlayerFootprints state) noexcept override
+        {
+            if (!ignore)
+                footprints = state;
+            return Admit(selected);
+        }
+        ClockResult ResetPlayerTasks(const NativePedReferenceToken& selected) noexcept override
+        {
+            order += 'T';
+            if (onReset)
+                onReset();
+            return Admit(selected);
+        }
+        ClockResult ReadPlayerRotationSpeed(const NativePedReferenceToken& selected, float& state) noexcept override
+        {
+            state = speed;
+            return Admit(selected);
+        }
+        ClockResult WritePlayerRotationSpeed(const NativePedReferenceToken& selected, float state) noexcept override
+        {
+            order += 'R';
+            if (!ignore)
+                speed = state;
+            return Admit(selected);
+        }
+        ClockResult ReadPedStayInSamePlace(const NativePedReferenceToken& selected, bool& state) noexcept override
+        {
+            state = stay;
+            return Admit(selected);
+        }
+        ClockResult SetPedStayInSamePlace(const NativePedReferenceToken& selected, bool state) noexcept override
+        {
+            order += 'S';
+            if (!ignore)
+                stay = state;
+            return Admit(selected);
+        }
+        ClockResult ReadModelInterface(std::uint32_t model, std::uintptr_t& result) noexcept override
+        {
+            requestedModel = model;
+            result = allocation;
+            return status;
+        }
+        ClockResult ReadModelType(std::uint32_t model, NativeModelTypeObservation& result) noexcept override
+        {
+            result.hasModel = true;
+            result.nativeType = pedModel ? static_cast<unsigned char>(eModelInfoType::PED) : 0;
+            return model == requestedModel ? status : ClockResult::InvalidArgument;
+        }
+        ClockResult ReadModelRender(std::uint32_t model, std::uintptr_t& result) noexcept override
+        {
+            result = modelRender;
+            return model == requestedModel ? status : ClockResult::InvalidArgument;
+        }
+        ClockResult ReadPlayerSkinType(std::uint32_t model, NativeModelAllocationIdentity& identity, std::uint32_t& result) noexcept override
+        {
+            if (model != requestedModel)
+                return ClockResult::BindingChanged;
+            identity = {token.ownerGeneration, serial, allocation};
+            result = skinType;
+            if (onSkinType)
+                onSkinType();
+            return status;
+        }
+        ClockResult ReplacePlayerSkin(const NativePedReferenceToken& selected, std::uint32_t model, const NativeModelAllocationIdentity& expected,
+                                      bool voice) noexcept override
+        {
+            ++installs;
+            if (!SameModelAllocation(expected, {token.ownerGeneration, serial, allocation}) || model != requestedModel)
+                return ClockResult::BindingChanged;
+            if (!ignore && Admit(selected) == ClockResult::Ok)
+            {
+                female = voice;
+                modelIndex = static_cast<std::uint16_t>(model);
+            }
+            if (onInstall)
+                onInstall();
+            return Admit(selected);
+        }
+        ClockResult ResurrectPlayer(const NativePedReferenceToken& selected, const CVector& requested, bool cameraCut) noexcept override
+        {
+            ++resurrections;
+            if (onResurrect)
+                onResurrect();
+            position = requested;
+            cut = cameraCut;
+            return Admit(selected);
+        }
+        ClockResult RemovePlayerGogglesModel(const NativePedReferenceToken& selected) noexcept override
+        {
+            ++goggles;
+            return Admit(selected);
+        }
+    };
+
+    void CheckSpawnOperations()
+    {
+        SpawnOwner                              owner;
+        Game                                    game;
+        local_player_composition_fixture::Pools pools(owner);
+        game.pools = &pools;
+        CClientEntity                 first, second;
+        CPedBorrowedFactoryDE<Player> factory(pools);
+        Check(factory.CreateLocalPlayer(owner.value.handle, nullptr, game, pools, nullptr, 7u) == ClockResult::Ok, "spawn actor registered");
+        auto* player = dynamic_cast<CPlayerPed*>(pools.GetLocalPlayerRow()->pEntity);
+        Check(player && player->GetPedInterface() == reinterpret_cast<CPedSAInterface*>(owner.value.nativePed), "registered SDK ped view");
+        Check(Refused([&] { player->SetLanding(true); }, ClockResult::BindingChanged) && !owner.writes, "unclaimed actor cannot be changed");
+        Check(pools.AssociateLocalPlayer(game, &first), "claim actor before spawn");
+        game.invalidateOnLookup = true;
+        Check(Refused([&] { player->SetLanding(true); }, ClockResult::BindingChanged) && !owner.writes, "claim lost during admission");
+        Check(pools.AssociateLocalPlayer(game, &first), "reclaim actor after cancelled admission");
+        Check(!player->GetTargetedEntity(), "confirmed empty player selection");
+        player->SetTargetedEntity(player);
+        Check(player->GetTargetedEntity() == player && owner.targetAddress == owner.value.nativePed, "selected SDK entity resolves through its registration");
+        Player foreign(owner, owner.token, game, pools, nullptr, 7);
+        Check(Refused([&] { player->SetTargetedEntity(&foreign); }, ClockResult::NotInitialized) && owner.targetWrites == 1,
+              "unregistered wrapper cannot submit a duplicated target token");
+        owner.changeTarget = true;
+        Check(Refused([&] { player->GetTargetedEntity(); }, ClockResult::BindingChanged), "target changed during resolution");
+        owner.changeTarget = false;
+        owner.targetAddress = owner.value.nativePed + 1;
+        Check(Refused([&] { player->GetTargetedEntity(); }, ClockResult::NotInitialized), "unresolved target cannot be reported as empty");
+        player->SetTargetedEntity(nullptr);
+        Check(!owner.targetAddress && !player->GetTargetedEntity(), "cleared selection");
+        owner.ignore = true;
+        Check(Refused([&] { player->SetTargetedEntity(player); }, ClockResult::WriteFailure), "ignored target write");
+        owner.ignore = false;
+        player->SetLanding(true);
+        player->SetBackfaceCulled(true);
+        player->SetUpdateMetricsRequired(true);
+        player->SetStaticWaitingForCollision(true);
+        player->SetStatic(true);
+        player->SetUnderwater(true);
+        Check(owner.flags == std::array<bool, 9>{true, true, true, true, true, true, false, false, false} && player->IsBackfaceCulled() &&
+                  player->IsStaticWaitingForCollision() && player->IsStatic() && player->GetUnderwater(),
+              "spawn flags retain distinct engine state");
+        player->SetStatic(false);
+        Check(!player->IsStatic() && player->IsStaticWaitingForCollision(), "waiting for collision is independent of static");
+        player->SetFrozen(true);
+        const bool frozenFlags = owner.flags[7] && owner.flags[8] && owner.massReads == 0;
+        owner.mass = 99999.0f;
+        player->SetFrozen(false);
+        const bool staticMassFriction = !owner.flags[7] && owner.flags[8] && owner.massReads == 1;
+        owner.mass = 99998.0f;
+        player->SetFrozen(false);
+        Check(frozenFlags && staticMassFriction && !owner.flags[7] && !owner.flags[8] && owner.massReads == 2,
+              "freezing sets both locks and unfreezing preserves friction only at the static mass threshold");
+        player->SetIsStanding(true);
+        owner.moveState = PedMoveState::PEDMOVE_SPRINT;
+        owner.pedState = PedState::PED_IDLE;
+        player->SetPedState(PedState::PED_ATTACK);
+        Check(owner.flags[6] && player->GetMoveState() == PedMoveState::PEDMOVE_SPRINT && player->GetPedState() == PedState::PED_ATTACK &&
+                  owner.moveStateReads == 1 && owner.pedStateReads == 2 && owner.pedStateWrites == 1,
+              "standing, move-state and pedestrian-state methods dispatch through their owner");
+        owner.contactAddress = 0;
+        Check(!player->GetContactEntity() && !player->IsStandingOnEntity(), "a current player without contact returns no entity and is not standing on one");
+        owner.contactAddress = owner.value.nativePed;
+        Check(player->GetContactEntity() == player && player->IsStandingOnEntity(), "contact resolves to the registered player row");
+        owner.contactAddress = owner.value.nativePed + 0x1000;
+        const bool unknownContactIsStanding = player->IsStandingOnEntity();
+        const bool unknownContactUnresolved = Refused([&] { (void)player->GetContactEntity(); }, ClockResult::NotInitialized);
+        Check(unknownContactIsStanding && unknownContactUnresolved, "a stable unknown contact counts as standing but cannot become an SDK entity");
+        owner.contactAddress = owner.value.nativePed;
+        owner.onContactRead = [&] { owner.contactAddress = 0; };
+        Check(Refused([&] { (void)player->IsStandingOnEntity(); }, ClockResult::BindingChanged), "contact replacement during observation is refused");
+        owner.contactAddress = 0;
+        owner.order.clear();
+        player->SetInitialState();
+        Check(owner.order == "TFRS" && !owner.flags[0] && owner.speed == 7.5f && !owner.stay, "initial state resets all movement locks in order");
+        player->SetTargetRotation(-0.f);
+        Check(std::signbit(player->GetTargetRotation()), "target rotation retains signed zero");
+        player->SetTargetRotation(1.25f);
+        Check(player->GetTargetRotation() == 1.25f, "target rotation is expressed in radians");
+        owner.footprints = {false, 13};
+        Check(!player->GetFootBlood(), "disabled footprint counter is not active");
+        player->SetFootBlood(1234);
+        Check(player->GetFootBlood() == 1234 && owner.footprints.enabled, "enable footprints with supplied count");
+        player->SetFootBlood(0);
+        Check(!player->GetFootBlood() && !owner.footprints.enabled && !owner.footprints.amount, "clear both footprint properties");
+        owner.ignore = true;
+        Check(Refused([&] { player->SetUnderwater(false); }, ClockResult::WriteFailure), "ignored underwater correction");
+        const bool refusedFreezeOn = Refused([&] { player->SetFrozen(true); }, ClockResult::WriteFailure);
+        owner.mass = 99999.0f;
+        const bool refusedFreezeOff = Refused([&] { player->SetFrozen(false); }, ClockResult::WriteFailure);
+        const bool refusedStanding = Refused([&] { player->SetIsStanding(false); }, ClockResult::WriteFailure);
+        const bool refusedPedState = Refused([&] { player->SetPedState(PedState::PED_IDLE); }, ClockResult::WriteFailure);
+        Check(refusedFreezeOn && refusedFreezeOff && refusedStanding && refusedPedState && !owner.flags[7] && !owner.flags[8] && owner.flags[6] &&
+                  owner.pedState == PedState::PED_ATTACK,
+              "ignored freeze, standing and pedestrian-state writes fail without changing their backing values");
+        Check(Refused([&] { player->SetTargetRotation(2.f); }, ClockResult::WriteFailure), "ignored target rotation");
+        Check(Refused([&] { player->SetFootBlood(9); }, ClockResult::WriteFailure), "ignored footprints");
+        owner.speed = 0;
+        owner.order.clear();
+        Check(Refused([&] { player->SetInitialState(); }, ClockResult::WriteFailure) && owner.order == "TFR", "ignored rotation halts reset");
+        owner.speed = 7.5f;
+        owner.stay = true;
+        Check(Refused([&] { player->SetInitialState(); }, ClockResult::WriteFailure), "ignored stay-in-place correction");
+        owner.ignore = false;
+        owner.order.clear();
+        owner.onReset = [&]
+        {
+            pools.InvalidateLocalPlayerClientEntity();
+            pools.AssociateLocalPlayer(game, &first);
+        };
+        Check(Refused([&] { player->SetInitialState(); }, ClockResult::BindingChanged) && owner.order == "T" &&
+                  pools.GetLocalPlayerRow()->pClientEntity == &first,
+              "same-address client reclaim cancels the rest of initial state");
+        owner.onReset = {};
+        owner.order.clear();
+        owner.onReset = [&]
+        {
+            pools.InvalidateLocalPlayerClientEntity();
+            pools.AssociateLocalPlayer(game, &second);
+        };
+        Check(Refused([&] { player->SetInitialState(); }, ClockResult::BindingChanged) && owner.order == "T" &&
+                  pools.GetLocalPlayerRow()->pClientEntity == &second,
+              "client transfer cancels the rest of initial state");
+        owner.onReset = {};
+        Check(Refused([&] { player->SetModelIndex(65535); }, ClockResult::InvalidArgument) &&
+                  Refused([&] { player->SetModelIndex(65536); }, ClockResult::InvalidArgument),
+              "invalid skin numbers never wrap to CJ");
+        owner.pedModel = false;
+        Check(Refused([&] { player->SetModelIndex(7); }, ClockResult::InvalidArgument), "refuse non-ped skin");
+        owner.pedModel = true;
+        owner.modelRender = 0;
+        Check(Refused([&] { player->SetModelIndex(7); }, ClockResult::NotInitialized), "unloaded model cannot replace the old clump");
+        owner.modelRender = 101;
+        owner.onSkinType = [&] { ++owner.allocation; };
+        Check(Refused([&] { player->SetModelIndex(7); }, ClockResult::BindingChanged) && !owner.installs, "changed model cannot begin replacement");
+        owner.onSkinType = [&] { ++owner.serial; };
+        Check(Refused([&] { player->SetModelIndex(7); }, ClockResult::BindingChanged) && !owner.installs, "same address reused by another skin");
+        owner.onSkinType = {};
+        player->SetModelIndex(7);
+        Check(owner.female && owner.modelIndex == 7, "female civilian skin");
+        owner.skinType = 22;
+        player->SetModelIndex(8);
+        Check(owner.female && owner.modelIndex == 8, "female special skin");
+        owner.skinType = 1;
+        player->SetModelIndex(0);
+        Check(!owner.female && !owner.modelIndex, "return to CJ without retaining previous gender");
+        owner.ignore = true;
+        Check(Refused([&] { player->SetModelIndex(7); }, ClockResult::WriteFailure), "acknowledgment without installed skin");
+        owner.ignore = false;
+        owner.render = 0;
+        Check(Refused([&] { player->SetModelIndex(7); }, ClockResult::WriteFailure), "missing installed ped clump");
+        owner.render = owner.value.objects + 24;
+        owner.onInstall = [&] { ++owner.allocation; };
+        Check(Refused([&] { player->SetModelIndex(0); }, ClockResult::BindingChanged) && owner.installs == 6, "post-install replacement is never replayed");
+        Check(Refused([&] { player->Respawn(nullptr, false); }, ClockResult::InvalidArgument) && !owner.resurrections, "null respawn position");
+        CVector position(12.f, 3.f, -5.f);
+        owner.onResurrect = [&] { position.fX = 0; };
+        player->Respawn(&position, false);
+        Check(owner.position.fX == 12.f && owner.position.fY == 3.f && owner.position.fZ == -5.f && !owner.cut && owner.goggles == 1,
+              "respawn snapshots borrowed position and honors camera option");
+        owner.onResurrect = {};
+        player->Respawn(&position, true);
+        Check(owner.cut && owner.goggles == 2, "camera cut forwarded");
+        owner.effect = ClockResult::Busy;
+        Check(Refused([&] { player->Respawn(&position, true); }, ClockResult::Busy) && owner.goggles == 2, "refused resurrection stops follow-up cleanup");
+        owner.effect = ClockResult::Ok;
+        owner.onResurrect = [&] { ++owner.localAddress; };
+        Check(Refused([&] { player->Respawn(&position, true); }, ClockResult::BindingChanged) && owner.resurrections == 4 && owner.goggles == 2,
+              "never remove goggles on the replacement actor");
+        owner.localAddress = owner.value.nativePed;
+        owner.status = ClockResult::NotInitialized;
+        Check(!player->GetPedInterface(), "unavailable native identity has no opaque view");
+        owner.status = ClockResult::Ok;
+        pools.InvalidateLocalPlayerClientEntity();
+        Check(factory.Retire() == ClockResult::Ok && owner.releases == 1, "spawn actor retired once");
+    }
 }
 
 int main()
@@ -935,6 +1410,12 @@ int main()
                   "same-owner construction copies existing bindings only and preserves nullable wanted association");
         }
         Check(!owner.calls && !owner.acquires && !owner.releases, "ordinary borrowed composition destruction does not acquire or release native lifetime");
+        {
+            Player unregistered(owner, owner.token, game, pools, nullptr, 7);
+            Check(!unregistered.GetPedInterface(), "unregistered ped has no native view");
+            Check(Refused([&] { unregistered.SetLanding(false); }, ClockResult::NotInitialized), "timing-only owner cannot supply spawn actions");
+        }
+        CheckSpawnOperations();
         CheckLocalPlayerFactory();
         CheckCleanupLifetime();
         CheckOnDemandLocalPlayer();
@@ -1050,6 +1531,41 @@ int main()
               "GetRpClump inherits the qualified raw opaque-render getter rather than a strict historical rejector");
         owner.render = 0;
         Check(ped->GetRpClump() == nullptr && owner.renderReads == 2, "qualified raw null render remains null without a composition fallback");
+        AnimationManager animationManager, replacementManager;
+        game.animations = &animationManager;
+        owner.render = owner.value.objects + 24;
+        char animationName[] = "walk";
+        Check(player->IsPlayingAnimation(animationName) && animationManager.lookups == 1 &&
+                  animationManager.lastClump == reinterpret_cast<RpClump*>(owner.render) && animationManager.lastName == animationName,
+              "playing animation uses the selected game manager, current clump and supplied name");
+        animationManager.associationPresent = false;
+        Check(!player->IsPlayingAnimation(animationName) && animationManager.lookups == 2, "a current player with no matching association reports absent");
+        animationManager.associationPresent = true;
+        const bool invalidName = ThrowsInvalidArgument([&] { (void)player->IsPlayingAnimation(nullptr); });
+        game.animations = nullptr;
+        const bool missingManager = ThrowsRuntimeError([&] { (void)player->IsPlayingAnimation(animationName); });
+        game.animations = &animationManager;
+        game.pools = nullptr;
+        const bool stalePool = ThrowsRuntimeError([&] { (void)player->IsPlayingAnimation(animationName); });
+        game.pools = &pools;
+        const auto originalLocalAddress = owner.localAddress;
+        animationManager.onLookup = [&] { ++owner.localAddress; };
+        const bool stalePlayer = ThrowsRuntimeError([&] { (void)player->IsPlayingAnimation(animationName); });
+        owner.localAddress = originalLocalAddress;
+        const auto originalRender = owner.render;
+        animationManager.onLookup = [&] { ++owner.render; };
+        const bool staleClump = ThrowsRuntimeError([&] { (void)player->IsPlayingAnimation(animationName); });
+        owner.render = originalRender;
+        owner.onRenderRead = [&] { game.animations = &replacementManager; };
+        const bool staleManagerBeforeLookup = ThrowsRuntimeError([&] { (void)player->IsPlayingAnimation(animationName); });
+        owner.onRenderRead = {};
+        game.animations = &animationManager;
+        animationManager.onLookup = [&] { game.animations = &replacementManager; };
+        const bool staleManager = ThrowsRuntimeError([&] { (void)player->IsPlayingAnimation(animationName); });
+        game.animations = &animationManager;
+        Check(invalidName && missingManager && stalePool && stalePlayer && staleClump && staleManagerBeforeLookup && staleManager &&
+                  animationManager.lookups == 5,
+              "animation lookup validates its name, game pool and callback-bound player, clump and manager");
         Check(reinterpret_cast<std::uintptr_t>(player->GetInterface()) == owner.value.nativePed && Same(owner.observed, expected),
               "GetInterface inherits actual controlled same-owner pool inverse provenance");
         Check(player->GetWanted() == &wanted && !wantedDestroyed, "player wanted view remains the explicitly borrowed CPU association");
@@ -1068,8 +1584,8 @@ int main()
         Check(factory.Retire() == ClockResult::Ok && destroyed == 1 && owner.releases == 1 && !wantedDestroyed,
               "completed typed retirement is idempotent and does not destroy the borrowed wanted view");
         Check(std::is_abstract_v<CPlayerPedCompositionDE>, "production composition remains abstract despite the strict test-only complete receiver");
-        Check(!std::is_abstract_v<Player>, "exact 86 SDK and one backend strict declarations close only the fixture");
-        std::puts("All 86 local player SDK methods and one backend hook remain abstract");
+        Check(!std::is_abstract_v<Player>, "exact 58 SDK and one backend strict declarations close only the fixture");
+        std::puts("All 58 local player SDK methods and one backend hook remain abstract");
         std::puts("Actual local player composition SDK fixture completed");
         std::printf("Passed %u local player composition SDK checks (%zu-bit; no native engine code executed)\n", checks, sizeof(void*) * 8);
         return 0;

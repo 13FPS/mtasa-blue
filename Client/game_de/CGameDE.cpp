@@ -5,6 +5,7 @@
  *****************************************************************************/
 #include "CGameDE.h"
 #include "CModelInfoRequestDE.h"
+#include "CModelInfoFlagResetDE.h"
 
 // Pool SDK headers use the shared vector constants normally supplied by the
 // classic PCH; the DE backend must provide that dependency explicitly.
@@ -571,6 +572,57 @@ namespace mta::game_de
         // have genuine DE implementations; this is no anti-cheat certificate.
         RequireNativeWrite(NativeWrites().SetCheatFlag(flag, enabled), "SetCheatEnabled");
         return true;
+    }
+
+    void CGameDE::RestoreModelDefaults(const char* operation, void (*restore)(CModelInfo&))
+    {
+        if (restoringModels)
+            RequireNativeWrite(ClockResult::Busy, operation);
+        struct Guard
+        {
+            bool& active;
+            explicit Guard(bool& flag) : active(flag) { active = true; }
+            ~Guard() { active = false; }
+        } guard(restoringModels);
+
+        RequirePreparedServiceBinding(operation);
+        if (modelInfo.empty())
+            return;
+        const auto count = GetCountOfAllFileIDs();
+        RequirePreparedServiceBinding(operation);
+        if (modelInfo.size() != count)
+            throw std::runtime_error("DE streaming file layout changed after model publication");
+
+        // A reset must not materialize cold models. Each live wrapper retains
+        // its own defaults until the owner acknowledges restoration, letting
+        // a retry resume without rewriting an already restored allocation.
+        for (const auto& model : modelInfo)
+        {
+            if (!model)
+                continue;
+            restore(*model);
+            RequirePreparedServiceBinding(operation);
+        }
+    }
+
+    void CGameDE::ResetModelFlags()
+    {
+        RestoreModelDefaults("ResetModelFlags",
+                             [](CModelInfo& model)
+                             {
+                                 if (auto* tracked = dynamic_cast<CModelInfoFlagResetDE*>(&model))
+                                     tracked->ResetModelFlags();
+                             });
+    }
+
+    void CGameDE::ResetAlphaTransparencies()
+    {
+        RestoreModelDefaults("ResetAlphaTransparencies",
+                             [](CModelInfo& model)
+                             {
+                                 if (auto* tracked = dynamic_cast<CModelInfoFlagResetDE*>(&model))
+                                     tracked->ResetAlphaTransparency();
+                             });
     }
 
     NativeStreamingFileIds CGameDE::RequireStreamingLayout() const

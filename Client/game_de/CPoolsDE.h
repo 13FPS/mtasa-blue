@@ -91,6 +91,9 @@ namespace mta::game_de
         SClientEntity<CPed>* GetLocalPlayerRow() override;
         void                 ClearLocalPlayerClient(CPed* player, CClientEntity* client) noexcept override;
         bool          AssociateLocalPlayer(CGame& game, CClientEntity* client);
+        // A nonzero version identifies one uninterrupted client claim. The
+        // player and client addresses alone can both survive a reconnect.
+        std::uint64_t LocalPlayerClaimVersion(const CPed& player) const noexcept;
 
         // Status-bearing internal counterparts preserve outputs on refusal.
         // Successful null means a qualified absent native/registered identity;
@@ -157,6 +160,7 @@ namespace mta::game_de
         // The caller can release a client after GTA has switched to a new ped.
         // This CPU claim lasts only as long as that exact registration.
         std::size_t         claimedLocalSlot = PedCapacity;
+        std::uint64_t       lastClaimVersion = 0;
         LocalPlayerFactory* localFactory;
         struct LocalClaim
         {

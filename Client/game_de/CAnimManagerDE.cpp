@@ -925,6 +925,18 @@ namespace mta::game_de
         Require(native.ReadAnimationManagerCounts(ownerGeneration, next), operation);
         return next;
     }
+
+    ClockResult CAnimManagerDE::ValidateGameBinding(const CGame& game, NativeAnimationManagerAccess& managerOwner, NativeAnimationBlockAccess& blockOwner,
+                                                    std::uint64_t expectedGeneration) const noexcept
+    {
+        if (!ownerGeneration)
+            return ClockResult::InvalidArgument;
+        if (gameProvider != &game || &native != &managerOwner || blockAccess != &blockOwner || (expectedGeneration && ownerGeneration != expectedGeneration))
+            return ClockResult::OwnerConflict;
+        NativeAnimationManagerCounts current;
+        return managerOwner.ReadAnimationManagerCounts(ownerGeneration, current);
+    }
+
     int CAnimManagerDE::GetNumAnimations()
     {
         static_assert(sizeof(int) == sizeof(std::int32_t));

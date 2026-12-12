@@ -5,7 +5,7 @@
  ****************************************************************************/
 #pragma once
 #include "CModelInfoLodDE.h"
-#include "CModelInfoUnmodifiedDE.h"
+#include "CModelInfoFlagsDE.h"
 
 namespace mta::game_de
 {
@@ -13,11 +13,10 @@ namespace mta::game_de
     // Core reporter. Deriving from the separate partial facades would duplicate
     // CModelInfoDE and leave dummy loads disconnected from the reference family.
     class CModelInfoStartupDE
-        : public CModelInfoLodMixinDE<
-              CModelInfoTimeMixinDE<CModelInfoDummiesMixinDE<CModelInfoObjectGroupMixinDE<CModelInfoWheelMixinDE<CModelInfoUnmodifiedDE>>>>>
+        : public CModelInfoLodMixinDE<CModelInfoTimeMixinDE<CModelInfoDummiesMixinDE<CModelInfoObjectGroupMixinDE<CModelInfoWheelMixinDE<CModelInfoFlagsDE>>>>>
     {
         using ModelBase =
-            CModelInfoLodMixinDE<CModelInfoTimeMixinDE<CModelInfoDummiesMixinDE<CModelInfoObjectGroupMixinDE<CModelInfoWheelMixinDE<CModelInfoUnmodifiedDE>>>>>;
+            CModelInfoLodMixinDE<CModelInfoTimeMixinDE<CModelInfoDummiesMixinDE<CModelInfoObjectGroupMixinDE<CModelInfoWheelMixinDE<CModelInfoFlagsDE>>>>>;
 
     public:
         SVehicleSupportedUpgrades GetVehicleSupportedUpgrades() override { return supportedUpgrades; }

@@ -20,19 +20,22 @@ function Write-ModelStartupCompositionFixture([string]$taskRoot,[string]$OutputP
         'GetVehicleWheelSize','SetVehicleWheelSize','ResetVehicleWheelSizes','GetObjectPropertiesGroup','SetObjectPropertiesGroup','RestoreObjectPropertiesGroup',
         'GetVehicleExhaustFumesPosition','SetVehicleExhaustFumesPosition','GetVehicleDummyDefaultPosition','GetVehicleDummyPosition','GetVehicleDummyPositions',
         'SetVehicleDummyPosition','ResetVehicleDummies','SetTime','GetLODDistance','GetOriginalLODDistance','SetLODDistance',
-        'GetVehicleSupportedUpgrades','ResetSupportedUpgrades','InitialiseSupportedUpgrades','IsAlphaTransparencyEnabled','GetDistanceFromCentreOfMassToBaseOfModel','GetBoundingBox','GetIdeFlag')
+        'GetVehicleSupportedUpgrades','ResetSupportedUpgrades','InitialiseSupportedUpgrades','IsAlphaTransparencyEnabled','GetDistanceFromCentreOfMassToBaseOfModel','GetBoundingBox','GetIdeFlag',
+        'GetFlags','GetOriginalFlags','SetFlags','SetIdeFlag','SetAlphaTransparencyEnabled','ResetAlphaTransparency')
     $streamingProvided=@('RequestSpecialModel','LoadSceneCollision','GetModelStreamingFlags','RequestModel','RemoveModel','HasModelLoaded',
         'LoadAllRequestedModels','LoadScene','GetNumPedsLoaded','IsModelInLoadedPedGroup','GetNumLoadedVehicles','IsModelInLoadedVehicleGroup')
     $modelAll=@(Methods 'Client/sdk/game/CModelInfo.h')
     $modelInherited=@($modelAll|Where-Object{$_.name -in $modelProvided -or $_.signature -match '^void (GetVoice|SetVoice)\(const char'})
     $modelMethods=@($modelAll|Where-Object{$_.signature -notin $modelInherited.signature})
-    if($modelInherited.Count -ne 61 -or $modelMethods.Count -ne 31 -or
-        @($modelProvided|Where-Object{$_ -notin $modelInherited.name}).Count){throw 'Expected 61 inherited and 31 remaining startup model SDK methods'}
+    if($modelInherited.Count -ne 67 -or $modelMethods.Count -ne 25 -or
+        @($modelProvided|Where-Object{$_ -notin $modelInherited.name}).Count){throw 'Expected 67 inherited and 25 remaining startup model SDK methods'}
     $cjMethodsProvided=@('GetParentID','IsDamageableAtomic','RestreamIPL','GetNameIfVehicle','GetAvailableVehicleMod','IsUpgradeAvailable',
         'SetCustomCarPlateText','GetNumRemaps','GetVehicleSuspensionData','SetVehicleSuspensionData','DeallocateModel','MakeObjectModel',
-        'MakeObjectDamageableModel','MakeVehicleAutomobile','MakeTimedObjectModel','MakeClumpModel','AddColRef','RemoveColRef','SetIdeFlags')
+        'MakeObjectDamageableModel','MakeVehicleAutomobile','MakeTimedObjectModel','MakeClumpModel','AddColRef','RemoveColRef','SetIdeFlags',
+        'GetTextureDictionaryID','SetTextureDictionaryID','ResetTextureDictionaryID','ForceUnload','GetVoice','SetVoice')
     $cjMethods=@($modelMethods|Where-Object{$_.name -notin $cjMethodsProvided})
-    if ($cjMethods.Count -ne 12 -or @($cjMethodsProvided|Where-Object{$_ -notin $modelMethods.name}).Count) {throw 'Expected 12 remaining stock CJ methods'}
+    if ($cjMethods.Count -ne 0 -or @($cjMethodsProvided|Where-Object{$_ -notin $modelMethods.name}).Count) {throw 'Expected the stock CJ class to implement its remaining methods'}
+    $remainingCJMethodSignatures=@($cjMethods|ForEach-Object{$_.signature})
     $streamingAll=@(Methods 'Client/sdk/game/CStreaming.h')
     $streamingMethods=@($streamingAll|Where-Object{$_.name -notin $streamingProvided})
     $gameMethods=@(Methods 'Client/sdk/game/CGame.h'|Where-Object{$_.name -notin @('GetStreaming','GetBaseIDforTXD','GetBaseIDforIFP','GetModelInfo','IsASyncLoadingEnabled')})
@@ -45,8 +48,6 @@ function Write-ModelStartupCompositionFixture([string]$taskRoot,[string]$OutputP
     $lines+=@('};','class ModelFixtureBase : public mta::game_de::CModelInfoStartupDE { protected:',
         'using CModelInfoStartupDE::CModelInfoStartupDE;','public:')
     $lines+=@($modelMethods|ForEach-Object{$_.signature+' override {Unqualified();}'})
-    $lines+=@('};','class CJFixtureBase : public mta::game_de::CModelInfoCJDE { protected:', 'using CModelInfoCJDE::CModelInfoCJDE;', 'public:')
-    $lines+=@($cjMethods|ForEach-Object{$_.signature+' override {Unqualified();}'})
     $lines+=@('};','class ColStoreFixtureBase : public CColStore { public:')
     $lines+=@(Methods 'Client/sdk/game/CColStore.h'|Where-Object{$_.name -notin @('AddRef','RemoveRef')}|ForEach-Object{$_.signature+' override {Unqualified();}'})
     $lines+=@('};','class StreamingFixtureBase : public mta::game_de::CStreamingDE { public:',
@@ -56,7 +57,7 @@ function Write-ModelStartupCompositionFixture([string]$taskRoot,[string]$OutputP
     [IO.File]::WriteAllText($OutputPath,($lines -join "`n")+"`n",[Text.UTF8Encoding]::new($false))
     [ordered]@{path=$OutputPath;sha256=(Get-FileHash -LiteralPath $OutputPath -Algorithm SHA256).Hash.ToLowerInvariant();
         inheritedModelMethods=$modelInherited.Count;rejectingModelMethods=$modelMethods.Count;modelInterfaceMethods=$modelAll.Count;
-        inheritedCJMethods=($modelAll.Count-$cjMethods.Count);rejectingCJMethods=$cjMethods.Count;remainingCJMethods=$cjMethods.signature;
+        inheritedCJMethods=($modelAll.Count-$cjMethods.Count);rejectingCJMethods=$cjMethods.Count;remainingCJMethods=$remainingCJMethodSignatures;
         inheritedStreamingMethods=$streamingProvided.Count;rejectingStreamingMethods=$streamingMethods.Count;streamingInterfaceMethods=$streamingAll.Count;
         rejectingGameMethods=$gameMethods.Count;rejectingCoreMethods=$coreMethods.Count;modelInheritedNames=$modelInherited.name;
         productionFactoryPublished=$false;reportingMethodsMasked=$false;requestReferenceMethodsMasked=$false}

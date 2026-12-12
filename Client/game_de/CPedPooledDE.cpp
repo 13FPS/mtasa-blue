@@ -120,6 +120,17 @@ namespace mta::game_de
         output = {ped, static_cast<CEntity*>(ped), after, beforeReference};
         return ClockResult::Ok;
     }
+    CPedSAInterface* CPedPooledDE::GetPedInterface() noexcept
+    {
+        // The SDK exposes two opaque views of this same registered actor. The
+        // ped getter is noexcept, so a withdrawn registration has no view.
+        NativePedPoolReader::Value current;
+        NativePedReferenceToken    reference;
+        if (ReadRegisteredIdentity(registry, nativeOwner, this, current, reference) != ClockResult::Ok)
+            return nullptr;
+        return reinterpret_cast<CPedSAInterface*>(current.nativePed);
+    }
+
     CEntitySAInterface* CPedPooledDE::GetInterface()
     {
         NativePedPoolReader::Value current;

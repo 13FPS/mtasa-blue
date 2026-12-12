@@ -18,6 +18,8 @@ namespace mta::game_de
         float        GetCurrentWeaponRange() const override;
 
     protected:
+        CGame& GameSession() const noexcept { return game; }
+
         CPedWeaponStatsDE(CGame& game, NativePedVitalsAccess& vitals, NativePedMetadataAccess& metadata, NativePedMutationAccess& mutation,
                           NativePedObservationAccess& observation, NativePedRotationAccess& rotation, NativePedOxygenAccess& oxygen,
                           NativePedDuckingAccess& ducking, NativePedBikeFlagsAccess& bike, NativePedShotFlagsAccess& shot, NativePedBleedingAccess& bleeding,

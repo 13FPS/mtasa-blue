@@ -1148,61 +1148,96 @@ void CPacketHandler::Packet_PlayerSpawn(NetBitStreamInterface& bitStream)
     CClientPlayer* pPlayer = g_pClientGame->m_pPlayerManager->Get(PlayerID);
     if (pPlayer)
     {
-        // Set the team we were given and update the sync time context to prevent/
-        // the player sliding from his last position to the new.
-        pPlayer->SetSyncTimeContext(ucTimeContext);
-        pPlayer->SetTeam(pTeam, true);
-
-        // He's no longer dead
-        pPlayer->SetDeadOnNetwork(false);
-
-        // Reset death processing flag for new life
-        if (pPlayer->IsLocalPlayer())
+        try
         {
-            g_pClientGame->ResetDeathProcessingFlag();
+            const bool  bLocalPlayer = pPlayer->IsLocalPlayer();
+            auto* const localActor = bLocalPlayer ? pPlayer->GetGamePlayer() : nullptr;
+            auto        isCurrentPlayer = [&]
+            {
+                return CClientPlayerManager::Get(PlayerID) == pPlayer &&
+                       (!bLocalPlayer ||
+                        (g_pClientGame->m_pPlayerManager->GetLocalPlayer() == pPlayer && pPlayer->HasLocalModel() && pPlayer->GetGamePlayer() == localActor));
+            };
+            auto isCurrentSpawn = [&]
+            { return isCurrentPlayer() && (TeamID == INVALID_ELEMENT_ID || g_pClientGame->m_pTeamManager->GetTeam(TeamID) == pTeam); };
+
+            // Model creation and skin changes can call back into the client and
+            // withdraw or replace this player. Only continue with the same actor.
+            if (!isCurrentSpawn() || !pPlayer->Spawn(vecPosition, fRotation, usPlayerModelID, ucInterior) || !isCurrentSpawn())
+                return;
+
+            // Set the team we were given and update the sync time context to prevent/
+            // the player sliding from his last position to the new.
+            pPlayer->SetSyncTimeContext(ucTimeContext);
+            if (!isCurrentSpawn())
+                return;
+            pPlayer->SetTeam(pTeam, true);
+            if (!isCurrentSpawn())
+                return;
+
+            // He's no longer dead
+            pPlayer->SetDeadOnNetwork(false);
+            if (!isCurrentSpawn())
+                return;
+
+            // Reset death processing flag for new life
+            if (bLocalPlayer)
+            {
+                g_pClientGame->ResetDeathProcessingFlag();
+                if (!isCurrentSpawn())
+                    return;
+            }
+
+            // Set his dimension
+            pPlayer->SetDimension(usDimension);
+            if (!isCurrentSpawn())
+                return;
+
+            // Is it the local player?
+            if (bLocalPlayer)
+            {
+                // Reset vehicle in/out stuff
+                pPlayer->ResetVehicleInOut();
+                if (!isCurrentSpawn())
+                    return;
+
+                // Announce our dimension/interior to all elements, so that elements are removed properly
+                g_pClientGame->SetAllDimensions(usDimension);
+                if (!isCurrentSpawn())
+                    return;
+                g_pClientGame->SetAllInteriors(ucInterior);
+                if (!isCurrentSpawn())
+                    return;
+
+                // Reset return position so we can't warp back to where we were if local player
+                g_pClientGame->m_pNetAPI->ResetReturnPosition();
+            }
+            else
+            {
+                // Set now as the last puresync time
+                pPlayer->SetLastPuresyncTime(CClientTime::GetTime());
+                if (!isCurrentSpawn())
+                    return;
+
+                // Lock the health to full if it's not the local player
+                pPlayer->LockHealth(100.0f);
+            }
+
+            if (!isCurrentSpawn())
+                return;
+
+            // Call the onClientPlayerSpawn lua event
+            CLuaArguments Arguments;
+            if (pTeam)
+                Arguments.PushElement(pTeam);
+            else
+                Arguments.PushBoolean(false);
+            pPlayer->CallEvent("onClientPlayerSpawn", Arguments, true);
         }
-
-        // Reset weapons
-        pPlayer->RemoveAllWeapons();
-
-        // Remove jetpack
-        pPlayer->SetHasJetPack(false);
-
-        // Spawn him
-        pPlayer->Spawn(vecPosition, fRotation, usPlayerModelID, ucInterior);
-
-        // Set his dimension
-        pPlayer->SetDimension(usDimension);
-
-        // Is it the local player?
-        if (pPlayer->IsLocalPlayer())
+        catch (const std::runtime_error& error)
         {
-            // Reset vehicle in/out stuff
-            pPlayer->ResetVehicleInOut();
-
-            // Announce our dimension/interior to all elements, so that elements are removed properly
-            g_pClientGame->SetAllDimensions(usDimension);
-            g_pClientGame->SetAllInteriors(ucInterior);
-
-            // Reset return position so we can't warp back to where we were if local player
-            g_pClientGame->m_pNetAPI->ResetReturnPosition();
+            OutputDebugLine(error.what());
         }
-        else
-        {
-            // Set now as the last puresync time
-            pPlayer->SetLastPuresyncTime(CClientTime::GetTime());
-
-            // Lock the health to full if it's not the local player
-            pPlayer->LockHealth(100.0f);
-        }
-
-        // Call the onClientPlayerSpawn lua event
-        CLuaArguments Arguments;
-        if (pTeam)
-            Arguments.PushElement(pTeam);
-        else
-            Arguments.PushBoolean(false);
-        pPlayer->CallEvent("onClientPlayerSpawn", Arguments, true);
     }
 }
 

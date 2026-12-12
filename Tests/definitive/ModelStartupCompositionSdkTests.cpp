@@ -79,6 +79,10 @@ namespace
     // temporary dummy references and diagnostics throughout this test.
     class Owner final : public NativeModelClassificationAccess,
                         public NativeModelBackingReferenceAccess,
+                        public NativeModelTextureDictionaryAccess,
+                        public NativeModelPedVoiceAccess,
+                        public NativeModelForceUnloadAccess,
+                        public NativeModelFlagsAccess,
                         public NativeModelLodAccess,
                         public NativeModelTimeAccess,
                         public NativeModelWheelAccess,
@@ -98,9 +102,47 @@ namespace
         NativeModelWheelSizes     wheels{1.0f, 2.0f};
         std::uint16_t             group = 8;
         NativeModelDummyPositions positions{};
-        NativeModelBounds          bounds{};
-        ClockResult                boundsStatus = ClockResult::Ok;
-        std::uintptr_t             interfaceAddress = 1;
+        NativeModelBounds         bounds{};
+        ClockResult               boundsStatus = ClockResult::Ok;
+        std::uintptr_t            interfaceAddress = 1;
+        std::uint64_t             allocation = 1;
+        std::uint16_t             flags = 0;
+        std::uint16_t             textureDictionary = 24;
+        short                     voiceType = 2, firstVoice = 10, lastVoice = 10, nextVoice = 10;
+        bool                      forceUnloadResult = false, changeInterfaceDuringForceUnload = false;
+        unsigned                  textureReads = 0, textureWrites = 0, voiceReads = 0, voiceWrites = 0, forceUnloads = 0;
+        ClockResult               textureReadResult = ClockResult::Ok, textureWriteResult = ClockResult::Ok;
+        ClockResult               voiceReadResult = ClockResult::Ok, voiceWriteResult = ClockResult::Ok;
+        ClockResult               forceUnloadStatus = ClockResult::Ok;
+        std::function<void()>     onTextureRead;
+        unsigned                  flagReads = 0, flagWrites = 0;
+        ClockResult               flagRead = ClockResult::Ok, flagWrite = ClockResult::Ok;
+        std::function<void()>     onFlags, beforeFlagWrite;
+        ClockResult               ReadModelFlags(std::uint32_t key, NativeModelFlagWord& output) noexcept override
+        {
+            Touch(key);
+            ++flagReads;
+            if (flagRead != ClockResult::Ok)
+                return flagRead;
+            output = {current.ownerGeneration, allocation, interfaceAddress, flags};
+            if (onFlags)
+                onFlags();
+            return ClockResult::Ok;
+        }
+        ClockResult CompareAndSetModelFlags(std::uint32_t key, const NativeModelFlagWord& expected, std::uint16_t value) noexcept override
+        {
+            Touch(key);
+            if (beforeFlagWrite)
+                beforeFlagWrite();
+            if (flagWrite != ClockResult::Ok)
+                return flagWrite;
+            if (expected.ownerGeneration != current.ownerGeneration || expected.allocationSerial != allocation || expected.modelAddress != interfaceAddress ||
+                expected.value != flags)
+                return ClockResult::BindingChanged;
+            flags = value;
+            ++flagWrites;
+            return ClockResult::Ok;
+        }
         NativeModelTypeObservation type{true, 6};
         bool                       player = false, changeInterfaceDuringPredicate = false;
         ClockResult                playerStatus = ClockResult::Ok;
@@ -118,14 +160,73 @@ namespace
             output = bounds;
             return boundsStatus;
         }
-        std::uint8_t              on = 0, off = 0;
-        std::uint32_t             lod = Bits(50.0f);
-        std::vector<std::string>  components;
-        ClockResult               componentResult = ClockResult::Ok;
-        std::uint32_t             observedModel = 0;
-        std::uintptr_t            observedClump = 0;
-        unsigned                  componentReads = 0;
-        ClockResult               ReadModelVehicleUpgradeComponents(std::uint32_t key, std::uintptr_t clump, std::vector<std::string>& output) noexcept override
+        ClockResult ReadModelTextureDictionary(std::uint32_t key, NativeModelTextureDictionaryObservation& output) noexcept override
+        {
+            Touch(key);
+            ++textureReads;
+            if (onTextureRead)
+                onTextureRead();
+            if (textureReadResult != ClockResult::Ok)
+                return textureReadResult;
+            output = {{current.ownerGeneration, allocation, interfaceAddress}, textureDictionary};
+            return ClockResult::Ok;
+        }
+        ClockResult SetModelTextureDictionary(std::uint32_t key, const NativeModelTextureDictionaryObservation& expected, std::uint16_t value) noexcept override
+        {
+            Touch(key);
+            ++textureWrites;
+            if (textureWriteResult != ClockResult::Ok)
+                return textureWriteResult;
+            if (expected.allocation.ownerGeneration != current.ownerGeneration || expected.allocation.allocationSerial != allocation ||
+                expected.allocation.modelAddress != interfaceAddress || expected.dictionary != textureDictionary)
+                return ClockResult::BindingChanged;
+            textureDictionary = value;
+            return ClockResult::Ok;
+        }
+        ClockResult ReadModelPedVoice(std::uint32_t key, NativeModelPedVoiceObservation& output) noexcept override
+        {
+            Touch(key);
+            ++voiceReads;
+            if (voiceReadResult != ClockResult::Ok)
+                return voiceReadResult;
+            output = {{current.ownerGeneration, allocation, interfaceAddress}, voiceType, firstVoice};
+            return ClockResult::Ok;
+        }
+        ClockResult SetModelPedVoice(std::uint32_t key, const NativeModelPedVoiceObservation& expected, std::int16_t voiceTypeValue,
+                                     std::int16_t voice) noexcept override
+        {
+            Touch(key);
+            ++voiceWrites;
+            if (voiceWriteResult != ClockResult::Ok)
+                return voiceWriteResult;
+            if (expected.allocation.ownerGeneration != current.ownerGeneration || expected.allocation.allocationSerial != allocation ||
+                expected.allocation.modelAddress != interfaceAddress || expected.type != voiceType || expected.firstVoice != firstVoice)
+                return ClockResult::BindingChanged;
+            voiceType = voiceTypeValue;
+            firstVoice = lastVoice = nextVoice = voice;
+            return ClockResult::Ok;
+        }
+        ClockResult ForceUnloadModel(const Token& token, NativeModelAllocationIdentity& output, bool& unloaded) noexcept override
+        {
+            ++forceUnloads;
+            if (forceUnloadStatus != ClockResult::Ok)
+                return forceUnloadStatus;
+            if (!Same(token, current))
+                return ClockResult::BindingChanged;
+            output = {current.ownerGeneration, allocation, interfaceAddress};
+            unloaded = forceUnloadResult;
+            if (changeInterfaceDuringForceUnload)
+                ++interfaceAddress;
+            return ClockResult::Ok;
+        }
+        std::uint8_t             on = 0, off = 0;
+        std::uint32_t            lod = Bits(50.0f);
+        std::vector<std::string> components;
+        ClockResult              componentResult = ClockResult::Ok;
+        std::uint32_t            observedModel = 0;
+        std::uintptr_t           observedClump = 0;
+        unsigned                 componentReads = 0;
+        ClockResult              ReadModelVehicleUpgradeComponents(std::uint32_t key, std::uintptr_t clump, std::vector<std::string>& output) noexcept override
         {
             observedModel = key;
             observedClump = clump;
@@ -369,7 +470,7 @@ namespace
     class Game final : public model_startup_fixture::GameFixtureBase
     {
     public:
-        CStreaming* streaming = nullptr;
+        CStreaming*           streaming = nullptr;
         CColStore*            collisionStore = nullptr;
         std::function<void()> onCollisionLookup;
         CColStore*            GetCollisionStore() override
@@ -426,11 +527,9 @@ namespace
         {
         }
         // Seeding even the unused vent flag exercises every cache reset field.
-        void          SeedSupportedUpgrades(const SVehicleSupportedUpgrades& value) { supportedUpgrades = value; }
-        short         typeID = -1, voiceID = -1;
-        unsigned short        flags = 0;
-        std::function<void()> onFlags;
-        void          GetVoice(short* type, short* id) override
+        void  SeedSupportedUpgrades(const SVehicleSupportedUpgrades& value) { supportedUpgrades = value; }
+        short typeID = -1, voiceID = -1;
+        void  GetVoice(short* type, short* id) override
         {
             if (type)
                 *type = typeID;
@@ -441,12 +540,6 @@ namespace
         {
             typeID = type;
             voiceID = id;
-        }
-        unsigned short GetFlags() override
-        {
-            if (onFlags)
-                onFlags();
-            return flags;
         }
     };
     static_assert(std::is_abstract_v<CModelInfoStartupDE> && !std::is_abstract_v<Model> && std::is_convertible_v<Model*, CModelInfoDE*>);
@@ -472,13 +565,12 @@ namespace
             owner.positions[0] = {1.0f, 2.0f, 3.0f};
         }
     };
-    class CJ final : public model_startup_fixture::CJFixtureBase
+    class CJ final : public CModelInfoCJDE
     {
     public:
-        CJ(Owner& owner, CGame& game, CCoreInterface& core) : CJFixtureBase(owner, owner, owner, owner, owner, owner, game, owner, owner.current, core) {}
-        std::vector<unsigned short> flagWrites;
-        void                        SetFlags(unsigned short flags) override { flagWrites.push_back(flags); }
+        CJ(Owner& owner, CGame& game, CCoreInterface& core) : CModelInfoCJDE(owner, owner, owner, owner, owner, owner, game, owner, owner.current, core) {}
     };
+    static_assert(!std::is_abstract_v<CModelInfoCJDE> && !std::is_abstract_v<CJ>);
     class CollisionStore final : public model_startup_fixture::ColStoreFixtureBase
     {
     public:
@@ -486,6 +578,28 @@ namespace
         void                       AddRef(CollisionSlot slot) override { acquired.push_back(slot); }
         void                       RemoveRef(CollisionSlot slot) override { released.push_back(slot); }
     };
+    void StockSkinReferenceRenewal()
+    {
+        Owner          owner;
+        Core           core;
+        Game           game;
+        StreamingOwner streamOwner;
+        Streaming      streaming(streamOwner);
+        game.streaming = &streaming;
+        owner.player = true;
+        owner.type = {true, static_cast<unsigned char>(eModelInfoType::PED)};
+        owner.current.modelIndex = 7;
+        CModelInfoSkin7DE skin(owner, owner, owner, owner, owner, owner, game, owner, owner.current, core);
+        owner.model = &skin;
+        skin.ModelAddRef(BLOCKING, "skin 7");
+        skin.RemoveRef();
+        skin.ModelAddRef(BLOCKING, "reloaded skin 7");
+        Check(owner.renews == 1 && owner.acquires == 2 && owner.releases == 1 && owner.keysMatch, "reload renewed only the skin 7 reference");
+        owner.forceUnloadResult = false;
+        Check(!skin.ForceUnload() && owner.forceUnloads == 1, "forced unload checks the current reference after skin 7 reload");
+        skin.RemoveRef();
+    }
+
     void StockCJ()
     {
         Owner owner;
@@ -515,6 +629,95 @@ namespace
         Check(sdk.IsValid() && sdk.GetInterface() == reinterpret_cast<CBaseModelInfoSAInterface*>(owner.interfaceAddress) && !sdk.IsDamageableAtomic() &&
                   !sdk.GetIdeFlag(eModelIdeFlag::IS_DAMAGABLE),
               "the current stock ped is valid and cannot be a damageable atomic");
+        Check(sdk.GetTextureDictionaryID() == 24, "texture dictionary reads come from the current typed allocation service");
+        sdk.SetTextureDictionaryID(41);
+        sdk.SetTextureDictionaryID(42);
+        sdk.ResetTextureDictionaryID();
+        const auto textureReadsAfterReset = owner.textureReads;
+        sdk.ResetTextureDictionaryID();
+        Check(owner.textureDictionary == 24 && owner.textureWrites == 3 && owner.textureReads == textureReadsAfterReset,
+              "the first texture ID is restored once and reset without a saved default is a no-op");
+        sdk.SetTextureDictionaryID(43);
+        ++owner.allocation;
+        owner.textureDictionary = 44;
+        const auto textureWritesBeforeStaleReset = owner.textureWrites;
+        sdk.ResetTextureDictionaryID();
+        sdk.ResetTextureDictionaryID();
+        Check(owner.textureDictionary == 44 && owner.textureWrites == textureWritesBeforeStaleReset,
+              "a reused model allocation cannot receive its predecessor's saved texture ID");
+        sdk.SetTextureDictionaryID(45);
+        sdk.ResetTextureDictionaryID();
+        Check(owner.textureDictionary == 44, "texture defaults can be tracked independently after allocation reuse");
+        bool textureReentryRefused = false;
+        owner.onTextureRead = [&]
+        {
+            try
+            {
+                static_cast<void>(sdk.GetTextureDictionaryID());
+            }
+            catch (const std::runtime_error&)
+            {
+                textureReentryRefused = true;
+            }
+        };
+        const auto currentTexture = sdk.GetTextureDictionaryID();
+        owner.onTextureRead = {};
+        Check(textureReentryRefused && currentTexture == 44, "texture callbacks cannot reenter the same model operation");
+        owner.textureReadResult = ClockResult::NotInitialized;
+        Check(Refuses<std::runtime_error>([&] { static_cast<void>(sdk.GetTextureDictionaryID()); }),
+              "an unavailable texture service is not reported as dictionary zero");
+        owner.textureReadResult = ClockResult::Ok;
+        sdk.SetTextureDictionaryID(46);
+        owner.textureWriteResult = ClockResult::OwnerConflict;
+        Check(Refuses<std::runtime_error>([&] { sdk.SetTextureDictionaryID(47); }) && owner.textureDictionary == 46,
+              "a refused texture reference transfer does not publish an update");
+        owner.textureWriteResult = ClockResult::Ok;
+        sdk.ResetTextureDictionaryID();
+        owner.textureWriteResult = ClockResult::Busy;
+        Check(Refuses<std::runtime_error>([&] { sdk.SetTextureDictionaryID(48); }), "first transfer refused");
+        owner.textureWriteResult = ClockResult::Ok;
+        const auto rejectedWrites = owner.textureWrites;
+        owner.textureDictionary = 49;
+        sdk.ResetTextureDictionaryID();
+        Check(owner.textureWrites == rejectedWrites && owner.textureDictionary == 49, "refused first transfer cannot restore over another editor");
+        short voiceType = -1, voice = -1;
+        sdk.GetVoice(&voiceType, &voice);
+        Check(voiceType == 2 && voice == 10, "numeric model voice reads return the current type and first voice");
+        sdk.SetVoice(3, 51);
+        Check(owner.voiceType == 3 && owner.firstVoice == 51 && owner.lastVoice == 51 && owner.nextVoice == 51,
+              "numeric model voice writes update type, first, last and next together");
+        sdk.GetVoice(&voice, &voice);
+        Check(voice == 51, "aliased numeric voice outputs retain Classic's voice-last order");
+        sdk.SetVoice(-1, -1);
+        sdk.GetVoice(&voiceType, &voice);
+        Check(voiceType == -1 && voice == -1, "numeric voice sentinels are preserved by the typed service");
+        owner.voiceReadResult = ClockResult::NotInitialized;
+        voiceType = 123;
+        voice = 456;
+        Check(Refuses<std::runtime_error>([&] { sdk.GetVoice(&voiceType, &voice); }) && voiceType == 123 && voice == 456,
+              "an unavailable voice service refuses without changing caller outputs");
+        owner.voiceReadResult = ClockResult::Ok;
+        owner.voiceWriteResult = ClockResult::OwnerConflict;
+        Check(Refuses<std::runtime_error>([&] { sdk.SetVoice(4, 9); }) && owner.voiceType == -1 && owner.firstVoice == -1,
+              "a refused numeric voice update leaves metadata unchanged");
+        owner.voiceWriteResult = ClockResult::Ok;
+        sdk.SetVoice("PED_TYPE_PLAYER", "VOICE_PLY_CR");
+        const char* voiceTypeName = nullptr;
+        const char* voiceName = nullptr;
+        sdk.GetVoice(&voiceTypeName, &voiceName);
+        Check(voiceTypeName && voiceName && std::strcmp(voiceTypeName, "PED_TYPE_PLAYER") == 0 && std::strcmp(voiceName, "VOICE_PLY_CR") == 0,
+              "named voice conversion uses the same checked numeric model metadata");
+        owner.forceUnloadResult = false;
+        Check(!sdk.ForceUnload() && owner.forceUnloads == 1, "forced unload preserves a checked false result");
+        owner.forceUnloadResult = true;
+        Check(sdk.ForceUnload() && owner.forceUnloads == 2, "forced unload reports only the checked owner's completed result");
+        owner.forceUnloadStatus = ClockResult::NotInitialized;
+        Check(Refuses<std::runtime_error>([&] { static_cast<void>(sdk.ForceUnload()); }), "an unavailable forced-unload service cannot fabricate success");
+        owner.forceUnloadStatus = ClockResult::Ok;
+        owner.changeInterfaceDuringForceUnload = true;
+        Check(Refuses<std::runtime_error>([&] { static_cast<void>(sdk.ForceUnload()); }), "a replaced model allocation cannot be reported as force-unloaded");
+        owner.changeInterfaceDuringForceUnload = false;
+        owner.flags = 0xe7d5;
         for (unsigned i = 0; i < 32; ++i)
         {
             unsigned ide = 0xffdfff33;  // All IDE bits outside the five that apply to peds.
@@ -529,7 +732,7 @@ namespace
             if (i & 16)
                 ide |= 0x200000;
             sdk.SetIdeFlags(ide);
-            Check(cj.flagWrites.size() == i + 1 && cj.flagWrites.back() == ((i & 15) * 2 + ((i & 16) ? 0 : 0x40)),
+            Check(owner.flagWrites == i + 1 && sdk.GetFlags() == (0x80 | (i & 15) * 2 | ((i & 16) ? 0 : 0x40)) && sdk.GetOriginalFlags() == 0xe7d5,
                   "bulk IDE flags replace just the ped base flags and delegate to the original-flags owner");
         }
         const auto effects = owner.effects;
@@ -564,13 +767,13 @@ namespace
         Check(store.acquired.size() == 1 && store.released.size() == 1, "failed collision operations preserve both store counters");
         owner.playerStatus = ClockResult::OwnerConflict;
         Check(Refuses([&] { sdk.GetInterface(); }), "a subsequent owner refusal is reported at lookup");
-        Check(Refuses([&] { sdk.SetIdeFlags(0); }) && cj.flagWrites.size() == 32, "an unavailable current owner prevents a ped flag write");
+        Check(Refuses([&] { sdk.SetIdeFlags(0); }) && owner.flagWrites == 32, "an unavailable current owner prevents a ped flag write");
         owner.playerStatus = ClockResult::Ok;
         owner.type.hasModel = false;
         Check(Refuses([&] { sdk.IsValid(); }), "a mismatched current type observation cannot advertise a valid CJ");
         owner.interfaceAddress = 0;
         sdk.SetIdeFlags(0);
-        Check(cj.flagWrites.size() == 32, "absent stock metadata receives no IDE flag writes");
+        Check(owner.flagWrites == 32, "absent stock metadata receives no IDE flag writes");
         Check(!sdk.GetInterface() && !sdk.IsValid() && Refuses([&] { sdk.IsDamageableAtomic(); }),
               "disappearance remains distinguishable from a present stock ped");
     }
@@ -614,7 +817,7 @@ namespace
         sample.minimum[2] = 4.0f;
         Check(Refuses([&] { sdk.GetBoundingBox(); }) && box->vecBoundMin.fZ == 1.25f, "expired model leaves the last SDK copy intact");
         Check(!sdk.IsAlphaTransparencyEnabled(), "the model starts with draw-last disabled");
-        scenario.model.flags = 2;
+        scenario.owner.flags = 2;
         Check(sdk.IsAlphaTransparencyEnabled(), "alpha observes changes to the current draw-last flag");
     }
     void ModelIdeFlags()
@@ -638,10 +841,17 @@ namespace
                             {Flag::DOES_NOT_COLLIDE_WITH_FLYER, 0x400, false}};
         for (const auto& bit : bits)
         {
-            scenario.model.flags = bit.mask;
+            scenario.owner.flags = bit.mask;
             Check(sdk.GetIdeFlag(bit.flag) != bit.inverted, "IDE flag reads its set SDK bit");
-            scenario.model.flags = static_cast<unsigned short>(~bit.mask);
+            scenario.owner.flags = static_cast<unsigned short>(~bit.mask);
             Check(sdk.GetIdeFlag(bit.flag) == bit.inverted, "IDE flag ignores other set bits");
+            scenario.owner.flags = bit.inverted ? 0xffff : static_cast<unsigned short>(0xffff & ~bit.mask);
+            sdk.SetIdeFlag(bit.flag, true);
+            Check(sdk.GetIdeFlag(bit.flag) && scenario.owner.flags == (bit.inverted ? (0xffff & ~bit.mask) : 0xffff),
+                  "enabling a single IDE bit preserves unrelated bits");
+            sdk.SetIdeFlag(bit.flag, false);
+            Check(!sdk.GetIdeFlag(bit.flag) && scenario.owner.flags == (bit.inverted ? 0xffff : (0xffff & ~bit.mask)),
+                  "disabling a single IDE bit preserves unrelated bits");
         }
         struct Special
         {
@@ -655,14 +865,120 @@ namespace
             bool matches = true;
             for (unsigned short value = 0; value != 16; ++value)
             {
-                scenario.model.flags = static_cast<unsigned short>(0x87ff | (value << 11));
+                scenario.owner.flags = static_cast<unsigned short>(0x87ff | (value << 11));
                 matches = matches && (sdk.GetIdeFlag(selected.flag) == (selected.value == value));
+                sdk.SetIdeFlag(selected.flag, false);
+                Check(scenario.owner.flags == (0x87ff | ((value == selected.value ? 0 : value) << 11)), "disabling only clears the selected special type");
+                sdk.SetIdeFlag(selected.flag, true);
+                Check(scenario.owner.flags == (0x87ff | (selected.value << 11)), "enabling a special type replaces only the four type bits");
             }
             Check(matches, "special model flags match only the exact SDK enumeration");
         }
         Check(!sdk.GetIdeFlag(static_cast<Flag>(-1)), "an unknown IDE flag is false");
-        scenario.model.onFlags = [&] { ++scenario.owner.interfaceAddress; };
+        scenario.owner.onFlags = [&] { ++scenario.owner.interfaceAddress; };
         Check(Refuses([&] { sdk.GetIdeFlag(Flag::IS_ROAD); }), "a replaced model cannot supply another model's IDE flags");
+    }
+
+    void ModelFlagLifetime()
+    {
+        Owner owner;
+        Game  game;
+        Core  core;
+        owner.current.modelIndex = 0;
+        owner.player = true;
+        owner.type = {true, static_cast<unsigned char>(eModelInfoType::PED)};
+        CJ          cj(owner, game, core);
+        CModelInfo& sdk = cj;
+        auto*       resets = dynamic_cast<CModelInfoFlagResetDE*>(&sdk);
+        Check(resets != nullptr, "a published SDK model exposes its flag cleanup to the session");
+        resets->ResetModelFlags();
+        resets->ResetAlphaTransparency();
+        sdk.SetIdeFlag(eModelIdeFlag::IS_DAMAGABLE, true);
+        sdk.SetIdeFlag(static_cast<eModelIdeFlag>(-1), true);
+        Check(!owner.flagReads && !owner.flagWrites, "unused resets, read-only and unknown IDE flags require no flag authority");
+
+        owner.flags = 0x80;
+        sdk.SetIdeFlag(eModelIdeFlag::DRAW_LAST, true);
+        Check(owner.flags == 0x86 && sdk.GetOriginalFlags() == 0x86, "draw-last enables additive without recording a bulk default");
+        sdk.SetIdeFlag(eModelIdeFlag::DRAW_LAST, false);
+        Check(owner.flags == 0x84 && sdk.GetOriginalFlags() == 0x84, "clearing draw-last keeps additive");
+        sdk.SetIdeFlag(eModelIdeFlag::IGNORE_LIGHTING, false);
+        sdk.SetAlphaTransparencyEnabled(true);
+        Check(owner.flags == 0x82 && sdk.GetOriginalFlags() == 0x82, "alpha-only changes leave additive and bulk defaults alone");
+        sdk.SetAlphaTransparencyEnabled(false);
+        sdk.SetAlphaTransparencyEnabled(true);
+        sdk.SetFlags(0x401);
+        sdk.SetFlags(0x30a);
+        Check(owner.flags == 0x38a && sdk.GetOriginalFlags() == 0x82, "bulk writes remember the first word and preserve loaded collision");
+        owner.flags &= 0xff7f;
+        resets->ResetModelFlags();
+        Check(owner.flags == 0x02 && sdk.GetOriginalFlags() == 0x02, "bulk reset respects a live collision unload and consumes its record");
+        sdk.SetIdeFlag(eModelIdeFlag::IS_ROAD, true);
+        resets->ResetAlphaTransparency();
+        Check(owner.flags == 0x100 && sdk.GetOriginalFlags() == 0x100, "alpha reset restores only the first alpha bit");
+        const auto reads = owner.flagReads;
+        resets->ResetAlphaTransparency();
+        resets->ResetModelFlags();
+        Check(owner.flagReads == reads, "completed resets can be repeated without sampling the backend");
+
+        owner.flagWrite = ClockResult::WriteFailure;
+        Check(Refuses([&] { sdk.SetFlags(1); }) && Refuses([&] { sdk.SetAlphaTransparencyEnabled(true); }) && owner.flags == 0x100,
+              "failed first writes report failure and leave the native word intact");
+        owner.flagWrite = ClockResult::Ok;
+        owner.flags = 0x42;
+        sdk.SetFlags(0xa2);
+        sdk.SetAlphaTransparencyEnabled(false);
+        Check(owner.flags == 0x20 && sdk.GetOriginalFlags() == 0x42, "a refused edit cannot seed stale originals or manufacture collision residency");
+        owner.flagRead = ClockResult::ReadFailure;
+        Check(Refuses([&] { resets->ResetAlphaTransparency(); }) && Refuses([&] { sdk.GetOriginalFlags(); }),
+              "a saved value cannot stand in for live ownership");
+        owner.flagRead = ClockResult::Ok;
+        owner.flagWrite = ClockResult::WriteFailure;
+        Check(Refuses([&] { resets->ResetModelFlags(); }) && Refuses([&] { sdk.ResetAlphaTransparency(); }), "both refused resets report failure");
+        owner.flagWrite = ClockResult::Ok;
+        sdk.ResetAlphaTransparency();
+        Check(owner.flags == 0x22, "a failed alpha restoration retains its original through retry");
+        resets->ResetModelFlags();
+        Check(owner.flags == 0x42, "a failed bulk restoration retains its original through retry");
+
+        owner.beforeFlagWrite = [&] { owner.flags = 0x44; };
+        Check(Refuses([&] { sdk.SetFlags(0); }) && owner.flags == 0x44 && sdk.GetOriginalFlags() == 0x44,
+              "a concurrent change prevents replacing or saving a stale word");
+        owner.beforeFlagWrite = {};
+        sdk.SetFlags(0x02);
+        sdk.SetAlphaTransparencyEnabled(false);
+        owner.beforeFlagWrite = [&] { ++owner.allocation; };
+        Check(Refuses([&] { sdk.ResetAlphaTransparency(); }) && owner.flags == 0, "an allocation change inside the write prevents restoration");
+        owner.beforeFlagWrite = {};
+        const auto writes = owner.flagWrites;
+        owner.flags = 0x5454;
+        resets->ResetModelFlags();
+        resets->ResetAlphaTransparency();
+        Check(owner.flagWrites == writes && sdk.GetOriginalFlags() == 0x5454, "a successor at the same address inherits neither saved value");
+
+        sdk.SetFlags(0x1234);
+        sdk.SetAlphaTransparencyEnabled(true);
+        owner.interfaceAddress = 0;
+        Check(Refuses([&] { resets->ResetModelFlags(); }) && Refuses([&] { sdk.GetFlags(); }), "withdrawn metadata cannot confirm a reset");
+        owner.interfaceAddress = 2;
+        owner.flags = 0x45;
+        sdk.ResetAlphaTransparency();
+        resets->ResetModelFlags();
+        Check(owner.flags == 0x45 && sdk.GetOriginalFlags() == 0x45, "an address change alone retires old defaults");
+        ++owner.current.ownerGeneration;
+        Check(Refuses([&] { sdk.SetFlags(0); }) && owner.flags == 0x45, "the owner generation must match the model backing family");
+        --owner.current.ownerGeneration;
+        owner.allocation = 0;
+        Check(Refuses([&] { sdk.SetIdeFlag(eModelIdeFlag::IS_ROAD, true); }) && owner.flags == 0x45, "a missing allocation serial prevents mutation");
+        owner.allocation = 3;
+        bool rejectedNestedWrite = false;
+        owner.beforeFlagWrite = [&] { rejectedNestedWrite = Refuses([&] { sdk.SetFlags(0); }) && Refuses([&] { resets->ResetModelFlags(); }); };
+        sdk.SetFlags(0x66);
+        owner.beforeFlagWrite = {};
+        Check(rejectedNestedWrite && owner.flags == 0x66 && sdk.GetOriginalFlags() == 0x45, "reentry cannot overwrite the first saved word");
+        owner.onFlags = [&] { ++owner.interfaceAddress; };
+        Check(Refuses([&] { sdk.SetAlphaTransparencyEnabled(false); }) && owner.flags == 0x66, "a replacement during a read prevents its dependent write");
+        Check(owner.keysMatch && !owner.acquires && !owner.releases, "flag changes stay within CJ's slot and do not alter model references");
     }
 
     void SupportedUpgradeCache()
@@ -925,6 +1241,8 @@ int main()
         SupportedUpgradeDiscovery();
         ModelVoiceBoundsAndAlpha();
         ModelIdeFlags();
+        ModelFlagLifetime();
+        StockSkinReferenceRenewal();
         StockCJ();
         std::puts("Production model startup composition SDK fixture completed");
         std::printf("Passed %u model startup composition SDK checks (%u-bit; CPU provider doubles only)\n", checks,

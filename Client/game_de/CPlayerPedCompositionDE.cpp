@@ -7,6 +7,9 @@
 #include "CPoolsDE.h"
 #include "CPedIntelligenceDE.h"
 #include "NativeGameTimingAccess.h"
+#include <game/CAnimManager.h>
+#include <game/CAnimBlendAssociation.h>
+#include <game/CGame.h>
 #include <game/CPedSound.h>
 #include <game/CWeapon.h>
 #include <stdexcept>
@@ -54,6 +57,51 @@ namespace mta::game_de
         if (CPedMetadataDE::GetModelIndex() != model)
             throw std::runtime_error("DE player model changed while reading collision bounds");
         return -bounds.minimum[2];
+    }
+
+    bool CPlayerPedCompositionDE::IsPlayingAnimation(char* animationName)
+    {
+        if (!animationName)
+            throw std::invalid_argument("DE player animation lookup requires a name");
+
+        CGame&     session = GameSession();
+        const auto requireCurrent = [this, &session]
+        {
+            if (session.GetPools() != &PedRegistry())
+                throw std::runtime_error("DE player animation lookup changed game pool");
+            if (!IsSelectedLocalPlayer())
+                throw std::runtime_error("DE player animation lookup changed current player");
+        };
+
+        requireCurrent();
+        CAnimManager* const manager = session.GetAnimManager();
+        if (!manager)
+            throw std::runtime_error("DE player game session has no animation manager");
+        requireCurrent();
+
+        RpClump* const clump = CPedMetadataDE::GetRpClump();
+        requireCurrent();
+        if (!clump)
+            return false;
+
+        if (session.GetAnimManager() != manager)
+            throw std::runtime_error("DE player animation manager changed before lookup");
+        requireCurrent();
+        if (CPedMetadataDE::GetRpClump() != clump)
+            throw std::runtime_error("DE player clump changed before animation lookup");
+        requireCurrent();
+
+        // The lookup is a callback boundary. Revalidate the player, game pool,
+        // manager and clump before using its result.
+        auto association = manager->RpAnimBlendClumpGetAssociation(clump, animationName);
+        requireCurrent();
+        if (session.GetAnimManager() != manager)
+            throw std::runtime_error("DE player animation manager changed during lookup");
+        requireCurrent();
+        if (CPedMetadataDE::GetRpClump() != clump)
+            throw std::runtime_error("DE player clump changed during animation lookup");
+        requireCurrent();
+        return static_cast<bool>(association);
     }
 
     void CPlayerPedCompositionDE::BindWeaponSlots(WeaponSlots slots)

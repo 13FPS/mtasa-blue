@@ -78,6 +78,13 @@ namespace mta::game_de
         const char*                          GetGateWayBlockName() const override;
         const char*                          GetGateWayAnimationName() const override;
 
+        // CGameClientServicesDE uses this nonvirtual check to bind only a
+        // manager built from this game, its exact native owner subobjects,
+        // and a generation admitted by that owner. The count read confirms
+        // the captured generation is still current at the check boundary.
+        ClockResult ValidateGameBinding(const CGame& game, NativeAnimationManagerAccess& managerOwner, NativeAnimationBlockAccess& blockOwner,
+                                        std::uint64_t expectedGeneration) const noexcept;
+
     protected:
         CAnimManagerDE(NativeAnimationManagerAccess& value, std::uint64_t generation) noexcept : native(value), ownerGeneration(generation) {}
         // Integer counters need only the same borrowed native owner, not a

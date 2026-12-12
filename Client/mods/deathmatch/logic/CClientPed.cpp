@@ -774,58 +774,149 @@ void CClientPed::ReapplyScriptRotationIfNeeded()
         SetRotationRadiansNew(m_vecScriptRotation);
 }
 
-void CClientPed::Spawn(const CVector& vecPosition, float fRotation, unsigned short usModel, unsigned char ucInterior)
+bool CClientPed::Spawn(const CVector& vecPosition, float fRotation, unsigned short usModel, unsigned char ucInterior)
 {
-    // Remove us from our car
-    RemoveFromVehicle();
-    SetVehicleInOutState(VEHICLE_INOUT_NONE);
-
-    // Wait for ground
-    if (m_bIsLocalPlayer)
+    try
     {
-        SetFrozenWaitingForGroundToLoad(true);
-        m_iLoadAllModelsCounter = 10;
+        // A stream callback can withdraw even an unstreamed remote player.
+        // Check the saved ID before touching the old wrapper after a callback.
+        auto* const player = dynamic_cast<CClientPlayer*>(this);
+        const auto  playerId = GetID();
+        const auto  registered = [player, playerId] { return !player || CClientPlayerManager::Get(playerId) == player; };
+        if (!registered() || !SetModel(usModel) || !registered())
+            return false;
+
+        auto* const       pSpawnPed = m_pPlayerPed;
+        const auto        selectionVersion = m_modelSelectionVersion;
+        CModelInfo* const pSpawnModelInfo = m_pModelInfo;
+        const auto        spawnModelRegistration = m_clientModel;
+        auto* const       pLocalPlayerManager = m_bIsLocalPlayer ? m_pManager->GetPlayerManager() : nullptr;
+        auto              isSpawnStillCurrent = [&]
+        {
+            return registered() && m_ulModel == usModel && m_modelSelectionVersion == selectionVersion && m_pModelInfo == pSpawnModelInfo &&
+                   m_clientModel == spawnModelRegistration && m_pPlayerPed == pSpawnPed &&
+                   (!m_bIsLocalPlayer || (pLocalPlayerManager && player && pLocalPlayerManager->GetLocalPlayer() == player && HasLocalModel()));
+        };
+        if (!isSpawnStillCurrent())
+            return false;
+
+        // DE can accept a queued skin before the native actor changes. Force
+        // its existing blocking install path and verify readback before spawn.
+        if (m_bIsLocalPlayer && m_localPlayerCleanup)
+        {
+            const auto installedModel = pSpawnPed->GetModelIndex();
+            if (!isSpawnStillCurrent())
+                return false;
+            if (installedModel != usModel)
+            {
+                if (!_ChangeModel() || !isSpawnStillCurrent())
+                    return false;
+                if (pSpawnPed->GetModelIndex() != usModel || !isSpawnStillCurrent())
+                    return false;
+            }
+        }
+
+        // Remove us from our car
+        RemoveFromVehicle();
+        if (!isSpawnStillCurrent())
+            return false;
+        SetVehicleInOutState(VEHICLE_INOUT_NONE);
+
+        // Wait for ground
+        if (m_bIsLocalPlayer)
+        {
+            SetFrozenWaitingForGroundToLoad(true);
+            if (!isSpawnStillCurrent())
+                return false;
+            m_iLoadAllModelsCounter = 10;
+        }
+
+        // Remove any animation
+        KillAnimation();
+        if (!isSpawnStillCurrent())
+            return false;
+
+        // Detach from any entities
+        AttachTo(NULL);
+        if (!isSpawnStillCurrent())
+            return false;
+
+        // Restore our health before any resurrection calls (::SetHealth/SetInitialState)
+        // So we don't get recreated more than once
+        if (m_pPlayerPed)
+        {
+            m_pPlayerPed->SetInitialState();
+            if (!isSpawnStillCurrent())
+                return false;
+            m_fHealth = GetMaxHealth();
+            if (!isSpawnStillCurrent())
+                return false;
+            m_pPlayerPed->SetHealth(m_fHealth);
+            if (!isSpawnStillCurrent())
+                return false;
+            m_bUsesCollision = true;
+            m_pPlayerPed->SetLanding(false);
+            if (!isSpawnStillCurrent())
+                return false;
+        }
+        else
+        {
+            // Remote ped health/armor was locked during Kill, so make sure it's unlocked
+            UnlockHealth();
+            UnlockArmor();
+        }
+
+        // Set some states
+        SetFrozen(false);
+        if (!isSpawnStillCurrent())
+            return false;
+        Teleport(vecPosition);
+        if (!isSpawnStillCurrent())
+            return false;
+        SetCurrentRotationNew(fRotation);
+        if (!isSpawnStillCurrent())
+            return false;
+        const float maxHealth = GetMaxHealth();
+        if (!isSpawnStillCurrent())
+            return false;
+        SetHealth(maxHealth);
+        if (!isSpawnStillCurrent())
+            return false;
+        RemoveAllWeapons();
+        if (!isSpawnStillCurrent())
+            return false;
+        SetArmor(0);
+        if (!isSpawnStillCurrent())
+            return false;
+        ResetInterpolation();
+        if (!isSpawnStillCurrent())
+            return false;
+        SetHasJetPack(false);
+        if (!isSpawnStillCurrent())
+            return false;
+        SetMoveSpeed(CVector());
+        if (!isSpawnStillCurrent())
+            return false;
+        SetInterior(ucInterior);
+        if (!isSpawnStillCurrent())
+            return false;
+        SetFootBloodEnabled(false);
+        if (!isSpawnStillCurrent())
+            return false;
+        SetIsDead(false);
+        if (!isSpawnStillCurrent())
+            return false;
+        // Resurrection and state restoration can rebuild the actor. A
+        // successful early install cannot vouch for the final native skin.
+        if (m_bIsLocalPlayer && m_localPlayerCleanup && pSpawnPed->GetModelIndex() != usModel)
+            return false;
+        return isSpawnStillCurrent();
     }
-
-    // Remove any animation
-    KillAnimation();
-
-    // Give him the correct model
-    SetModel(usModel);
-
-    // Detach from any entities
-    AttachTo(NULL);
-
-    // Restore our health before any resurrection calls (::SetHealth/SetInitialState)
-    // So we don't get recreated more than once
-    if (m_pPlayerPed)
+    catch (const std::runtime_error& error)
     {
-        m_pPlayerPed->SetInitialState();
-        m_fHealth = GetMaxHealth();
-        m_pPlayerPed->SetHealth(m_fHealth);
-        m_bUsesCollision = true;
-        m_pPlayerPed->SetLanding(false);
+        OutputDebugLine(error.what());
+        return false;
     }
-    else
-    {
-        // Remote ped health/armor was locked during Kill, so make sure it's unlocked
-        UnlockHealth();
-        UnlockArmor();
-    }
-
-    // Set some states
-    SetFrozen(false);
-    Teleport(vecPosition);
-    SetCurrentRotationNew(fRotation);
-    SetHealth(GetMaxHealth());
-    RemoveAllWeapons();
-    SetArmor(0);
-    ResetInterpolation();
-    SetHasJetPack(false);
-    SetMoveSpeed(CVector());
-    SetInterior(ucInterior);
-    SetFootBloodEnabled(false);
-    SetIsDead(false);
 }
 
 void CClientPed::ResetInterpolation()
@@ -3816,8 +3907,8 @@ void CClientPed::ReleaseLoadedModel()
     auto* unconfirmed = std::exchange(m_pUnconfirmedSkin, nullptr);
     auto  unconfirmedRegistration = std::move(m_unconfirmedClientModel);
     m_pUnconfirmedSkinOwner = nullptr;
-    auto* released = std::exchange(m_pLoadedModelInfo, nullptr);
-    auto  registration = std::move(m_loadedClientModel);
+    auto*              released = std::exchange(m_pLoadedModelInfo, nullptr);
+    auto               registration = std::move(m_loadedClientModel);
     std::exception_ptr failure;
     ReleaseModelReference(unconfirmed, failure);
     ReleaseModelReference(released, failure);
@@ -3978,12 +4069,12 @@ void CClientPed::_CreateModel()
 
 void CClientPed::_CreateLocalModel()
 {
-    CPools*              pools = nullptr;
+    CPools*                    pools = nullptr;
     MtaGame::CLocalPlayerPool* localPool = nullptr;
-    SClientEntity<CPed>* row = nullptr;
-    CPlayerPed*          player = nullptr;
+    SClientEntity<CPed>*       row = nullptr;
+    CPlayerPed*                player = nullptr;
     bool                       restoreAttempted = false;
-    auto configure = [&]
+    auto                       configure = [&]
     {
         const auto requestedId = m_ulModel;
         if (!AcquireRequestedModel("CClientPed::_CreateLocalModel"))

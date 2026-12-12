@@ -19,6 +19,9 @@ namespace mta::game_de
                               const NativeModelBackingReferenceToken&);
         bool DoIsLoaded() final override;
         void IncrementNativeModelInterfaceReference() final override;
+        // A non-CJ skin can release its last reference and later acquire a
+        // successor. The constructor token no longer identifies that cycle.
+        NativeModelBackingReferenceToken CurrentBackingReference() const noexcept { return reference; }
 
     private:
         friend class CModelInfoUnmodifiedDE;

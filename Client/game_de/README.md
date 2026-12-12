@@ -25,6 +25,20 @@ and vehicle FOV. Applying those preferences requires the owning backend's
 shadow and FOV setters. A prepared game checks its generation before returning
 any of these services. The SDK's nonthrowing pool getter returns null for an
 expired generation. Cached player context also expires with its game.
+The session can bind its animation manager once. Both binding and lookup
+verify the game, animation and block owners and the current generation.
+The player's named animation query rechecks the selected actor, manager,
+pool and render clump around the lookup. The DE animation manager still
+needs a native provider for named clump associations.
+
+`GetWorld` returns the world bound to the prepared game. Ground height,
+line of sight, current area, jetpack height and ignored-entity operations
+use that game's native services and pool. Cached world pointers reject
+queries after a save change. Deathmatch uses the height query to calculate
+the player's distance from the ground. The world's collision-loaded query
+and CJ's collision references use one store. The retail owner must provide
+it through `NativeCollisionStoreAccess`. The world still needs 22 SDK
+methods, including entity insertion and surface information.
 
 `InitLocalPlayer` associates the Deathmatch entity with the player selected
 by the current DE player-info service. The session can supply a typed factory
@@ -38,14 +52,13 @@ steering use the same local actor lookup.
 compiler performs the ped-to-entity conversion. Its virtual slot and pointer
 layout are unchanged in the x86 and x64 builds. External source overrides
 need the updated parameter type.
+
 `GetModelInfo` checks the slot, owning game and validity of each borrowed model.
-The session can publish individual ranges of stable model wrappers or register
-a constructor for a particular slot. Deathmatch can then request model 0 and
-its dependency, skin 7, through the ordinary `GetModelInfo` route. A failed
-construction can be retried. Stock model classification uses the existing
-model bank and checks the current
-owner. The Lua player-model catalog can enumerate a stock skin at this stage.
-Creating a player, object or vehicle requires a published SDK wrapper.
+Passing Core to the prepared client game constructor installs the stock CJ
+and skin 7 providers together. The first request reserves a reference for
+that slot. If classification fails temporarily, a retry reuses the reservation.
+Each wrapper verifies the current model type and player collision identity.
+The Lua catalog can enumerate a stock skin before its wrapper exists.
 
 The retail mission script reads the local character, skin, position, heading
 and velocity, checks the character and skin again, and publishes one sample
@@ -55,23 +68,31 @@ versioned player sample API. A producer withdrawal clears both reads. Without
 a fresh sample, the adapter expires the observation after one second. The
 receipt identifies the generation and sequence Core accepted. When GTA reloads
 a save, the next mission script resumes that sequence in the same generation
-after the previous publisher thread exits. Deathmatch player
-creation still requires the retail session to supply a concrete player and
-complete wrappers for its skin and streaming dependencies. The stock CJ model
-has 12 abstract SDK methods. These cover raw flags, texture dictionaries,
-alpha writes and resets, numeric voice metadata and forced unloading. The
-SDK player has 86 abstract public methods and a physics repair hook. In the
-local constructor, a player already on skin 0 requires a working landing
-flag setter before Deathmatch configures its fighting style or movement.
+after the previous publisher thread exits.
+
+The player wrapper implements the methods declared directly by `CPlayerPed`.
+It still has 58 inherited SDK methods and a physics repair hook to implement.
+Each spawn operation checks the current actor and the version of its client
+claim across callbacks. Losing and reacquiring the same client address
+invalidates an in-progress operation. Entity selection supports registered
+peds and clearing the target. An unknown target cannot be reported as empty.
+The player can report stable contact even when the object lacks a registered
+wrapper. A contact entity lookup requires a registered ped. The standing
+transition and movement state are independent of contact. Unfreezing keeps
+friction disabled at the static mass threshold.
+The retail owner must implement `NativePlayerSpawnAccess` to apply the
+landing flag, initial movement state, skin and resurrection operations.
 The player can retain its SDK weapon slots and ped sound service. Slot lookup
 checks the selected actor, and voice reset restores the type and ID captured
 from that actor when its sound service was bound.
 
-The model's alpha-transparency getter uses its draw-last flag. Changing or
-restoring transparency needs a write that changes only alpha on the same live
-model allocation. The classic IDE flag setter also enables additive blending,
-and classic deallocation discards that allocation's saved alpha. The current
-DE model directory tracks the SDK wrapper across allocations.
+Both stock player models implement the full model SDK. The game restores
+flags, alpha and texture dictionaries on published models. Each saved default
+belongs to one allocation. An alpha-only change preserves additive blending
+and a failed transfer leaves earlier successful changes available for reset.
+The retail model owner still needs to provide flag, texture dictionary,
+numeric voice and forced-unload operations. The isolated SDK and service
+tests supply controlled implementations of these operations.
 
 The file-audio container follows the cooked PAK, bank and sound references to
 the selected sample. It returns stored Vorbis audio for a SoundWave. For the

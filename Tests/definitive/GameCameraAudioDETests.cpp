@@ -5,7 +5,13 @@
 #include "../../Client/game_de/CCameraTransitionDE.h"
 #include "../../Client/game_de/CPoolsDE.h"
 #include "../../Client/game_de/CModelInfoRequestDE.h"
+#include "../../Client/game_de/CModelInfoCJDE.h"
+#include "../../Client/game_de/NativeModelBackingReferenceController.h"
+#include "../../Client/game_de/CModelInfoFlagResetDE.h"
 #include "../../Client/game_de/CStreamingDE.h"
+#include "../../Client/game_de/CAnimManagerDE.h"
+#include "../../Client/game_de/CWorldSessionDE.h"
+#include "../../Client/game_de/NativeCollisionStoreAccess.h"
 #include <CMatrix.h>
 #include <array>
 #include <cstdio>
@@ -13,6 +19,8 @@
 #include <cstring>
 #include <functional>
 #include <stdexcept>
+#include <SharedUtil.h>
+#include <core/CCoreInterface.h>
 
 using namespace mta::game_de;
 
@@ -26,6 +34,9 @@ extern "C" __declspec(dllimport) bool                         CheckLuaPedCatalog
 extern "C" __declspec(dllimport) bool                         CheckModelVisibleTime(CGame* game, DWORD id, int expectedOn, int expectedOff);
 extern "C" __declspec(dllimport) bool                         ReadClientModelBounds(CGame* game, DWORD model, CBoundingBox* output);
 extern "C" __declspec(dllimport) MtaGame::CLocalPlayerPool* FindSelectedPool(CPools* pools);
+extern "C" __declspec(dllimport) bool                       ProbeClientPedGroundDistance(CGame* game, float x, float y, float z, float* distance);
+extern "C" __declspec(dllimport) bool                       ProbeClientPedIsOnGround(CGame* game, float x, float y, float z, bool* isOnGround);
+extern "C" __declspec(dllimport) bool                       ProbeClientPedGroundRefusal(CGame* game, float x, float y, float z);
 
 namespace
 {
@@ -100,9 +111,92 @@ namespace
         unsigned cancellations = 0;
     };
 
-    class Access final : public NativeGameTimingAccess, public NativeClockAccess
+    struct CollisionStore final : CColStore
+    {
+        unsigned              acquired{}, released{}, queries{};
+        CollisionSlot         lastSlot{};
+        std::function<void()> onQuery;
+        void                  AddRef(CollisionSlot slot) override
+        {
+            ++acquired;
+            lastSlot = slot;
+        }
+        void RemoveRef(CollisionSlot slot) override
+        {
+            ++released;
+            lastSlot = slot;
+        }
+        bool HasCollisionLoaded(const CVector& position, int area) override
+        {
+            ++queries;
+            if (auto callback = std::exchange(onQuery, {}))
+                callback();
+            return area == 0 && position == CVector(3, 5, 7);
+        }
+#include "Store.generated.inl"
+    };
+
+    class Access final : public NativeGameTimingAccess, public NativeClockAccess, public NativeModelTextureDictionaryAccess, public NativeCollisionStoreAccess
     {
     public:
+        CollisionStore        collisions, otherCollisions;
+        CColStore*            selectedStore{};
+        std::function<void()> onStore;
+        ClockResult           GetSessionCollisionStore(std::uint64_t generation, CColStore*& store) noexcept override
+        {
+            if (!generation || generation != current.generation)
+                return ClockResult::OwnerConflict;
+            store = selectedStore;
+            if (auto callback = std::exchange(onStore, {}))
+                callback();
+            return ClockResult::Ok;
+        }
+        using Token = NativeModelBackingReferenceToken;
+        std::array<std::uint16_t, 8> dictionaries{10, 0, 0, 0, 0, 0, 0, 17};
+        std::array<unsigned, 8>      transfers{};
+        bool                         refuseDependencyReset{};
+        std::function<void()>        onTransfer;
+        ClockResult                  ReadModelTextureDictionary(std::uint32_t slot, NativeModelTextureDictionaryObservation& result) noexcept override
+        {
+            if (slot >= dictionaries.size())
+                return ClockResult::InvalidArgument;
+            result = {{current.generation, slot + 1u, modelIdentity}, dictionaries[slot]};
+            return ClockResult::Ok;
+        }
+        ClockResult SetModelTextureDictionary(std::uint32_t slot, const NativeModelTextureDictionaryObservation& expected,
+                                              std::uint16_t dictionary) noexcept override
+        {
+            NativeModelTextureDictionaryObservation observed;
+            if (ReadModelTextureDictionary(slot, observed) != ClockResult::Ok || !SameModelAllocation(observed.allocation, expected.allocation) ||
+                observed.dictionary != expected.dictionary)
+                return ClockResult::BindingChanged;
+            if (auto callback = std::exchange(onTransfer, {}))
+                callback();
+            if (refuseDependencyReset && slot == 7)
+                return ClockResult::Busy;
+            ++transfers[slot];
+            dictionaries[slot] = dictionary;
+            return ClockResult::Ok;
+        }
+        NativeModelBackingReferenceController references;
+        unsigned                              reservations{};
+        static ClockResult                    CheckReferenceOwner() noexcept { return ClockResult::Ok; }
+        ClockResult                           ReserveModelBackingReference(std::uint64_t generation, std::uint32_t slot, Token& output) noexcept override
+        {
+            ++reservations;
+            if (generation != current.generation)
+                return ClockResult::OwnerConflict;
+            return references.Reserve(generation, slot, CheckReferenceOwner, output);
+        }
+        ClockResult BindModelBackingReference(const Token& token) noexcept override { return references.Bind(current.generation, token, CheckReferenceOwner); }
+        ClockResult ClaimUnmodifiedModelFamily(const Token& token) noexcept override
+        {
+            return references.ClaimUnmodifiedFamily(current.generation, token, CheckReferenceOwner);
+        }
+        ClockResult ReadModelBackingReference(const Token& token, NativeModelBackingReferenceState& result) noexcept override
+        {
+            return references.Read(current.generation, token, CheckReferenceOwner, result);
+        }
         ClockResult Read(ClockValues&) noexcept override { std::abort(); }
         ClockResult Set(std::uint8_t, std::uint8_t) noexcept override { std::abort(); }
         ClockResult Freeze(bool) noexcept override { std::abort(); }
@@ -110,6 +204,48 @@ namespace
         ClockResult SetTimeScale(float) noexcept override { std::abort(); }
         ClockResult SetMinuteDuration(std::uint32_t) noexcept override { std::abort(); }
         ClockResult Pause(bool) noexcept override { std::abort(); }
+        unsigned    groundQueries{}, areaQueries{}, ignoreClears{};
+        bool        retireDuringGround{};
+        ClockResult groundStatus = ClockResult::Ok;
+        ClockResult FindWorldGroundZ(const CVector& position, float& height) noexcept override
+        {
+            ++groundQueries;
+            height = position.fX + position.fY - position.fZ;
+            if (retireDuringGround)
+                ++current.generation;
+            return groundStatus;
+        }
+        ClockResult ReadWorldCurrentArea(std::uint32_t& area) noexcept override
+        {
+            ++areaQueries;
+            area = 0x1234;
+            return ClockResult::Ok;
+        }
+        ClockResult ReadJetpackMaxHeight(float& height) noexcept override
+        {
+            height = 143.5f;
+            return ClockResult::Ok;
+        }
+        ClockResult IsWorldLineOfSightClear(const CVector& from, const CVector& to, const SLineOfSightFlags& flags, bool& clear) noexcept override
+        {
+            clear = from.fZ < to.fZ && !flags.bCheckVehicles;
+            return ClockResult::Ok;
+        }
+        ClockResult ClearWorldIgnoredEntity() noexcept override
+        {
+            ++ignoreClears;
+            return ClockResult::Ok;
+        }
+        ClockResult ReadAnimationManagerCounts(std::uint64_t generation, NativeAnimationManagerCounts& out) noexcept override
+        {
+            ++animationManagerReads;
+            if (!generation || generation != current.generation)
+                return ClockResult::OwnerConflict;
+            if (auto callback = std::exchange(onManagerRead, {}))
+                callback();
+            out = animationCounts;
+            return ClockResult::Ok;
+        }
 
         ClockResult CaptureConstructorServices(const CClock*, NativeGameConstructorServices& out) noexcept override
         {
@@ -184,7 +320,7 @@ namespace
         {
             if (slot != 0)
                 return ClockResult::NotInitialized;
-            out = {{-1, -2, -3}, {1, 2, 3}, {0, 0, 1}, 4.0f, true};
+            out = {{-1, -2, -3}, {1, 2, 3}, {0, 0, 1}, 4.0f, true, 17};
             if (replaceOnBounds)
                 ++modelIdentity;
             return ClockResult::Ok;
@@ -227,6 +363,9 @@ namespace
         }
 
         NativeGameConstructorServices current;
+        NativeAnimationManagerCounts  animationCounts{11, 27};
+        unsigned                      animationManagerReads{};
+        std::function<void()>         onManagerRead;
         CStreaming*                   skinStreaming{};
         bool                          replaceOnBounds{};
         std::array<bool, 8>           loaded{};
@@ -322,8 +461,12 @@ namespace
         Game(Args&&... args) : CGameClientServicesDE(std::forward<Args>(args)...)
         {
         }
+        using CGameClientServicesDE::BindAnimationManager;
+        using CGameClientServicesDE::BindWorld;
+        using CGameClientServicesDE::ResetModelTextureDictionaries;
         using CGameDE::BindModelInfoFactory;
         using CGameDE::BindModelInfoStore;
+        using CGameDE::BindStockPlayerModels;
         using CGameObjectGroupResetDE::RestoreDefaultObjectGroupProperties;
         using CGameObjectGroupResetDE::RestoreObjectModelGroups;
         std::uint32_t fileCount = 2, firstTxd = 2;
@@ -336,6 +479,18 @@ namespace
         }
         std::uint32_t GetBaseIDforTXD() override { return firstTxd; }
 #include "Game.generated.inl"
+    };
+
+    struct AnimManager final : CAnimManagerDE
+    {
+        AnimManager(Access& owner, CGame& game, std::uint64_t generation) : CAnimManagerDE(owner, owner, game, generation) {}
+#include "AnimManager.generated.inl"
+    };
+
+    struct World final : CWorldSessionDE
+    {
+        explicit World(Game& game) : CWorldSessionDE(game) {}
+#include "World.generated.inl"
     };
 
     struct Model : CModelInfoRequestDE
@@ -356,6 +511,14 @@ namespace
             return timed;
         }
         bool timed = true;
+    };
+
+    struct TrackedModel final : Model, CModelInfoFlagResetDE
+    {
+        using Model::Model;
+        void     ResetModelFlags() override { ++flagResets; }
+        void     ResetAlphaTransparency() override { ++alphaResets; }
+        unsigned flagResets{}, alphaResets{};
     };
 
     struct CountedSkin final : Model
@@ -394,6 +557,62 @@ namespace
             return true;
         }
         return false;
+    }
+
+    void CheckSessionWorld(Game& session, Game& unprepared, World& world, Access& owner)
+    {
+        CGame& sdk = session;
+        World  foreign(unprepared), other(session);
+        Check(Refused([&] { sdk.GetWorld(); }) && Refused([&] { unprepared.BindWorld(foreign); }), "world published without prepared services");
+        Check(Refused([&] { session.BindWorld(foreign); }) && Refused([&] { world.GetCurrentArea(); }) && owner.areaQueries == 0,
+              "unbound world used the session's area owner");
+        session.BindWorld(world);
+        session.BindWorld(world);
+        Check(Refused([&] { session.BindWorld(other); }) && Refused([&] { other.GetCurrentArea(); }) && sdk.GetWorld() == &world,
+              "a second world displaced the game world's identity");
+        CWorld* live = sdk.GetWorld();
+        CVector from(2, 4, 9), to(2, 4, 12);
+        Check(live->FindGroundZFor3DPosition(&from) == -3 && owner.groundQueries == 1, "wrong world height or query count");
+        owner.groundStatus = ClockResult::Busy;
+        Check(Refused([&] { live->FindGroundZFor3DPosition(&from); }) && owner.groundQueries == 2, "refused ground read returned a height or retried");
+        owner.groundStatus = ClockResult::Ok;
+        SLineOfSightFlags flags;
+        Check(!live->IsLineOfSightClear(&from, &to, flags), "blocked line of sight reported as clear");
+        flags.bCheckVehicles = false;
+        Check(live->IsLineOfSightClear(&from, &to, flags) && !live->IsLineOfSightClear(&to, &from, flags), "lost line query endpoints or flags");
+        Check(live->GetCurrentArea() == 0x1234 && owner.areaQueries == 1 && live->GetJetpackMaxHeight() == 143.5f, "world scalars used the wrong owner");
+        live->IgnoreEntity(nullptr);
+        auto* unknown = static_cast<CEntity*>(static_cast<void*>(&owner));
+        Check(Refused([&] { live->IgnoreEntity(unknown); }) && owner.ignoreClears == 1, "foreign world target was treated as a clear");
+    }
+
+    void CheckClientPedGround(Game& session, Access& owner)
+    {
+        struct Sample
+        {
+            float z;
+            float expectedDistance;
+            bool  expectedOnGround;
+        };
+        constexpr Sample   samples[] = {{1.0f, 0.0f, true}, {1.125f, 0.25f, true}, {0.875f, -0.25f, false}, {1.5f, 1.0f, true}, {1.625f, 1.25f, false}};
+        constexpr unsigned sampleCount = sizeof(samples) / sizeof(samples[0]);
+        const auto         queriesBefore = owner.groundQueries;
+        for (const auto& sample : samples)
+        {
+            float distance = -99.0f;
+            Check(ProbeClientPedGroundDistance(&session, 1.0f, 1.0f, sample.z, &distance) && distance == sample.expectedDistance,
+                  "client ped ground distance missed the session world");
+            bool isOnGround = !sample.expectedOnGround;
+            Check(ProbeClientPedIsOnGround(&session, 1.0f, 1.0f, sample.z, &isOnGround) && isOnGround == sample.expectedOnGround,
+                  "client ped ground classification changed at contact");
+        }
+        Check(owner.groundQueries == queriesBefore + sampleCount * 2, "client ped ground methods skipped or retried a world query");
+
+        owner.groundStatus = ClockResult::Busy;
+        const auto refusedQueries = owner.groundQueries;
+        const bool caughtRefusal = ProbeClientPedGroundRefusal(&session, 1.0f, 1.0f, 1.0f);
+        owner.groundStatus = ClockResult::Ok;
+        Check(caughtRefusal && owner.groundQueries == refusedQueries + 1, "client ped treated a refused world query as a ground miss");
     }
 
     void CheckVisibleTime(Game& session, Access& owner)
@@ -592,6 +811,94 @@ namespace
                                      });
         Check(Refused([&] { game.GetModelInfo(9); }) && Refused([&] { game.GetModelInfo(0); }), "retired session published a model factory result");
         owner.skinStreaming = nullptr;
+    }
+
+    struct Core final : CCoreInterface
+    {
+        void LogEvent(uint id, const char*, const char*, const char*, uint report) override
+        {
+            Check(id == 642 && report == 6642, "unexpected model loading error reached Core");
+        }
+#include "Core.generated.inl"
+    };
+
+    void CheckStockPlayerModels(Game& session, Game& occupied, Access& owner, Core& core)
+    {
+        CGame& game = session;
+        Check(Refused([&] { game.GetModelInfo(0); }) && !owner.reservations, "CJ was published while skin 7 was outside the streaming range");
+        occupied.firstTxd = occupied.fileCount = session.firstTxd = session.fileCount = 16;
+        occupied.BindModelInfoFactory(7, [&] { return std::make_shared<Model>(7, owner, occupied); });
+        bool conflict{};
+        try
+        {
+            occupied.BindStockPlayerModels(core);
+        }
+        catch (const std::logic_error&)
+        {
+            conflict = true;
+        }
+        Check(conflict && Refused([&] { occupied.GetModelInfo(0); }) && !owner.reservations, "binding a conflicting dependency left a partial CJ factory");
+        owner.loaded.fill(false);
+        owner.requests = 0;
+        owner.secondPlayer = 7;
+        owner.modelType = eModelInfoType::PED;
+        Streaming streaming(owner);
+        owner.skinStreaming = &streaming;
+        session.ResetModelTextureDictionaries();
+        Check(!owner.reservations, "resetting the game created a cold model");
+        const auto identity = owner.modelIdentity;
+        owner.modelIdentity = 0;
+        Check(Refused([&] { game.GetModelInfo(0); }) && owner.reservations == 1, "an empty bank slot was published");
+        owner.modelIdentity = identity;
+        // The layout can change between the constructor and publication. A
+        // retry must reuse the wrapper with its one-shot bound reference.
+        session.changeOnFileCountRead = session.fileCountReads + 3;
+        Check(Refused([&] { game.GetModelInfo(0); }) && session.fileCount == 17 && owner.reservations == 1, "changed layout accepted CJ");
+        session.fileCount = 16;
+        auto* cj = game.GetModelInfo(0);
+        Check(dynamic_cast<CModelInfoCJDE*>(cj) && !cj->GetModel() && owner.reservations == 1 && CanUsePlayerModel(&game, 0),
+              "Deathmatch could not select the actual stock CJ through the prepared game");
+        cj->Request(BLOCKING, "CJ");
+        auto* skin = game.GetModelInfo(7);
+        Check(dynamic_cast<CModelInfoSkin7DE*>(skin) && skin->GetModel() == 7 && skin->IsLoaded() && cj->IsLoaded() && owner.requests == 2 &&
+                  owner.requested == std::array<DWORD, 2>{7, 0},
+              "production CJ did not stream skin 7 first");
+        Check(game.GetModelInfo(0) == cj && game.GetModelInfo(7) == skin && owner.reservations == 2, "duplicate stock reference reservation");
+        World world(session);
+        session.BindWorld(world);
+        CVector position(3, 5, 7);
+        Check(Refused([&] { cj->AddColRef(); }) && Refused([&] { world.HasCollisionBeenLoaded(&position); }),
+              "missing collision store looked like a loaded or unloaded area");
+        owner.selectedStore = &owner.collisions;
+        bool nestedStoreRefused{};
+        owner.onStore = [&] { nestedStoreRefused = Refused([&] { game.GetCollisionStore(); }); };
+        cj->AddColRef();
+        Check(nestedStoreRefused && owner.collisions.acquired == 1 && owner.collisions.lastSlot == 17,
+              "CJ acquired the wrong collision slot or reentered the store");
+        owner.selectedStore = &owner.otherCollisions;
+        Check(Refused([&] { cj->RemoveColRef(); }) && !owner.otherCollisions.released, "replacement store received the original store's release");
+        owner.selectedStore = &owner.collisions;
+        cj->RemoveColRef();
+        Check(owner.collisions.released == 1 && owner.collisions.lastSlot == 17, "collision reference retry missed the original slot");
+        owner.onStore = [&] { position.fX = 0; };
+        Check(game.GetWorld()->HasCollisionBeenLoaded(&position) && !game.GetWorld()->HasCollisionBeenLoaded(&position) && owner.collisions.queries == 2,
+              "world collision query lost its copied position or exterior area");
+        cj->SetTextureDictionaryID(21);
+        skin->SetTextureDictionaryID(23);
+        owner.refuseDependencyReset = true;
+        bool nestedRefused{};
+        owner.onTransfer = [&] { nestedRefused = Refused([&] { session.ResetModelTextureDictionaries(); }); };
+        Check(Refused([&] { session.ResetModelTextureDictionaries(); }) && nestedRefused && owner.dictionaries[0] == 10 && owner.dictionaries[7] == 23,
+              "failed texture reset lost the remaining transfer or allowed a nested reset");
+        owner.refuseDependencyReset = false;
+        session.ResetModelTextureDictionaries();
+        session.ResetModelTextureDictionaries();
+        Check(owner.dictionaries[7] == 17 && owner.transfers[0] == 2 && owner.transfers[7] == 2, "texture reset retry replayed a completed transfer");
+        owner.skinStreaming = nullptr;
+        owner.collisions.onQuery = [&] { ++owner.current.generation; };
+        Check(Refused([&] { world.HasCollisionBeenLoaded(&position); }) && Refused([&] { game.GetCollisionStore(); }) && owner.collisions.queries == 3,
+              "collision lookup survived a change of game generation");
+        Check(Refused([&] { game.GetModelInfo(0); }) && Refused([&] { game.GetModelInfo(7); }), "stock wrappers escaped the game generation");
     }
 
     void CheckModelDirectory(Game& selected, Game& foreign, Access& owner)
@@ -853,6 +1160,33 @@ int main(int argc, char** argv)
         prepared.RestoreDefaultObjectGroupProperties();
         Check(owner.assignmentResets == 1 && owner.propertyResets == 2, "retry replayed model assignment restoration");
         CheckModelDirectory(prepared, first, owner);
+        Game resetSession(settings, camera, audio, timing, clock, owner, streaming, state, services);
+        auto tracked = std::make_shared<TrackedModel>(0, owner, resetSession);
+        auto plain = std::make_shared<Model>(1, owner, resetSession);
+        resetSession.BindModelInfoStore({tracked, plain});
+        resetSession.ResetModelFlags();
+        resetSession.ResetAlphaTransparencies();
+        Check(tracked->flagResets == 1 && tracked->alphaResets == 1, "CGame did not dispatch tracked model restoration through the published wrapper");
+        resetSession.fileCount = 3;
+        Check(Refused([&] { resetSession.ResetModelFlags(); }) && tracked->flagResets == 1, "CGame reset model flags after the streaming layout changed");
+        resetSession.fileCount = 2;
+        Game animSession(settings, camera, audio, timing, clock, owner, streaming, state, services);
+        Check(Refused([&] { animSession.GetAnimManager(); }), "CGame returned an animation manager before session binding");
+        AnimManager foreignAnimation(owner, first, services.generation);
+        Check(Refused([&] { animSession.BindAnimationManager(foreignAnimation); }), "CGame bound an animation manager from a different game session");
+        AnimManager staleAnimation(owner, animSession, services.generation + 1);
+        Check(Refused([&] { animSession.BindAnimationManager(staleAnimation); }), "CGame bound an animation manager from a different native generation");
+        AnimManager animations(owner, animSession, services.generation);
+        AnimManager alternate(owner, animSession, services.generation);
+        bool        reentryRejected{};
+        owner.onManagerRead = [&] { reentryRejected = Refused([&] { animSession.BindAnimationManager(alternate); }); };
+        const auto managerReads = owner.animationManagerReads;
+        animSession.BindAnimationManager(animations);
+        Check(reentryRejected && Refused([&] { animSession.BindAnimationManager(alternate); }), "animation validation allowed a competing publisher");
+        Check(animSession.GetAnimManager() == &animations && owner.animationManagerReads == managerReads + 2,
+              "CGame did not validate the current typed animation manager on bind and retrieval");
+        World activeWorld(prepared);
+        CheckSessionWorld(prepared, first, activeWorld, owner);
         Check(bound.GetPools() == &pools, "prepared game lost its pools");
         Check(bound.GetPedContext() == nullptr && owner.localPedLookups == 2, "local player fallback missed the camera's pool");
         auto* ped = static_cast<CPed*>(identity);
@@ -862,6 +1196,10 @@ int main(int argc, char** argv)
               "prepared lookup lost provider");
         owner.retireDuringPropertyReset = true;
         Check(Refused([&] { prepared.RestoreDefaultObjectGroupProperties(); }) && owner.propertyResets == 3, "accepted a reset after the game expired");
+        Check(Refused([&] { animSession.GetAnimManager(); }), "GetAnimManager returned a provider after its game generation expired");
+        Check(Refused([&] { bound.GetWorld(); }) && Refused([&] { activeWorld.GetCurrentArea(); }) && owner.areaQueries == 1,
+              "expired game or cached world reached the next session");
+        Check(Refused([&] { activeWorld.IgnoreEntity(nullptr); }) && owner.ignoreClears == 1, "expired world cleared a later session's ignored entity");
         Check(Refused([&] { prepared.RestoreObjectModelGroups(); }) && Refused([&] { prepared.RestoreDefaultObjectGroupProperties(); }) &&
                   owner.assignmentResets == 1 && owner.propertyResets == 3,
               "expired game reset another session's group defaults");
@@ -890,6 +1228,18 @@ int main(int argc, char** argv)
         owner.retireDuringModelRead = false;
         Game worldSession(settings, camera, audio, timing, clock, owner, streaming, state, services);
         CheckWorldModelDirectory(worldSession, owner);
+        Game  groundSession(settings, camera, audio, timing, clock, owner, streaming, state, services);
+        World retiringWorld(groundSession);
+        groundSession.BindWorld(retiringWorld);
+        CVector probe(7, 4, 12);
+        owner.retireDuringGround = true;
+        Check(Refused([&] { groundSession.GetWorld()->FindGroundZFor3DPosition(&probe); }) && owner.groundQueries == 3,
+              "ground result survived a generation change during the query");
+        owner.retireDuringGround = false;
+        Game  clientPedGroundSession(settings, camera, audio, timing, clock, owner, streaming, state, services);
+        World clientPedGroundWorld(clientPedGroundSession);
+        clientPedGroundSession.BindWorld(clientPedGroundWorld);
+        CheckClientPedGround(clientPedGroundSession, owner);
         Game timeSession(settings, camera, audio, timing, clock, owner, streaming, state, services);
         CheckVisibleTime(timeSession, owner);
         Game stockSession(settings, camera, audio, timing, clock, owner, streaming, state, services);
@@ -905,6 +1255,10 @@ int main(int argc, char** argv)
         owner.retireDuringPlayerModelRead = false;
         Game coldSession(settings, camera, audio, timing, clock, owner, streaming, state, services);
         CheckColdModelProviders(coldSession, first, owner);
+        Core core;
+        Game playerModels(core, settings, camera, audio, timing, clock, owner, streaming, state, services);
+        Game occupied(settings, camera, audio, timing, clock, owner, streaming, state, services);
+        CheckStockPlayerModels(playerModels, occupied, owner, core);
         std::printf("Passed %u DE game service checks\n", checks);
         return 0;
     }

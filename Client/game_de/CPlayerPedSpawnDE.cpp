@@ -1,0 +1,364 @@
+/****************************************************************************
+ * PROJECT: Multi Theft Auto
+ * LICENSE: See LICENSE in the repository root
+ * PURPOSE: Apply local spawn and skin changes to the registered game actor
+ ****************************************************************************/
+#include "CPlayerPedCompositionDE.h"
+#include "CPoolsDE.h"
+#include "NativeGameTimingAccess.h"
+#include <game/CGame.h>
+#include <game/CModelInfo.h>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+#include <string>
+
+namespace mta::game_de
+{
+    namespace
+    {
+        void RequireSpawnResult(ClockResult result, const char* operation)
+        {
+            if (result != ClockResult::Ok)
+                throw std::runtime_error(std::string("DE player refused ") + operation + ": " + std::to_string(static_cast<unsigned>(result)));
+        }
+    }
+
+    // Keep the original client claim across the entire operation. A save change
+    // or a nested callback can replace the selected player or transfer the same
+    // wrapper to another client between two successful engine calls.
+    class CPlayerPedCompositionDE::SpawnOperation
+    {
+    public:
+        explicit SpawnOperation(const CPlayerPedCompositionDE& player)
+            : access(dynamic_cast<NativePlayerSpawnAccess*>(&player.playerOwner)),
+              token(player.ReferenceToken()),
+              player(player),
+              claim(player.PedRegistry().LocalPlayerClaimVersion(player))
+        {
+            if (!access)
+                RequireSpawnResult(ClockResult::NotInitialized, "spawn services");
+            RequireCurrentClaim();
+        }
+
+        void Check(ClockResult result, const char* operation) const
+        {
+            RequireSpawnResult(result, operation);
+            RequireCurrentClaim();
+        }
+
+        bool ReadFlag(PlayerFlag flag) const
+        {
+            bool value{};
+            Check(access->ReadPlayerFlag(token, flag, value), "read player flag");
+            return value;
+        }
+
+        void WriteFlag(PlayerFlag flag, bool value) const
+        {
+            Check(access->WritePlayerFlag(token, flag, value), "write player flag");
+            if (ReadFlag(flag) != value)
+                RequireSpawnResult(ClockResult::WriteFailure, "player flag readback");
+        }
+
+        float TargetRotation() const
+        {
+            float value{};
+            Check(access->ReadPlayerTargetRotation(token, value), "GetTargetRotation");
+            return value;
+        }
+
+        RegisteredPedIdentity ResolveEntity(CameraTargetReader read, const char* operation) const
+        {
+            RegisteredPedIdentity result;
+            Check(ReadRegisteredEntityTarget(player.PedRegistry(), player.playerOwner, read, this, result), operation);
+            return result;
+        }
+
+        RegisteredPedIdentity Target() const
+        {
+            const auto read = [](const void* context, std::uintptr_t& address) noexcept
+            {
+                const auto& op = *static_cast<const SpawnOperation*>(context);
+                return op.access->ReadPlayerTarget(op.token, address);
+            };
+            return ResolveEntity(read, "GetTargetedEntity");
+        }
+
+        static ClockResult ReadContact(const void* context, std::uintptr_t& address) noexcept
+        {
+            const auto& op = *static_cast<const SpawnOperation*>(context);
+            return op.access->ReadPlayerContact(op.token, address);
+        }
+
+        PedState::Enum State() const
+        {
+            PedState::Enum state{};
+            Check(access->ReadPlayerPedState(token, state), "GetPedState");
+            return state;
+        }
+
+        PlayerFootprints Footprints() const
+        {
+            PlayerFootprints value;
+            Check(access->ReadPlayerFootprints(token, value), "GetFootBlood");
+            return value;
+        }
+
+        NativePlayerSpawnAccess* const access;
+        const NativePedReferenceToken  token;
+
+    private:
+        void RequireCurrentClaim() const
+        {
+            auto& activePools = player.PedRegistry();
+            if (!claim || player.GameSession().GetPools() != &activePools)
+                RequireSpawnResult(ClockResult::BindingChanged, "game pool");
+            auto* row = activePools.GetLocalPlayerRow();
+            if (player.GameSession().GetPools() != &activePools || !row || row->pEntity != &player || activePools.LocalPlayerClaimVersion(player) != claim)
+                RequireSpawnResult(ClockResult::BindingChanged, "local player claim");
+        }
+
+        const CPlayerPedCompositionDE& player;
+        const std::uint64_t            claim;
+    };
+
+    void CPlayerPedCompositionDE::SetLanding(bool value)
+    {
+        SpawnOperation(*this).WriteFlag(PlayerFlag::Landing, value);
+    }
+
+    bool CPlayerPedCompositionDE::IsBackfaceCulled()
+    {
+        return SpawnOperation(*this).ReadFlag(PlayerFlag::BackfaceCulled);
+    }
+
+    void CPlayerPedCompositionDE::SetBackfaceCulled(bool value)
+    {
+        SpawnOperation(*this).WriteFlag(PlayerFlag::BackfaceCulled, value);
+    }
+
+    void CPlayerPedCompositionDE::SetUpdateMetricsRequired(bool value)
+    {
+        SpawnOperation(*this).WriteFlag(PlayerFlag::UpdateMatricesRequired, value);
+    }
+
+    bool CPlayerPedCompositionDE::IsStaticWaitingForCollision()
+    {
+        return SpawnOperation(*this).ReadFlag(PlayerFlag::StaticWaitingForCollision);
+    }
+
+    void CPlayerPedCompositionDE::SetStaticWaitingForCollision(bool value)
+    {
+        SpawnOperation(*this).WriteFlag(PlayerFlag::StaticWaitingForCollision, value);
+    }
+
+    bool CPlayerPedCompositionDE::IsStatic()
+    {
+        return SpawnOperation(*this).ReadFlag(PlayerFlag::Static);
+    }
+
+    void CPlayerPedCompositionDE::SetStatic(bool value)
+    {
+        SpawnOperation(*this).WriteFlag(PlayerFlag::Static, value);
+    }
+
+    void CPlayerPedCompositionDE::SetFrozen(bool frozen)
+    {
+        SpawnOperation op(*this);
+        op.WriteFlag(PlayerFlag::DontApplySpeed, frozen);
+        // As in CPhysicalSA, releasing the speed lock must leave friction
+        // disabled on objects at the engine's static mass threshold.
+        constexpr float staticMass = 99999.0f;
+        float           mass{};
+        if (!frozen)
+            op.Check(playerOwner.ReadPedPhysicalScalar(op.token, NativePedPhysicalScalarField::Mass, mass), "read mass while unfreezing");
+        op.WriteFlag(PlayerFlag::DisableFriction, frozen || mass >= staticMass);
+    }
+
+    void CPlayerPedCompositionDE::SetIsStanding(bool standing)
+    {
+        SpawnOperation(*this).WriteFlag(PlayerFlag::Standing, standing);
+    }
+
+    CEntity* CPlayerPedCompositionDE::GetContactEntity() const
+    {
+        return SpawnOperation(*this).ResolveEntity(&SpawnOperation::ReadContact, "GetContactEntity").entity;
+    }
+
+    bool CPlayerPedCompositionDE::IsStandingOnEntity() const
+    {
+        // This SDK predicate observes the presence of contact. The object can
+        // have no published SDK wrapper, for example a streamed building.
+        SpawnOperation op(*this);
+        std::uintptr_t first{}, second{};
+        op.Check(SpawnOperation::ReadContact(&op, first), "IsStandingOnEntity");
+        op.Check(SpawnOperation::ReadContact(&op, second), "IsStandingOnEntity");
+        if (first != second)
+            RequireSpawnResult(ClockResult::BindingChanged, "player contact");
+        return first != 0;
+    }
+
+    PedMoveState::Enum CPlayerPedCompositionDE::GetMoveState() const
+    {
+        SpawnOperation     op(*this);
+        PedMoveState::Enum state{};
+        op.Check(op.access->ReadPlayerMoveState(op.token, state), "GetMoveState");
+        return state;
+    }
+
+    PedState::Enum CPlayerPedCompositionDE::GetPedState() const
+    {
+        return SpawnOperation(*this).State();
+    }
+
+    void CPlayerPedCompositionDE::SetPedState(PedState::Enum state)
+    {
+        SpawnOperation op(*this);
+        op.Check(op.access->WritePlayerPedState(op.token, state), "SetPedState");
+        if (op.State() != state)
+            RequireSpawnResult(ClockResult::WriteFailure, "pedestrian state readback");
+    }
+
+    bool CPlayerPedCompositionDE::GetUnderwater()
+    {
+        return SpawnOperation(*this).ReadFlag(PlayerFlag::Underwater);
+    }
+
+    void CPlayerPedCompositionDE::SetUnderwater(bool value)
+    {
+        SpawnOperation(*this).WriteFlag(PlayerFlag::Underwater, value);
+    }
+
+    float CPlayerPedCompositionDE::GetTargetRotation() const
+    {
+        return SpawnOperation(*this).TargetRotation();
+    }
+
+    void CPlayerPedCompositionDE::SetTargetRotation(float radians)
+    {
+        SpawnOperation op(*this);
+        op.Check(op.access->WritePlayerTargetRotation(op.token, radians), "SetTargetRotation");
+        const float applied = op.TargetRotation();
+        // The SDK exposes the stored radians, including the sign of zero.
+        if (std::memcmp(&radians, &applied, sizeof(radians)) != 0)
+            RequireSpawnResult(ClockResult::WriteFailure, "target rotation readback");
+    }
+
+    CEntity* CPlayerPedCompositionDE::GetTargetedEntity() const
+    {
+        return SpawnOperation(*this).Target().entity;
+    }
+
+    void CPlayerPedCompositionDE::SetTargetedEntity(CEntity* entity)
+    {
+        SpawnOperation          op(*this);
+        NativePedReferenceToken target;
+        CPed*                   ped{};
+        // A client may supply an entity from another game. Never dereference
+        // it or borrow a raw address from that entity's GetInterface().
+        if (entity)
+            op.Check(PedRegistry().ReadBorrowedPedEntityReference(entity, ped, target), "target registration");
+        op.Check(op.access->WritePlayerTarget(op.token, entity ? &target : nullptr), "SetTargetedEntity");
+        const auto applied = op.Target();
+        if (applied.entity != entity || applied.ped != ped)
+            RequireSpawnResult(ClockResult::WriteFailure, "target readback");
+        if (entity && !SameReference(target, applied.reference))
+            RequireSpawnResult(ClockResult::BindingChanged, "target registration");
+    }
+
+    std::uint32_t CPlayerPedCompositionDE::GetFootBlood() const
+    {
+        const auto value = SpawnOperation(*this).Footprints();
+        return value.enabled ? value.amount : 0;
+    }
+
+    void CPlayerPedCompositionDE::SetFootBlood(std::uint32_t amount)
+    {
+        SpawnOperation op(*this);
+        op.Check(op.access->WritePlayerFootprints(op.token, {amount != 0, amount}), "SetFootBlood");
+        const auto value = op.Footprints();
+        if (value.enabled != (amount != 0) || value.amount != amount)
+            RequireSpawnResult(ClockResult::WriteFailure, "footprint readback");
+    }
+
+    void CPlayerPedCompositionDE::SetInitialState()
+    {
+        // Preserve the classic order. Each correction releases a distinct
+        // movement lock left behind by a jump, sprint stop or scripted task.
+        SpawnOperation op(*this);
+        op.Check(op.access->ResetPlayerTasks(op.token), "SetInitialState");
+        op.WriteFlag(PlayerFlag::Landing, false);
+        op.Check(op.access->WritePlayerRotationSpeed(op.token, 7.5f), "reset rotation speed");
+        float speed{};
+        op.Check(op.access->ReadPlayerRotationSpeed(op.token, speed), "read rotation speed");
+        if (speed != 7.5f)
+            RequireSpawnResult(ClockResult::WriteFailure, "rotation speed readback");
+        op.Check(playerOwner.SetPedStayInSamePlace(op.token, false), "reset stay-in-place");
+        bool staying{};
+        op.Check(playerOwner.ReadPedStayInSamePlace(op.token, staying), "read stay-in-place");
+        if (staying)
+            RequireSpawnResult(ClockResult::WriteFailure, "stay-in-place readback");
+    }
+
+    void CPlayerPedCompositionDE::SetModelIndex(std::uint32_t model)
+    {
+        if (model >= (std::numeric_limits<std::uint16_t>::max)())
+            RequireSpawnResult(ClockResult::InvalidArgument, "player model index");
+
+        SpawnOperation op(*this);
+        std::uintptr_t allocation{}, render{};
+        op.Check(playerOwner.ReadModelInterface(model, allocation), "player model allocation");
+        if (!allocation)
+            RequireSpawnResult(ClockResult::NotInitialized, "player model allocation");
+        NativeModelTypeObservation type;
+        op.Check(playerOwner.ReadModelType(model, type), "player model type");
+        if (!type.hasModel || type.nativeType != static_cast<unsigned char>(eModelInfoType::PED))
+            RequireSpawnResult(ClockResult::InvalidArgument, "player model type");
+        op.Check(playerOwner.ReadModelRender(model, render), "loaded player model");
+        if (!render)
+            RequireSpawnResult(ClockResult::NotInitialized, "loaded player model");
+
+        NativeModelAllocationIdentity selected{};
+        std::uint32_t                 pedType{};
+        op.Check(op.access->ReadPlayerSkinType(model, selected, pedType), "skin ped type");
+        if (!selected.allocationSerial || selected.ownerGeneration != op.token.ownerGeneration || selected.modelAddress != allocation)
+            RequireSpawnResult(ClockResult::BindingChanged, "player skin identity");
+        auto confirmAllocation = [&]
+        {
+            // A reloaded model can occupy the same address. Verify its serial
+            // and the voice decision as well as the game directory entry.
+            NativeModelAllocationIdentity confirmed{};
+            std::uint32_t                 currentType{};
+            op.Check(op.access->ReadPlayerSkinType(model, confirmed, currentType), "current skin ped type");
+            std::uintptr_t current{};
+            op.Check(playerOwner.ReadModelInterface(model, current), "player model allocation");
+            if (current != allocation || !SameModelAllocation(selected, confirmed) || pedType != currentType)
+                RequireSpawnResult(ClockResult::BindingChanged, "player model allocation");
+        };
+        confirmAllocation();
+        // As in CPedSA, both civilian and special female ped types use the
+        // female voice. A failed install may have consumed the old clump.
+        op.Check(op.access->ReplacePlayerSkin(op.token, model, selected, pedType == 5 || pedType == 22), "SetModelIndex");
+        NativePedMetadata installed;
+        op.Check(playerOwner.ReadPedMetadata(op.token, installed), "installed player model");
+        if (installed.modelIndex != model || installed.entityType != ENTITY_TYPE_PED)
+            RequireSpawnResult(ClockResult::WriteFailure, "installed player model");
+        op.Check(playerOwner.ReadPedRender(op.token, render), "installed player clump");
+        if (!render)
+            RequireSpawnResult(ClockResult::WriteFailure, "installed player clump");
+        confirmAllocation();
+    }
+
+    void CPlayerPedCompositionDE::Respawn(CVector* position, bool cameraCut)
+    {
+        if (!position)
+            RequireSpawnResult(ClockResult::InvalidArgument, "Respawn");
+        // The caller can supply a borrow from GetPosition. A resurrection can
+        // replace its transform, so take a copy before any engine callback.
+        const CVector  requested = *position;
+        SpawnOperation op(*this);
+        op.Check(op.access->ResurrectPlayer(op.token, requested, cameraCut), "Respawn");
+        op.Check(op.access->RemovePlayerGogglesModel(op.token), "remove goggles after respawn");
+    }
+}

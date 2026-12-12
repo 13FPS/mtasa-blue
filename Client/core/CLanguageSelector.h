@@ -8,6 +8,8 @@
  *
  *****************************************************************************/
 
+#include <cstdint>
+
 struct CLangListItem
 {
     CLangListItem() : fFocusEffectPos(0), fFocusEffectTarget(0), pContainerPane(nullptr), pIcon(nullptr), pLabel(nullptr) {}
@@ -35,7 +37,7 @@ protected:
     void           CreateGUI(CGUIElement* pMainMenuCanvas);
     CLangListItem  CreateGUILangItem(CGUIElement* pGUIParent, const CVector2D& vecPanePosition, const SString& strLocale = "");
     void           SetLanguageListVisible(bool bVisible);
-    CLangListItem* GetListItemByIndex(uint uiIndex);
+    CLangListItem* GetListItemByIndex(std::uintptr_t uiIndex);
     bool           OnButtonEnter(CGUIElement* pElement);
     bool           OnButtonLeave(CGUIElement* pElement);
     bool           OnButtonClick(CGUIElement* pElement);

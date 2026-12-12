@@ -11,9 +11,11 @@
 
 #include "StdInc.h"
 #include <game/CGame.h>
+#include <cstdint>
 #include "CNewsBrowser.h"
 #include "CLanguageSelector.h"
 #include "CDiscordRichPresence.h"
+#include <limits>
 #include <stdexcept>
 
 #define NATIVE_RES_X 1280.0f
@@ -1503,7 +1505,7 @@ void CMainMenu::AskUserIfHeWantsToDisconnect(uchar menuType)
     pQuestionBox->SetMessage(strMessage);
     pQuestionBox->SetButton(0, _("No"));
     pQuestionBox->SetButton(1, _("Yes"));
-    pQuestionBox->SetCallback(StaticWantsToDisconnectCallBack, (void*)menuType);
+    pQuestionBox->SetCallback(StaticWantsToDisconnectCallBack, reinterpret_cast<void*>(static_cast<std::uintptr_t>(menuType)));
     pQuestionBox->Show();
 }
 
@@ -1576,7 +1578,10 @@ void CMainMenu::WantsToDisconnectCallBack(void* pData, uint uiButton)
 
     if (uiButton == 1)
     {
-        int menuType = (int)pData;
+        const std::uintptr_t rawMenuType = reinterpret_cast<std::uintptr_t>(pData);
+        if (rawMenuType > std::numeric_limits<uchar>::max())
+            return;
+        const int menuType = static_cast<int>(static_cast<uchar>(rawMenuType));
         switch (menuType)
         {
             case MENU_ITEM_HOST_GAME:

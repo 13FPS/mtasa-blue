@@ -430,7 +430,7 @@ public:
 private:
     void Discover();
 
-    int           m_Socket;
+    SOCKET        m_Socket;
     sockaddr_in   m_Remote;
     unsigned long m_ulStartTime;
 };

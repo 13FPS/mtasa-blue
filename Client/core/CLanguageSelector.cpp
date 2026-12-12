@@ -175,7 +175,7 @@ void CLanguageSelector::CreateGUI(CGUIElement* pMainMenuCanvas)
             item.pContainerPane->SetMouseButtonDownHandler(GUI_CALLBACK(&CLanguageSelector::OnListItemClick, this));
             item.pContainerPane->SetMouseEnterHandler(GUI_CALLBACK(&CLanguageSelector::OnListItemEnter, this));
             item.pContainerPane->SetMouseLeaveHandler(GUI_CALLBACK(&CLanguageSelector::OnListItemLeave, this));
-            item.pContainerPane->SetUserData((void*)m_ListItems.size());
+            item.pContainerPane->SetUserData(reinterpret_cast<void*>(static_cast<std::uintptr_t>(m_ListItems.size())));
             m_ListItems.push_back(item);
 
             // Advance to next column/row
@@ -301,10 +301,10 @@ void CLanguageSelector::SetLanguageListVisible(bool bVisible)
 // Returns nullptr if index is out of range
 //
 ///////////////////////////////////////////////////////////////
-CLangListItem* CLanguageSelector::GetListItemByIndex(uint uiIndex)
+CLangListItem* CLanguageSelector::GetListItemByIndex(std::uintptr_t uiIndex)
 {
     if (uiIndex < m_ListItems.size())
-        return &m_ListItems[uiIndex];
+        return &m_ListItems[static_cast<std::vector<CLangListItem>::size_type>(uiIndex)];
     return nullptr;
 }
 
@@ -357,7 +357,7 @@ bool CLanguageSelector::OnButtonClick(CGUIElement* pElement)
 ///////////////////////////////////////////////////////////////
 bool CLanguageSelector::OnListItemEnter(CGUIElement* pElement)
 {
-    CLangListItem* pItem = GetListItemByIndex((uint)pElement->GetUserData());
+    CLangListItem* pItem = GetListItemByIndex(reinterpret_cast<std::uintptr_t>(pElement->GetUserData()));
     if (pItem)
         pItem->fFocusEffectTarget = 1;
     return true;
@@ -372,7 +372,7 @@ bool CLanguageSelector::OnListItemEnter(CGUIElement* pElement)
 ///////////////////////////////////////////////////////////////
 bool CLanguageSelector::OnListItemLeave(CGUIElement* pElement)
 {
-    CLangListItem* pItem = GetListItemByIndex((uint)pElement->GetUserData());
+    CLangListItem* pItem = GetListItemByIndex(reinterpret_cast<std::uintptr_t>(pElement->GetUserData()));
     if (pItem)
         pItem->fFocusEffectTarget = 0;
     return true;
@@ -387,7 +387,7 @@ bool CLanguageSelector::OnListItemLeave(CGUIElement* pElement)
 ///////////////////////////////////////////////////////////////
 bool CLanguageSelector::OnListItemClick(CGUIElement* pElement)
 {
-    CLangListItem* pItem = GetListItemByIndex((uint)pElement->GetUserData());
+    CLangListItem* pItem = GetListItemByIndex(reinterpret_cast<std::uintptr_t>(pElement->GetUserData()));
     if (pItem)
     {
         SetLanguageListVisible(false);

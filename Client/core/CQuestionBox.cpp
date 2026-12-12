@@ -11,6 +11,8 @@
  *****************************************************************************/
 
 #include "StdInc.h"
+#include <cstdint>
+#include <limits>
 #include <memory>
 
 extern CCore* g_pCore;
@@ -161,7 +163,7 @@ void CQuestionBox::SetButton(unsigned int uiButton, const SString& strText)
     {
         CGUIButton* pButton = reinterpret_cast<CGUIButton*>(g_pCore->GetGUI()->CreateButton(m_pWindow, ""));
         pButton->SetClickHandler(GUI_CALLBACK(&CQuestionBox::OnButtonClick, this));
-        pButton->SetUserData(reinterpret_cast<void*>(m_ButtonList.size()));
+        pButton->SetUserData(reinterpret_cast<void*>(static_cast<std::uintptr_t>(m_ButtonList.size())));
         pButton->SetVisible(false);
         pButton->SetZOrderingEnabled(false);
         m_ButtonList.push_back(pButton);
@@ -178,7 +180,7 @@ CGUIEdit* CQuestionBox::SetEditbox(unsigned int uiEditbox, const SString& strTex
     {
         CGUIEdit* pEdit = reinterpret_cast<CGUIEdit*>(g_pCore->GetGUI()->CreateEdit(m_pWindow));
         pEdit->SetTextAcceptedHandler(GUI_CALLBACK(&CQuestionBox::OnButtonClick, this));
-        pEdit->SetUserData(reinterpret_cast<void*>(m_EditList.size()));
+        pEdit->SetUserData(reinterpret_cast<void*>(static_cast<std::uintptr_t>(m_EditList.size())));
         pEdit->SetVisible(false);
         m_EditList.push_back(pEdit);
     }
@@ -228,7 +230,10 @@ bool CQuestionBox::OnButtonClick(CGUIElement* pElement)
     // For detecting startup problems
     WatchDogUserDidInteractWithMenu();
 
-    m_uiLastButton = reinterpret_cast<unsigned int>(pElement->GetUserData());
+    const std::uintptr_t rawButtonId = reinterpret_cast<std::uintptr_t>(pElement->GetUserData());
+    if (rawButtonId > std::numeric_limits<unsigned int>::max())
+        return false;
+    m_uiLastButton = static_cast<unsigned int>(rawButtonId);
     if (m_Callback)
         m_Callback(m_CallbackParameter, m_uiLastButton);
 

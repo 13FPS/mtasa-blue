@@ -12,6 +12,9 @@
 #include "StdInc.h"
 #include <game/CAudioMixerVolume.h>
 #include <algorithm>
+#include <cstdint>
+#include <limits>
+#include <optional>
 #include <vector>
 #include <core/CClientCommands.h>
 #include <core/CStreamingMemorySettings.h>
@@ -35,6 +38,19 @@ extern SBindableKey        g_bkKeys[];
 
 namespace
 {
+    // Numeric combo entries store their ID in a pointer-sized field.
+    // Zero is a valid selection. Ignore an unrepresentable value instead
+    // of applying the low bits to a different setting on x64.
+    std::optional<int> GetNumericSelection(CGUIListItem* item)
+    {
+        if (!item)
+            return std::nullopt;
+        const auto value = reinterpret_cast<std::uintptr_t>(item->GetData());
+        if (value > static_cast<std::uintptr_t>((std::numeric_limits<int>::max)()))
+            return std::nullopt;
+        return static_cast<int>(value);
+    }
+
     constexpr float kBorderlessGammaMin = 0.5f;
     constexpr float kBorderlessGammaMax = 2.0f;
     constexpr float kBorderlessGammaDefault = 0.95f;
@@ -844,7 +860,7 @@ void CSettings::CreateGUI()
             pButton->SetPosition(vecPos + CVector2D(10, 0));
             pButton->SetSize(CVector2D(48.0f, 24.0f));
             pButton->GetSize(vecSize);
-            pButton->SetUserData((void*)i);
+            pButton->SetUserData(reinterpret_cast<void*>(static_cast<std::uintptr_t>(i)));
             pButton->SetClickHandler(GUI_CALLBACK(&CSettings::OnAxisSelectClick, this));
             pButton->SetZOrderingEnabled(false);
 
@@ -2956,7 +2972,10 @@ bool CSettings::OnAudioDefaultClick(CGUIElement* pElement)
 //
 bool CSettings::OnAxisSelectClick(CGUIElement* pElement)
 {
-    int index = reinterpret_cast<int>(pElement->GetUserData());
+    const std::uintptr_t rawIndex = reinterpret_cast<std::uintptr_t>(pElement->GetUserData());
+    if (rawIndex > static_cast<std::uintptr_t>(std::numeric_limits<int>::max()))
+        return false;
+    const int index = static_cast<int>(rawIndex);
 
     if (GetJoystickManager()->BindNextUsedAxisToOutput(index))
     {
@@ -4618,19 +4637,19 @@ void CSettings::SaveData()
 
     // update from gui
     bNextWindowed = m_pCheckBoxWindowed->GetSelected();
-    if (CGUIListItem* pSelected = m_pComboResolution->GetSelectedItem())
-        iNextVidMode = (int)pSelected->GetData();
+    if (const auto selected = GetNumericSelection(m_pComboResolution->GetSelectedItem()))
+        iNextVidMode = *selected;
     bNextFSMinimize = m_pCheckBoxMinimize->GetSelected();
-    if (CGUIListItem* pSelected = m_pFullscreenStyleCombo->GetSelectedItem())
-        iNextFullscreenStyle = (int)pSelected->GetData();
-    if (CGUIListItem* pSelected = m_pComboAntiAliasing->GetSelectedItem())
-        iAntiAliasing = (int)pSelected->GetData();
+    if (const auto selected = GetNumericSelection(m_pFullscreenStyleCombo->GetSelectedItem()))
+        iNextFullscreenStyle = *selected;
+    if (const auto selected = GetNumericSelection(m_pComboAntiAliasing->GetSelectedItem()))
+        iAntiAliasing = *selected;
     bool bCustomizedSAFilesEnabled = m_pCheckBoxCustomizedSAFiles->GetSelected();
     bool bCustomizedSAFilesWasEnabled = GetApplicationSettingInt("customized-sa-files-request") != 0;
 
-    if (CGUIListItem* pSelected = m_pPriorityCombo->GetSelectedItem())
+    if (const auto selected = GetNumericSelection(m_pPriorityCombo->GetSelectedItem()))
     {
-        int iSelected = (int)pSelected->GetData();
+        int iSelected = *selected;
         CVARS_SET("process_priority", iSelected);
         int PriorityClassList[] = {NORMAL_PRIORITY_CLASS, ABOVE_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS};
         SetPriorityClass(GetCurrentProcess(), PriorityClassList[CVARS_GET_VALUE<int>("process_priority") % 3]);
@@ -4688,15 +4707,15 @@ void CSettings::SaveData()
     CVARS_SET("anisotropic", iAnisotropic);
 
     // Visual FX Quality
-    if (CGUIListItem* pQualitySelected = m_pComboFxQuality->GetSelectedItem())
+    if (const auto selected = GetNumericSelection(m_pComboFxQuality->GetSelectedItem()))
     {
-        gameSettings->SetFXQuality((int)pQualitySelected->GetData());
+        gameSettings->SetFXQuality(*selected);
     }
 
     // Aspect ratio
-    if (CGUIListItem* pRatioSelected = m_pComboAspectRatio->GetSelectedItem())
+    if (const auto selected = GetNumericSelection(m_pComboAspectRatio->GetSelectedItem()))
     {
-        eAspectRatio aspectRatio = (eAspectRatio)(int)pRatioSelected->GetData();
+        eAspectRatio aspectRatio = static_cast<eAspectRatio>(*selected);
         CVARS_SET("aspect_ratio", aspectRatio);
     }
 
@@ -4806,9 +4825,9 @@ void CSettings::SaveData()
     gameSettings->SetDynamicPedShadowsEnabled(bDynamicPedShadows);
 
     // Fast clothes loading
-    if (CGUIListItem* pSelected = m_pFastClothesCombo->GetSelectedItem())
+    if (const auto selected = GetNumericSelection(m_pFastClothesCombo->GetSelectedItem()))
     {
-        int iSelected = (int)pSelected->GetData();
+        int iSelected = *selected;
         CVARS_SET("fast_clothes_loading", iSelected);
         g_pCore->GetMultiplayer()->SetFastClothesLoading((CMultiplayer::EFastClothesLoading)iSelected);
     }
@@ -4818,36 +4837,36 @@ void CSettings::SaveData()
     gameSettings->SetRadioAutotuneEnabled(m_pCheckBoxAudioAutotune->GetSelected());
     gameSettings->SetUsertrackAutoScan(m_pCheckBoxUserAutoscan->GetSelected());
 
-    if (CGUIListItem* pSelected = m_pComboUsertrackMode->GetSelectedItem())
+    if (const auto selected = GetNumericSelection(m_pComboUsertrackMode->GetSelectedItem()))
     {
-        gameSettings->SetUsertrackMode((int)pSelected->GetData());
+        gameSettings->SetUsertrackMode(*selected);
     }
 
     // Browser speed
-    if (CGUIListItem* pSelected = m_pBrowserSpeedCombo->GetSelectedItem())
+    if (const auto selected = GetNumericSelection(m_pBrowserSpeedCombo->GetSelectedItem()))
     {
-        int iSelected = (int)pSelected->GetData();
+        int iSelected = *selected;
         CVARS_SET("browser_speed", iSelected);
     }
 
     // Single download
-    if (CGUIListItem* pSelected = m_pSingleDownloadCombo->GetSelectedItem())
+    if (const auto selected = GetNumericSelection(m_pSingleDownloadCombo->GetSelectedItem()))
     {
-        int iSelected = (int)pSelected->GetData();
+        int iSelected = *selected;
         CVARS_SET("single_download", iSelected);
     }
 
     // Packet tag
-    if (CGUIListItem* pSelected = m_pPacketTagCombo->GetSelectedItem())
+    if (const auto selected = GetNumericSelection(m_pPacketTagCombo->GetSelectedItem()))
     {
-        int iSelected = (int)pSelected->GetData();
+        int iSelected = *selected;
         CVARS_SET("packet_tag", iSelected);
     }
 
     // Progress animation
-    if (CGUIListItem* pSelected = m_pProgressAnimationCombo->GetSelectedItem())
+    if (const auto selected = GetNumericSelection(m_pProgressAnimationCombo->GetSelectedItem()))
     {
-        int iSelected = (int)pSelected->GetData();
+        int iSelected = *selected;
         CVARS_SET("progress_animation", iSelected);
     }
 
@@ -4877,23 +4896,23 @@ void CSettings::SaveData()
     }
 
     // Debug setting
-    if (CGUIListItem* pSelected = m_pDebugSettingCombo->GetSelectedItem())
+    if (const auto selected = GetNumericSelection(m_pDebugSettingCombo->GetSelectedItem()))
     {
-        EDiagnosticDebugType iSelected = (EDiagnosticDebugType)(int)pSelected->GetData();
+        EDiagnosticDebugType iSelected = static_cast<EDiagnosticDebugType>(*selected);
         g_pCore->SetDiagnosticDebug(iSelected);
     }
 
     // Update build type
-    if (CGUIListItem* pSelected = m_pUpdateBuildTypeCombo->GetSelectedItem())
+    if (const auto selected = GetNumericSelection(m_pUpdateBuildTypeCombo->GetSelectedItem()))
     {
-        int iSelected = (int)pSelected->GetData();
+        int iSelected = *selected;
         CVARS_SET("update_build_type", iSelected);
     }
 
     // Update auto install
-    if (CGUIListItem* pSelected = m_pUpdateAutoInstallCombo->GetSelectedItem())
+    if (const auto selected = GetNumericSelection(m_pUpdateAutoInstallCombo->GetSelectedItem()))
     {
-        int iSelected = (int)pSelected->GetData();
+        int iSelected = *selected;
         CVARS_SET("update_auto_install", iSelected);
     }
 
@@ -4951,19 +4970,19 @@ void CSettings::SaveData()
 
     CVARS_SET("chat_position_offset_x", m_pChatOffsetX->GetText());
     CVARS_SET("chat_position_offset_y", m_pChatOffsetY->GetText());
-    if (CGUIListItem* pSelected = m_pChatHorizontalCombo->GetSelectedItem())
+    if (const auto selected = GetNumericSelection(m_pChatHorizontalCombo->GetSelectedItem()))
     {
-        int iSelected = (int)pSelected->GetData();
+        int iSelected = *selected;
         CVARS_SET("chat_position_horizontal", iSelected);
     }
-    if (CGUIListItem* pSelected = m_pChatVerticalCombo->GetSelectedItem())
+    if (const auto selected = GetNumericSelection(m_pChatVerticalCombo->GetSelectedItem()))
     {
-        int iSelected = (int)pSelected->GetData();
+        int iSelected = *selected;
         CVARS_SET("chat_position_vertical", iSelected);
     }
-    if (CGUIListItem* pSelected = m_pChatTextAlignCombo->GetSelectedItem())
+    if (const auto selected = GetNumericSelection(m_pChatTextAlignCombo->GetSelectedItem()))
     {
-        int iSelected = (int)pSelected->GetData();
+        int iSelected = *selected;
         CVARS_SET("chat_text_alignment", iSelected);
     }
 
@@ -5902,9 +5921,9 @@ bool CSettings::OnChatAlphaChanged(CGUIElement* pElement)
 bool CSettings::OnUpdateButtonClick(CGUIElement* pElement)
 {
     // Update build type
-    if (CGUIListItem* pSelected = m_pUpdateBuildTypeCombo->GetSelectedItem())
+    if (const auto selected = GetNumericSelection(m_pUpdateBuildTypeCombo->GetSelectedItem()))
     {
-        int iSelected = (int)pSelected->GetData();
+        int iSelected = *selected;
         CVARS_SET("update_build_type", iSelected);
     }
 
@@ -5922,11 +5941,11 @@ bool CSettings::OnCachePathShowButtonClick(CGUIElement* pElement)
 
 bool CSettings::OnFxQualityChanged(CGUIElement* pElement)
 {
-    CGUIListItem* pItem = m_pComboFxQuality->GetSelectedItem();
-    if (!pItem)
+    const auto quality = GetNumericSelection(m_pComboFxQuality->GetSelectedItem());
+    if (!quality)
         return true;
 
-    if ((int)pItem->GetData() == 0)
+    if (*quality == 0)
     {
         m_pCheckBoxVolumetricShadows->SetSelected(false);
         m_pCheckBoxVolumetricShadows->SetEnabled(false);
@@ -5939,7 +5958,7 @@ bool CSettings::OnFxQualityChanged(CGUIElement* pElement)
     }
 
     // Enable dynamic ped shadows checkbox if visual quality option is set to high or very high
-    m_pCheckBoxDynamicPedShadows->SetEnabled((int)pItem->GetData() >= 2);
+    m_pCheckBoxDynamicPedShadows->SetEnabled(*quality >= 2);
     return true;
 }
 

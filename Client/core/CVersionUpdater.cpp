@@ -3839,7 +3839,7 @@ int CVersionUpdater::DoSendDownloadRequestToNextServer()
 
     int           secureBootStatus = 0;
     const SString secureBootValue =
-        GetSystemRegistryValue((uint)HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\State", "UEFISecureBootEnabled", &secureBootStatus);
+        GetSystemRegistryValue(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Control\\SecureBoot\\State", "UEFISecureBootEnabled", &secureBootStatus);
     bool bSecureBootEnabled = false;
     if (secureBootStatus > 0)
     {

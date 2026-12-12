@@ -1,7 +1,7 @@
 /****************************************************************************
  * PROJECT: Multi Theft Auto
  * LICENSE: See LICENSE in the repository root
- * PURPOSE: Preserve current camera scalar reads and bounded atomic FOV writes
+ * PURPOSE: Observe native camera updates and preserve bounded camera writes
  ****************************************************************************/
 #include "NativeCameraDataMemory.h"
 #include "NativeCameraFovWrite.h"
@@ -9,9 +9,11 @@
 #include "NativeCameraDirectionProfile.h"
 #include "NativeCameraRowBorrowProfile.h"
 #include "NativeCameraHistoryProfile.h"
+#include "NativeCameraUpdateProfile.h"
 // CVector's inline SDK helpers require the existing shared float constants.
 #include <SharedUtil.Defines.h>
 #include <CVector.h>
+#include <CMatrix.h>
 #include <intrin.h>
 #include "NativeCameraDataProfile.h"
 #include "NativeStreamingCompletionContext.h"
@@ -19,15 +21,30 @@
 #include <array>
 #include <cstring>
 #include <limits>
+#include <type_traits>
 namespace mta::game_de::NativeCameraDataMemory
 {
     namespace
     {
         namespace P = NativeCameraDataProfile;
+        namespace U = NativeCameraUpdateProfile;
         namespace D = NativeStreamingCompletionContext;
         namespace Image = NativeImageAccess;
 
-        bool ImageLayout(std::uintptr_t image) noexcept
+        // The extra producer and storage are required for the camera update
+        // only. A changed update must not disable independent row operations.
+        enum class Layout
+        {
+            Rows,
+            Update
+        };
+
+        constexpr std::size_t CameraBytes(Layout layout) noexcept
+        {
+            return layout == Layout::Update ? U::CameraBytes : P::CameraBytes;
+        }
+
+        bool ImageLayout(std::uintptr_t image, Layout layout) noexcept
         {
             if (sizeof(void*) != 8 || !image || image > (std::numeric_limits<std::uintptr_t>::max)() - P::ImageBytes)
                 return false;
@@ -55,13 +72,17 @@ namespace mta::game_de::NativeCameraDataMemory
                         return true;
                 return false;
             };
-            if (!contains(P::CameraRva, P::CameraBytes, IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE, IMAGE_SCN_MEM_EXECUTE) ||
+            if (!contains(P::CameraRva, CameraBytes(layout), IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE, IMAGE_SCN_MEM_EXECUTE) ||
                 !contains(P::CrtPointerRva, sizeof(std::uintptr_t), IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE) ||
                 !contains(P::CameraVtableRva, sizeof(std::uintptr_t), IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE))
                 return false;
             for (const auto& pin : P::Pins)
                 if (!contains(pin.rva, pin.size, IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_WRITE))
                     return false;
+            if (layout == Layout::Update)
+                for (const auto& pin : U::Pins)
+                    if (!contains(pin.rva, pin.size, IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_WRITE))
+                        return false;
             for (const auto& group : P::Groups)
                 if (!contains(group.slotRva, sizeof(std::uintptr_t), IMAGE_SCN_MEM_READ, IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE) ||
                     !contains(group.tableSlotRva, sizeof(std::uint32_t), IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_WRITE))
@@ -69,17 +90,23 @@ namespace mta::game_de::NativeCameraDataMemory
             return true;
         }
 
-        bool Profile(std::uintptr_t image) noexcept
+        bool Profile(std::uintptr_t image, Layout layout = Layout::Rows) noexcept
         {
-            if (!ImageLayout(image))
+            if (!ImageLayout(image, layout))
                 return false;
-            for (const auto& pin : P::Pins)
+            const auto matches = [&](const P::Pin& pin)
             {
                 std::array<unsigned char, P::MaximumPinBytes> actual{};
-                if (!pin.size || pin.size > actual.size() || !Image::ReadImage(image, image + pin.rva, actual.data(), pin.size, false, true) ||
-                    std::memcmp(actual.data(), pin.bytes, pin.size))
+                return pin.size && pin.size <= actual.size() && Image::ReadImage(image, image + pin.rva, actual.data(), pin.size, false, true) &&
+                       std::memcmp(actual.data(), pin.bytes, pin.size) == 0;
+            };
+            for (const auto& pin : P::Pins)
+                if (!matches(pin))
                     return false;
-            }
+            if (layout == Layout::Update)
+                for (const auto& pin : U::Pins)
+                    if (!matches(pin))
+                        return false;
             for (const auto& group : P::Groups)
             {
                 std::uintptr_t entry = 0;
@@ -95,18 +122,18 @@ namespace mta::game_de::NativeCameraDataMemory
                    D::Profile(image);
         }
 
-        bool Storage(std::uintptr_t image) noexcept
+        bool Storage(std::uintptr_t image, Layout layout = Layout::Rows) noexcept
         {
             std::uintptr_t vtable = 0;
             // The native constructor owns these static rows. Verify current
             // image storage and camera type without freezing mutable contents
             // or demanding the unrelated matrix/ped/target dependencies.
-            return Image::ImagePages(image, image + P::CameraRva, P::CameraBytes, true) &&
+            return Image::ImagePages(image, image + P::CameraRva, CameraBytes(layout), true) &&
                    Image::ReadImage(image, image + P::CameraRva, &vtable, sizeof(vtable), true) && vtable == image + P::CameraVtableRva;
         }
 
         template <class T>
-        ClockResult ReadScalar(std::uintptr_t image, std::uintptr_t rva, CheckOwner owner, T& output) noexcept
+        ClockResult ReadStable(std::uintptr_t image, std::uintptr_t rva, CheckOwner owner, Layout layout, T& output) noexcept
         {
             if (!owner)
                 return ClockResult::NotInitialized;
@@ -116,32 +143,32 @@ namespace mta::game_de::NativeCameraDataMemory
             auto     result = D::Owner(image, owner);
             if (result != ClockResult::Ok)
                 return result;
-            if (!Profile(image))
+            if (!Profile(image, layout))
                 return ClockResult::UnsupportedBuild;
-            if (!Storage(image))
+            if (!Storage(image, layout))
                 return ClockResult::BindingChanged;
-            D::Value firstWorld, currentWorld, confirmedWorld;
+            // Each world contains the complete membership graph. Keep the
+            // original fixed and reuse one comparison buffer for both checks
+            // so the post-frame callback has room for the nested owner reads.
+            D::Value firstWorld, currentWorld;
             if ((result = D::Capture(image, firstWorld)) != ClockResult::Ok)
                 return result;
-            T first{}, second{}, confirmed{};
+            T first{}, current{};
             if (!Image::ReadImage(image, image + rva, &first, sizeof(first), true))
                 return ClockResult::ReadFailure;
-            if ((result = D::Owner(image, owner)) != ClockResult::Ok || (result = D::Capture(image, currentWorld)) != ClockResult::Ok)
-                return result;
-            if (!Image::ReadImage(image, image + rva, &second, sizeof(second), true))
-                return ClockResult::ReadFailure;
-            if (first != second || !D::Same(firstWorld, currentWorld, true) || !D::Fence(image, currentWorld) || !Profile(image) || !Storage(image))
-                return ClockResult::BindingChanged;
-            if ((result = D::Owner(image, owner)) != ClockResult::Ok || (result = D::Capture(image, confirmedWorld)) != ClockResult::Ok)
-                return result;
-            if (!Image::ReadImage(image, image + rva, &confirmed, sizeof(confirmed), true))
-                return ClockResult::ReadFailure;
-            // No floating-point comparison belongs here: a stable NaN,
-            // infinity or signed zero is still the native raw FOV observation.
-            // Recheck after the last supplied owner callback before publishing.
-            if (second != confirmed || !D::Same(firstWorld, confirmedWorld, true) || !D::Fence(image, confirmedWorld) || !Profile(image) || !Storage(image))
-                return ClockResult::BindingChanged;
-            output = confirmed;
+            for (unsigned pass = 0; pass != 2; ++pass)
+            {
+                if ((result = D::Owner(image, owner)) != ClockResult::Ok || (result = D::Capture(image, currentWorld)) != ClockResult::Ok)
+                    return result;
+                if (!Image::ReadImage(image, image + rva, &current, sizeof(current), true))
+                    return ClockResult::ReadFailure;
+                // Compare raw bits, including signed zero and nonfinite FOVs,
+                // and recheck after each supplied owner callback.
+                if (first != current || !D::Same(firstWorld, currentWorld, true) || !D::Fence(image, currentWorld) || !Profile(image, layout) ||
+                    !Storage(image, layout))
+                    return ClockResult::BindingChanged;
+            }
+            output = current;
             return ClockResult::Ok;
         }
     }
@@ -150,7 +177,7 @@ namespace mta::game_de::NativeCameraDataMemory
     {
         // GetActiveCam observes the whole BYTE. Values outside the constructed
         // row domain remain observable and must not silently become row zero.
-        return ReadScalar(image, P::ActiveRva, owner, output);
+        return ReadStable(image, P::ActiveRva, owner, Layout::Rows, output);
     }
 
     ClockResult ReadFov(std::uintptr_t image, std::uint32_t logicalRow, CheckOwner owner, std::uint32_t& rawBits) noexcept
@@ -159,7 +186,54 @@ namespace mta::game_de::NativeCameraDataMemory
         // changing active selector. No raw caller index can escape this array.
         if (logicalRow >= P::RowCount)
             return ClockResult::InvalidArgument;
-        return ReadScalar(image, P::CameraRva + P::ArrayOffset + logicalRow * P::RowBytes + P::FovOffset, owner, rawBits);
+        return ReadStable(image, P::CameraRva + P::ArrayOffset + logicalRow * P::RowBytes + P::FovOffset, owner, Layout::Rows, rawBits);
+    }
+
+    ClockResult ReadTransition(std::uintptr_t image, CheckOwner owner, CameraTransitionSample& output) noexcept
+    {
+        // One contiguous copy per observation keeps the transition byte,
+        // interpolated FOV and all three vectors on the same camera update.
+        // Inactive transitions still expose the actual retained field values.
+        static_assert(std::is_trivially_copyable_v<CVector> && sizeof(CVector) == 12);
+        std::array<unsigned char, U::UpOffset + sizeof(CVector)> snapshot{};
+        const auto                                               result = ReadStable(image, P::CameraRva, owner, Layout::Update, snapshot);
+        if (result != ClockResult::Ok)
+            return result;
+        output.state = snapshot[U::StateOffset];
+        std::memcpy(&output.fov, snapshot.data() + U::FovOffset, sizeof(output.fov));
+        std::memcpy(&output.source, snapshot.data() + U::SourceOffset, sizeof(output.source));
+        std::memcpy(&output.target, snapshot.data() + U::TargetOffset, sizeof(output.target));
+        std::memcpy(&output.up, snapshot.data() + U::UpOffset, sizeof(output.up));
+        return ClockResult::Ok;
+    }
+
+    ClockResult ReadMatrix(std::uintptr_t image, CheckOwner owner, CMatrix& output, bool& published) noexcept
+    {
+        // The native basis has a fourth word per axis. Preserve only the XYZ
+        // components and let the SDK validate or request the full repair.
+        std::array<unsigned char, U::CameraBytes - U::MatrixOffset> snapshot{};
+        const auto                                                  result = ReadStable(image, P::CameraRva + U::MatrixOffset, owner, Layout::Update, snapshot);
+        if (result != ClockResult::Ok)
+            return result;
+        std::memcpy(&output.vRight, snapshot.data(), sizeof(CVector));
+        std::memcpy(&output.vFront, snapshot.data() + U::MatrixStride, sizeof(CVector));
+        std::memcpy(&output.vUp, snapshot.data() + 2 * U::MatrixStride, sizeof(CVector));
+        std::memcpy(&output.vPos, snapshot.data() + 3 * U::MatrixStride, sizeof(CVector));
+        published = true;
+        return ClockResult::Ok;
+    }
+
+    ClockResult ReadShakeForce(std::uintptr_t image, CheckOwner owner, std::optional<float>& output) noexcept
+    {
+        std::uint32_t bits{};
+        const auto    result = ReadStable(image, P::CameraRva + U::ShakeForceOffset, owner, Layout::Update, bits);
+        if (result != ClockResult::Ok)
+            return result;
+        float force;
+        static_assert(sizeof(force) == sizeof(bits));
+        std::memcpy(&force, &bits, sizeof(force));
+        output = force;
+        return ClockResult::Ok;
     }
 }
 

@@ -4,8 +4,7 @@
  * PURPOSE: Optional native player transform and physical actions by reference
  ****************************************************************************/
 #pragma once
-#include "NativePedReferenceToken.h"
-#include <game/CGameClockService.h>
+#include "NativePlayerMovingListAccess.h"
 #include <game/CEntity.h>
 #include <SharedUtil.Defines.h>
 #include <CMatrix.h>
@@ -17,7 +16,7 @@ namespace mta::game_de
     // the retained reference token around each operation, preserves partial
     // native effects after entry, and reports success only after required
     // native readback. It never gives a caller a native pointer or offset.
-    class NativePlayerMotionAccess
+    class NativePlayerMotionAccess : public NativePlayerMovingListAccess
     {
     public:
         virtual ClockResult ReadReferencedPedEntityStatus(const NativePedReferenceToken&, eEntityStatus&) noexcept = 0;
@@ -50,7 +49,6 @@ namespace mta::game_de
 
         virtual ClockResult ProcessReferencedPedControl(const NativePedReferenceToken&) noexcept = 0;
         virtual ClockResult ProcessReferencedPedCollision(const NativePedReferenceToken&) noexcept = 0;
-        virtual ClockResult AddReferencedPedToMovingList(const NativePedReferenceToken&) noexcept = 0;
         virtual ClockResult FixReferencedPedBoatOrientation(const NativePedReferenceToken&) noexcept = 0;
 
     protected:

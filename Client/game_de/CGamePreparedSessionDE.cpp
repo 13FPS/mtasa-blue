@@ -51,6 +51,7 @@ namespace mta::game_de
 
     void CGamePreparedSessionDE::Revoke(ClockResult reason) noexcept
     {
+        frameRequested = false;
         receipt.result = reason;
         receipt.playerResult = ClockResult::NotInitialized;
         receipt.frontendGeneration = receipt.sampleSequence = 0;
@@ -87,6 +88,9 @@ namespace mta::game_de
             }
             if (result == ClockResult::Ok && presenterBound && client->PublishedOnProducer() != candidate)
                 result = ClockResult::BindingChanged;
+            // Only Core can validate its presenter. Coalesce pulses instead
+            // of allowing a backlog to replay commands in later engine frames.
+            frameRequested = result == ClockResult::Ok && published && client->frameSink.Complete() && samples.Matches(selected);
             if (result != ClockResult::Ok)
                 Revoke(result);
         }
@@ -124,6 +128,47 @@ namespace mta::game_de
         return retired;
     }
 
+    ClockResult CGamePreparedSessionDE::DispatchClientFrame(CLocalPlayerSelectionDE::Reader& reader) noexcept
+    {
+        frameRequested = false;
+        if (closing.load() || graph->PublicationClosed())
+            return ClockResult::Stopped;
+        if (!published || published != candidate || !samples.Matches(selected))
+            return ClockResult::BindingChanged;
+
+        // Enter client code only inside the real owner callback. The session
+        // lock prevents nested publication or producer teardown during use.
+        // Recheck both model slots around client work, just as at assembly.
+        CLocalPlayerSelectionDE::StockModels before, after;
+        auto                                 result = reader.CheckStockModels(&before);
+        if (result != ClockResult::Ok)
+            return result;
+        if (closing.load() || !samples.Matches(selected) || client->Current() != published)
+            return ClockResult::BindingChanged;
+        const auto& sink = client->frameSink;
+        result = sink.onFrame(sink.context, *published, receipt.generation, receipt.frames);
+        if (result != ClockResult::Ok)
+            return result;
+
+        NativeGameConstructorServices        verified;
+        CLocalPlayerSelectionDE::Observation observed{};
+        result = graph->ReadServices(verified);
+        if (result == ClockResult::Ok)
+            result = reader.Observe(observed);
+        if (result == ClockResult::Ok)
+            result = reader.CheckStockModels(&after);
+        if (result != ClockResult::Ok)
+            return result;
+        // The script publisher can advance while a client moves the same ped.
+        // Validate the new sample instead of demanding the old sequence again.
+        if (closing.load() || client->Current() != published || !CLocalPlayerSelectionDE::SameActor(selected, observed) || !samples.Matches(observed) ||
+            !(before == after))
+            return ClockResult::BindingChanged;
+        selected = observed;
+        receipt.sampleSequence = observed.sampleSequence;
+        return ClockResult::Ok;
+    }
+
     void CGamePreparedSessionDE::UpdateClient(CClockDE& current) noexcept
     {
         CLocalPlayerSelectionDE::Reader      reader(samples, *issuer);
@@ -155,6 +200,8 @@ namespace mta::game_de
                 if (receipt.result == ClockResult::Ok && !closing.load())
                     published = candidate;
             }
+            else if (frameRequested)
+                receipt.result = DispatchClientFrame(reader);
             return;
         }
         if (receipt.playerResult != ClockResult::Ok || closing.load())

@@ -5,6 +5,7 @@
  ****************************************************************************/
 #include "NativeWorldMembershipMemory.h"
 #include "NativeImageAccess.h"
+#include "NativePedTeleportProfile.h"
 #include <windows.h>
 #include <algorithm>
 #include <cstring>
@@ -18,6 +19,7 @@ namespace mta::game_de::NativeWorldMembershipMemory
     namespace H = NativeModelReferenceHeap;
     namespace E = NativeWorldPoolMatrixMemory;
     namespace I = NativeImageAccess;
+    namespace T = NativePedTeleportProfile;
     namespace
     {
         template <class T>
@@ -51,14 +53,20 @@ namespace mta::game_de::NativeWorldMembershipMemory
         }
         std::uintptr_t Root(unsigned pool) noexcept
         {
+            if (pool == 2)
+                return T::EntryRootRva;
             return pool ? A::DoubleRootRva : A::SingleRootRva;
         }
         std::size_t Capacity(unsigned pool) noexcept
         {
+            if (pool == 2)
+                return T::EntryCapacity;
             return pool ? A::DoubleCapacity : A::SingleCapacity;
         }
         std::size_t Stride(unsigned pool) noexcept
         {
+            if (pool == 2)
+                return T::EntryStride;
             return pool ? A::DoubleBytes : A::SingleBytes;
         }
         bool Geometry(unsigned index, const Pool& observed) noexcept
@@ -95,10 +103,15 @@ namespace mta::game_de::NativeWorldMembershipMemory
             output = std::move(observed);
             return true;
         }
-        bool Separate(const Value& value) noexcept
+        struct Receiver
+        {
+            std::uintptr_t pool, objects, flags;
+            std::size_t    headerBytes, capacity, stride;
+        };
+        bool Separate(const Graph& value, Receiver entity, const Pool* entries = nullptr) noexcept
         {
             using Span = std::pair<std::uintptr_t, std::size_t>;
-            std::array<Span, 9> spans{};
+            std::array<Span, 12> spans{};
             for (unsigned index = 0; index != 2; ++index)
             {
                 const auto& pool = value.pools[index];
@@ -106,21 +119,33 @@ namespace mta::game_de::NativeWorldMembershipMemory
                 spans[index * 3 + 1] = {pool.native.objects, pool.bytes.size()};
                 spans[index * 3 + 2] = {pool.native.flags, pool.native.states.size()};
             }
-            spans[6] = {value.entity.pool, value.entity.header.size()};
-            spans[7] = {value.entity.objects, static_cast<std::size_t>(value.entity.capacity) * value.entity.stride};
-            spans[8] = {value.entity.flags, static_cast<std::size_t>(value.entity.capacity)};
-            for (std::size_t a = 0; a != spans.size(); ++a)
-                for (std::size_t b = a + 1; b != spans.size(); ++b)
+            spans[6] = {entity.pool, entity.headerBytes};
+            spans[7] = {entity.objects, entity.capacity * entity.stride};
+            spans[8] = {entity.flags, entity.capacity};
+            if (entries)
+            {
+                spans[9] = {entries->native.address, entries->native.header.size()};
+                spans[10] = {entries->native.objects, entries->bytes.size()};
+                spans[11] = {entries->native.flags, entries->native.states.size()};
+            }
+            const auto count = entries ? 12u : 9u;
+            for (std::size_t a = 0; a != count; ++a)
+                for (std::size_t b = a + 1; b != count; ++b)
                     if (!Disjoint(spans[a].first, spans[a].second, spans[b].first, spans[b].second))
                         return false;
             return true;
+        }
+        bool Separate(const Value& value) noexcept
+        {
+            const auto& e = value.entity;
+            return Separate(value, {e.pool, e.objects, e.flags, e.header.size(), static_cast<std::size_t>(e.capacity), e.stride});
         }
         bool ReadHeads(std::uintptr_t image, std::uintptr_t rva, std::size_t count, std::vector<std::uintptr_t>& heads)
         {
             heads.resize(count);
             return I::ReadImage(image, image + rva, heads.data(), count * sizeof(std::uintptr_t), true);
         }
-        bool Topology(Value& value)
+        bool Topology(Graph& value, std::uintptr_t entity)
         {
             std::array<std::vector<unsigned char>, 2> visited;
             for (unsigned index = 0; index != 2; ++index)
@@ -143,7 +168,7 @@ namespace mta::game_de::NativeWorldMembershipMemory
                     const auto* node = observed.bytes.data() + slot * stride;
                     if (poolIndex && Field<std::uintptr_t>(node, 0x10) != previous)
                         return false;
-                    if (Field<std::uintptr_t>(node, 0) == value.entity.address)
+                    if (Field<std::uintptr_t>(node, 0) == entity)
                     {
                         ++value.counts[static_cast<unsigned>(group)];
                         value.occurrences.push_back({rva, address, group, pool.states[slot]});
@@ -164,6 +189,15 @@ namespace mta::game_de::NativeWorldMembershipMemory
                 if (!walk(P::LodRva + index * 8, value.lod[index], 0, Group::Lod))
                     return false;
             return walk(P::MovingRva, value.moving, 1, Group::Moving);
+        }
+        ClockResult ReadGraph(std::uintptr_t image, std::uintptr_t entity, Graph& value)
+        {
+            if (!ReadPool(image, 0, value.pools[0]) || !ReadPool(image, 1, value.pools[1]))
+                return ClockResult::BindingChanged;
+            if (!ReadHeads(image, P::NormalRva, P::NormalHeads, value.normal) || !ReadHeads(image, P::RepeatRva, P::RepeatHeads, value.repeat) ||
+                !ReadHeads(image, P::LodRva, P::LodHeads, value.lod) || !I::ReadImage(image, image + P::MovingRva, &value.moving, sizeof(value.moving), true))
+                return ClockResult::ReadFailure;
+            return Topology(value, entity) ? ClockResult::Ok : ClockResult::BindingChanged;
         }
         bool EqualBytes(std::uintptr_t address, const unsigned char* before, std::size_t size) noexcept
         {
@@ -221,12 +255,9 @@ namespace mta::game_de::NativeWorldMembershipMemory
             if (result != ClockResult::Ok || (result = afterApplication()) != ClockResult::Ok || (result = C::Capture(image, value.world)) != ClockResult::Ok ||
                 (result = H::Capture(image, value.heap)) != ClockResult::Ok || (result = E::CaptureEntity(image, kind, index, value.entity)) != ClockResult::Ok)
                 return result;
-            if (!ReadPool(image, 0, value.pools[0]) || !ReadPool(image, 1, value.pools[1]) || !Separate(value))
-                return ClockResult::BindingChanged;
-            if (!ReadHeads(image, P::NormalRva, P::NormalHeads, value.normal) || !ReadHeads(image, P::RepeatRva, P::RepeatHeads, value.repeat) ||
-                !ReadHeads(image, P::LodRva, P::LodHeads, value.lod) || !I::ReadImage(image, image + P::MovingRva, &value.moving, sizeof(value.moving), true))
-                return ClockResult::ReadFailure;
-            if (!Topology(value))
+            if ((result = ReadGraph(image, value.entity.address, value)) != ClockResult::Ok)
+                return result;
+            if (!Separate(value))
                 return ClockResult::BindingChanged;
             if ((result = C::Owner(image, owner)) != ClockResult::Ok || (result = afterApplication()) != ClockResult::Ok)
                 return result;
@@ -240,26 +271,115 @@ namespace mta::game_de::NativeWorldMembershipMemory
             return ClockResult::ReadFailure;
         }
     }
+    static bool SealPool(std::uintptr_t image, unsigned index, const Pool& observed) noexcept
+    {
+        const auto&    pool = observed.native;
+        std::uintptr_t root = 0;
+        return Geometry(index, observed) && I::ReadImage(image, image + Root(index), &root, sizeof(root), true) && root == pool.address &&
+               EqualBytes(pool.address, pool.header.data(), pool.header.size()) && EqualBytes(pool.flags, pool.states.data(), pool.states.size()) &&
+               EqualBytes(pool.objects, observed.bytes.data(), observed.bytes.size());
+    }
+    static bool SealGraph(std::uintptr_t image, const Graph& value) noexcept
+    {
+        if (value.normal.size() != P::NormalHeads || value.repeat.size() != P::RepeatHeads || value.lod.size() != P::LodHeads ||
+            !SealPool(image, 0, value.pools[0]) || !SealPool(image, 1, value.pools[1]))
+            return false;
+        std::uintptr_t moving = 0;
+        return EqualHeads(image, P::NormalRva, value.normal) && EqualHeads(image, P::RepeatRva, value.repeat) && EqualHeads(image, P::LodRva, value.lod) &&
+               I::ReadImage(image, image + P::MovingRva, &moving, sizeof(moving), true) && moving == value.moving;
+    }
     bool Seal(std::uintptr_t image, const Value& value) noexcept
     {
         C::Value world;
-        if (!value.generation || !Profile(image) || value.normal.size() != P::NormalHeads || value.repeat.size() != P::RepeatHeads ||
-            value.lod.size() != P::LodHeads || C::Capture(image, world) != ClockResult::Ok || !C::Same(world, value.world, true) ||
-            H::Recheck(image, value.heap) != ClockResult::Ok || !E::SealEntity(image, value.entity))
-            return false;
-        for (unsigned index = 0; index != 2; ++index)
-        {
-            const auto&    observed = value.pools[index];
-            const auto&    pool = observed.native;
-            std::uintptr_t root = 0;
-            if (!Geometry(index, observed) || !I::ReadImage(image, image + Root(index), &root, sizeof(root), true) || root != pool.address ||
-                !EqualBytes(pool.address, pool.header.data(), pool.header.size()) || !EqualBytes(pool.flags, pool.states.data(), pool.states.size()) ||
-                !EqualBytes(pool.objects, observed.bytes.data(), observed.bytes.size()))
-                return false;
-        }
-        std::uintptr_t moving = 0;
-        return Separate(value) && EqualHeads(image, P::NormalRva, value.normal) && EqualHeads(image, P::RepeatRva, value.repeat) &&
-               EqualHeads(image, P::LodRva, value.lod) && I::ReadImage(image, image + P::MovingRva, &moving, sizeof(moving), true) && moving == value.moving &&
+        return value.generation && Profile(image) && C::Capture(image, world) == ClockResult::Ok && C::Same(world, value.world, true) &&
+               H::Recheck(image, value.heap) == ClockResult::Ok && E::SealEntity(image, value.entity) && SealGraph(image, value) && Separate(value) &&
                C::Fence(image, value.world) && H::Recheck(image, value.heap) == ClockResult::Ok && E::SealEntity(image, value.entity);
+    }
+
+    namespace
+    {
+        static_assert(A::DoubleRootRva == T::PointerRootRva && A::DoubleCapacity == T::PointerCapacity && A::DoubleBytes == T::PointerStride);
+        static_assert(P::MovingRva == T::MovingHeadRva && P::RepeatRva == T::SectorGridRva && P::RepeatHeads * sizeof(std::uintptr_t) == T::SectorGridBytes);
+
+        bool PedStorage(const NativePedPoolReader::Value& ped, const PedGraph& graph) noexcept
+        {
+            namespace D = NativePedPoolProfile;
+            return ped.capacity == D::NativeCapacity && ped.slot < D::NativeCapacity && ped.nativePed == ped.objects + ped.slot * D::ObjectStride &&
+                   Separate(graph, {ped.pool, ped.objects, ped.flags, D::OwnsOffset + 1, D::NativeCapacity, D::ObjectStride}, &graph.entries);
+        }
+
+        bool PedLinks(std::uintptr_t image, PedGraph& graph)
+        {
+            // Each occupied pointer node occurs at most once in the complete
+            // walk. Consume its exact head once per local entry. Counting alone
+            // would admit two local entries pointing at the same native node.
+            const auto&                 nodes = graph.pools[1].native;
+            const auto&                 entries = graph.entries.native;
+            std::vector<std::uintptr_t> heads(nodes.states.size());
+            for (const auto& item : graph.occurrences)
+            {
+                if (item.group != Group::RepeatPed && item.group != Group::Moving)
+                    return false;
+                heads[(item.node - nodes.objects) / T::PointerStride] = image + item.headRva;
+            }
+            const auto consume = [&](std::uintptr_t node, std::uintptr_t head)
+            {
+                if (node < nodes.objects || (node - nodes.objects) % T::PointerStride)
+                    return false;
+                const auto index = (node - nodes.objects) / T::PointerStride;
+                if (index >= heads.size() || heads[index] != head)
+                    return false;
+                heads[index] = 0;
+                return true;
+            };
+            if (graph.movingNode && (!graph.first || !consume(graph.movingNode, image + T::MovingHeadRva)))
+                return false;
+            std::uintptr_t previous = 0;
+            for (auto current = graph.first; current;)
+            {
+                if (current < entries.objects || (current - entries.objects) % T::EntryStride)
+                    return false;
+                const auto index = (current - entries.objects) / T::EntryStride;
+                if (index >= entries.states.size() || (entries.states[index] & 0x80) || ++graph.sectors > entries.states.size())
+                    return false;
+                const auto* entry = graph.entries.bytes.data() + index * T::EntryStride;
+                const auto  sector = Field<std::uintptr_t>(entry, 0x10);
+                const auto  first = image + T::SectorGridRva;
+                if (sector < first || sector - first >= T::SectorGridBytes || (sector - first) % T::SectorCellBytes ||
+                    Field<std::uintptr_t>(entry, 0) != sector + T::PedHeadOffset || Field<std::uintptr_t>(entry, 0x18) != previous ||
+                    !consume(Field<std::uintptr_t>(entry, 8), sector + T::PedHeadOffset))
+                    return false;
+                previous = current;
+                current = Field<std::uintptr_t>(entry, 0x20);
+            }
+            return graph.occurrences.size() == graph.sectors + (graph.movingNode ? 1u : 0u);
+        }
+
+        bool ReadPedFields(const NativePedPoolReader::Value& ped, PedGraph& graph) noexcept
+        {
+            return C::At(ped.nativePed, T::WorldEntryOffset, graph.first) && C::At(ped.nativePed, T::MovingNodeOffset, graph.movingNode) &&
+                   C::At(ped.nativePed, T::PhysicalFlagsOffset, graph.flags) && !(graph.flags & A::LodFlag);
+        }
+    }
+
+    ClockResult CapturePedGraph(std::uintptr_t image, const NativePedPoolReader::Value& ped, PedGraph& output)
+    {
+        if (!Profile(image))
+            return ClockResult::UnsupportedBuild;
+        PedGraph   graph;
+        const auto result = ReadGraph(image, ped.nativePed, graph);
+        if (result != ClockResult::Ok)
+            return result;
+        if (!ReadPool(image, 2, graph.entries) || !PedStorage(ped, graph) || !ReadPedFields(ped, graph) || !PedLinks(image, graph))
+            return ClockResult::BindingChanged;
+        output = std::move(graph);
+        return ClockResult::Ok;
+    }
+
+    bool SealPedGraph(std::uintptr_t image, const NativePedPoolReader::Value& ped, const PedGraph& graph) noexcept
+    {
+        PedGraph current;
+        return Profile(image) && SealGraph(image, graph) && SealPool(image, 2, graph.entries) && PedStorage(ped, graph) && ReadPedFields(ped, current) &&
+               current.first == graph.first && current.movingNode == graph.movingNode && current.flags == graph.flags;
     }
 }

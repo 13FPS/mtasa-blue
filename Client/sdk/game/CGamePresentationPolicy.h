@@ -89,15 +89,15 @@ namespace mta::game_de
                !state.pendingCleanup && state.failure == ClockResult::Ok && !state.reserved[0] && !state.reserved[1];
     }
 
-    // Producer-only storage is allocated before hook admission. A late CGame
-    // destructor can still observe revocation after Core/DLL retirement without
-    // dereferencing destroyed Core storage or calling its unloaded exports.
-    // Native callbacks retain neither this shared state nor an object pointer.
+    // The producer owns the presentation stamp. Only cancellation crosses to
+    // the engine so a pending frame can be withdrawn before clock retirement.
+    // Late destructors can also observe it without touching retired Core code.
     struct PresentationPolicyBorrowState
     {
         std::atomic<std::uint32_t> references{1};
         PresentationPolicyClientV1 client;
-        bool                       revoked = false, consumed = false;
+        std::atomic<bool>          revoked{false};
+        bool                       consumed = false;
     };
     // Intrusive ownership keeps every release operation inline in its current
     // caller. The Windows process heap is independent of each DLL's /MT CRT.

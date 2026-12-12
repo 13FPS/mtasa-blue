@@ -12,6 +12,7 @@
     auto       directory = std::make_shared<NativeStreamingDirectory>();
     directory->generation = generation;
     directory->version = 1;
+    directory->archives[0] = 0;
     directory->rows.resize(4);
     auto& overflow = directory->rows[0].info;
     overflow.offsetInBlocks = UINT32_MAX;
@@ -48,9 +49,14 @@
               Refused([&] { service.SetStreamingInfo(2, archive, 0, 1, 65536); }) && Refused([&] { service.SetStreamingInfo(2, archive, 0, 1, 2); }) &&
               Refused([&] { service.SetStreamingInfo(2, INVALID_ARCHIVE_ID, 0, 1); }) && !owner.streamRelinks,
           "invalid link mutated an archive");
-    model.info.sizeInBlocks = UINT16_MAX + 1u;
+    ++owner.streamArchive.version;
+    Check(Refused([&] { service.SetStreamingInfo(2, archive, 21, 2, 1); }) && Refused([&] { service.GetStreamingInfo(2); }) &&
+              Refused([&] { service.ReinitStreaming(); }) && !owner.streamRelinks && !owner.streamEvictions && cached->offsetInBlocks == 20,
+          "a reused archive ID reached eviction, relink, SDK publication or reinitialization");
+    --owner.streamArchive.version;
+    owner.streamDirectory->rows[2].info.sizeInBlocks = UINT16_MAX + 1u;
     Check(!ProbeImageLink(&active, 2, archive) && !owner.streamRelinks, "client narrowed an unrestorable IMG block count");
-    model.info.sizeInBlocks = 5;
+    owner.streamDirectory->rows[2].info.sizeInBlocks = 5;
     Check(ProbeImageLink(&active, 2, archive) && owner.streamRelinks == 2 && owner.streamEvictions == 1 && predecessor->nextInImg == UINT16_MAX &&
               service.GetStreamingInfo(0)->nextInImg == 1 && cached->offsetInBlocks == 20 && cached->sizeInBlocks == 5 && cached->nextInImg == UINT16_MAX,
           "client IMG link/unlink lost the old row, retired a TXD, or broke the wrong predecessor");
@@ -71,6 +77,8 @@
     service.RemoveArchive(archive);
     Check(!owner.streamArchive.version && Refused([&] { service.RemoveArchive(archive); }) && owner.streamCloses == 2, "double archive release");
     const auto relinks = owner.streamRelinks;
+    Check(Refused([&] { service.SetStreamingInfo(2, archive, 21, 2); }) && owner.streamRelinks == relinks,
+          "a closed archive was treated as a stock destination");
     owner.failBeforeLink = relinks + 1;
     owner.failAfterLink = relinks + 5;
     Check(ProbeImageRecovery(&active, service.AddArchive(L"retry.img")) && owner.streamRelinks == relinks + 5 && owner.streamCloses == 3 &&

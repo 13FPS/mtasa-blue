@@ -9,6 +9,19 @@
 
 namespace mta::game_de
 {
+    bool CGameClientServicesDE::HasRequiredClientManagers() const noexcept
+    {
+        // A provider can return Ok with only a partial directory. Core and
+        // Deathmatch cache required services immediately after publication.
+        // The four nullable SDK queries do not participate in this check.
+        if (!managers || PreparedServiceBindingStatus() != ClockResult::Ok)
+            return false;
+        const auto& m = *managers;
+        return m.projectileInfo && m.radar && m.checkpoints && m.coronas && m.eventList && m.fireManager && m.explosionManager && m.hud && m.pickups &&
+               m.markers && m.pad && m.radioTrackManager && m.audioHardware && m.tasks && m.carEnterExit && m.controllerConfigManager && m.renderWare &&
+               m.visibilityPlugins && m.fx && m.waterManager && m.pointLights && m.buildingRemoval;
+    }
+
     void CGameClientServicesDE::PrepareClientManagers()
     {
         RequirePreparedServiceBinding("PrepareClientManagers");

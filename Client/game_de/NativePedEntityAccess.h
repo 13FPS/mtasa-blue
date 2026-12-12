@@ -25,6 +25,7 @@ namespace mta::game_de
     private:
         friend class CLocalPlayerPoolSessionDE;
         friend class CPoolsDE;
+        friend class NativeWorldPedAccess;
         bool        Bind(CPoolsDE&) noexcept;
         ClockResult Resolve(std::uint64_t generation, CEntity*, CEntitySAInterface*, CPhysical*, NativeWorldEntity&) noexcept;
         CPoolsDE*   registry = nullptr;

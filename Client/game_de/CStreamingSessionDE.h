@@ -59,7 +59,7 @@ namespace mta::game_de
             }
         }
 
-        static std::shared_ptr<const NativeStreamingDirectory> ReadDirectory(const Operation& operation);
+        std::shared_ptr<const NativeStreamingDirectory>        ReadDirectory(const Operation& operation) const;
         static uint32                                          ReadBlocks(const Operation& operation);
         void                                                   Refresh(const NativeStreamingDirectory& directory);
         // Stable SDK addresses. A caller can write its view, so never use

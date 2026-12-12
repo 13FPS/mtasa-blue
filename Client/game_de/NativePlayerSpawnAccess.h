@@ -4,11 +4,8 @@
  * PURPOSE: Synchronous engine operations for a registered local player
  ****************************************************************************/
 #pragma once
-#include "NativePedReferenceToken.h"
+#include "NativePlayerStateAccess.h"
 #include "NativeModelAllocationIdentity.h"
-#include <game/CGameClockService.h>
-#include <enums/PedMoveState.h>
-#include <enums/PedState.h>
 
 class CVector;
 
@@ -42,7 +39,7 @@ namespace mta::game_de
     // operations. Every effect must admit that selected actor at entry and
     // account for partial writes before returning. A timing-only owner cannot
     // supply this capability, even if it can observe the player's position.
-    class NativePlayerSpawnAccess
+    class NativePlayerSpawnAccess : public NativePlayerStateAccess
     {
     public:
         virtual ClockResult ReadPlayerFlag(const NativePedReferenceToken&, PlayerFlag, bool&) noexcept = 0;
@@ -50,9 +47,6 @@ namespace mta::game_de
         // Contact, standing and targeting are independent. In particular a
         // player can be standing on a surface with no SDK entity wrapper.
         virtual ClockResult ReadPlayerContact(const NativePedReferenceToken&, std::uintptr_t&) noexcept = 0;
-        virtual ClockResult ReadPlayerMoveState(const NativePedReferenceToken&, PedMoveState::Enum&) noexcept = 0;
-        virtual ClockResult ReadPlayerPedState(const NativePedReferenceToken&, PedState::Enum&) noexcept = 0;
-        virtual ClockResult WritePlayerPedState(const NativePedReferenceToken&, PedState::Enum) noexcept = 0;
         virtual ClockResult ReadPlayerTargetRotation(const NativePedReferenceToken&, float&) noexcept = 0;
         virtual ClockResult WritePlayerTargetRotation(const NativePedReferenceToken&, float) noexcept = 0;
         // The player's selected entity is independent of the camera target.

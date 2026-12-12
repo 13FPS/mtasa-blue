@@ -47,6 +47,11 @@ The menu does not start either operation automatically.
    When Core owns an installed presenter and the full DLL exports
    `BeginGameClientSessionV1`, Core passes its unused presentation lease to
    the adapter. Preparation without a presenter only observes the loaded game.
+   To run synchronous client work on the engine thread, use
+   `BeginNativeClientFrames` with a `GameClientFrameSinkV1`. This requires
+   `BeginGameClientSessionV2` and an installed presenter. After publication,
+   each producer pulse requests one callback. Multiple pending requests
+   coalesce. Keep the context alive until clock retirement completes.
 3. Call `EndNativeClockService` with that exact generation. A failed Begin can
    still return a cleanup token. Keep the module and adapter alive until
    retirement succeeds. An in-flight callback can require a later retry.
@@ -60,9 +65,11 @@ still qualify its operations on the current frame. A successful `playerResult` m
 that a fresh script handle matched the native local player, pool identity and
 transform during that frame. No player reference is acquired for this check.
 The current native owner implements physical entity lookup through the
-registered ped pool. It leaves world membership unknown. Eleven provider
-groups in the mask remain unavailable. The loaded client also needs a camera
-transition source and a sound manager from the same owner.
+registered ped pool. It can inspect and change registered ped membership,
+read player state and camera observations, and supply camera transitions.
+Eleven service groups still lack complete providers. General world entities,
+the sound manager and the mandatory client manager directory remain required
+for a live game.
 
 `CLocalPlayerPoolSessionDE` connects the script sample reader to the concrete
 player factory and pool. The reader rejects another frontend generation,

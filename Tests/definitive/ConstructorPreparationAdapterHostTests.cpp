@@ -513,6 +513,11 @@ namespace
         ClockServiceRequestV1 invalid;
         invalid.reserved[0] = 1;
         Check(!host.module.BeginNativeSessionPreparation(invalid, ownership) && !host.stats.begins, "reserved timer options stay internal");
+        GameClientFrameSinkV1 sink;
+        sink.context = &host;
+        sink.onFrame = [](void*, CGame&, std::uint64_t, std::uint64_t) noexcept -> ClockResult { std::abort(); };
+        Check(!host.module.BeginNativeClientFrames({}, ownership, sink) && !host.stats.begins && !ownership.generation,
+              "a frame request silently started an older preparation-only provider");
         if (!available)
         {
             Check(!host.module.BeginNativeSessionPreparation({}, ownership) && !host.stats.begins && host.module.Pulse(),

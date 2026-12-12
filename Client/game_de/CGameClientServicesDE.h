@@ -23,6 +23,7 @@ namespace mta::game_de
     {
     public:
         ~CGameClientServicesDE();
+        bool                            HasRequiredClientManagers() const noexcept;
         CStreaming*                     GetStreaming() override;
         CGameSettings* GetSettings() override;
         CAnimManager*  GetAnimManager() override;

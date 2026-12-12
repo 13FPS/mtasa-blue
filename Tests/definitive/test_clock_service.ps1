@@ -980,6 +980,12 @@ $sourceNames += @('Client/game_de/NativeCameraSphereVisibleAccess.h','Client/gam
     $sourceNames += @('Client/game_de/NativePreparedGameBorrow.h','Client/game_de/CGamePreparedBorrowDE.h','Client/game_de/CGamePreparedBorrowDE.cpp',
         'Client/game_de/CGamePreparedSessionDE.h','Client/game_de/CGamePreparedSessionDE.cpp','Client/sdk/game/CGameSessionPreparation.h',
         'Client/game_de/CGameSessionClientDE.h','Client/game_de/NativePedEntityAccess.h',
+        'Client/game_de/NativeCameraObservationAccess.h','Client/game_de/CameraTransitionSource.h','Client/game_de/NativeCameraUpdateProfile.h',
+        'Client/game_de/NativePlayerStateOwner.h','Client/game_de/NativePlayerStateAccess.h','Client/game_de/NativePlayerStateProfile.h',
+        'Client/game_de/NativePlayerMovingListOwner.h','Client/game_de/NativePlayerMovingListAccess.h',
+        'Shared/sdk/enums/PedState.h','Shared/sdk/enums/PedMoveState.h',
+        'Client/game_de/NativeWorldPedAccess.h','Client/game_de/NativeWorldPedAccess.cpp',
+        'Client/game_de/NativeWorldMembershipMemory.h','Client/game_de/NativeWorldMembershipMemory.cpp','Client/game_de/NativeWorldMembershipProfile.h',
         'Client/game_de/NativeClientServiceProviders.h','Client/game_de/CGameServiceBindingDE.h','Client/game_de/NativeWorldEntityAccess.h',
         'Client/game_de/NativeAudioSessionAccess.h','Client/game_de/NativeCameraSessionAccess.h',
         'Client/game_de/NativeSettingsSessionAccess.h','Client/game_de/NativeStreamingSessionAccess.h',
@@ -1053,8 +1059,7 @@ $sourceNames += @('Client/game_de/NativeCameraSphereVisibleAccess.h','Client/gam
         'Client/game_de/NativeWorldAddEntryMemory.h','Client/game_de/NativeWorldAddEntryMemory.cpp',
         'Client/game_de/NativeWorldAddEntryCalls.h','Client/game_de/NativeWorldAddEntryCalls.cpp')
     if($Scope -eq 'WorldMembershipOwner'){
-        $sourceNames += @('Client/game_de/NativeWorldMembershipMemory.h','Client/game_de/NativeWorldMembershipMemory.cpp',
-            'Client/game_de/NativeWorldMembershipProfile.h','Tests/definitive/NativeWorldPoolMatrixFixture.h',
+        $sourceNames += @('Tests/definitive/NativeWorldPoolMatrixFixture.h',
             'Tests/definitive/NativeWorldMembershipFixture.h','Tests/definitive/NativeWorldMembershipTests.inl')
     }
     if($Scope -eq 'WorldAddOwner'){
@@ -1793,7 +1798,7 @@ namespace ClockPrivateHierarchyParentWriteFixture {
     # This owner scope compiles the actual Runtime and both new memory domains.
     # Its larger translation-unit set needs a bounded compile window on slower
     # hosts; a compiler timeout must not be confused with a native-owner failure.
-    $compileDeadlineMs = if ($Scope -in @('ModelDynamicOwner','ObjectPropertiesExtendedOwner','ModelLodResetOwner','ModelTimeResetOwner','ModelWheelResetOwner','ModelObjectGroupOwner','NativeStartupEffectsOwner','WorldPoolMatrixOwner','WorldCoverOwner','WorldLodRebaseOwner','WorldRemoveOwner','WorldAddOwner','WorldMembershipOwner','PoolUsageOwner','NestedPoolReadersOwner','PreparedGameBorrow','AnimationManager')) { 600000 } else { 120000 }
+    $compileDeadlineMs = if ($Scope -in @('CameraBasics','PlayerMoveAnimSetterOwner','ModelDynamicOwner','ObjectPropertiesExtendedOwner','ModelLodResetOwner','ModelTimeResetOwner','ModelWheelResetOwner','ModelObjectGroupOwner','NativeStartupEffectsOwner','WorldPoolMatrixOwner','WorldCoverOwner','WorldLodRebaseOwner','WorldRemoveOwner','WorldAddOwner','WorldMembershipOwner','PoolUsageOwner','NestedPoolReadersOwner','PreparedGameBorrow','AnimationManager')) { 600000 } else { 120000 }
     $record['compileDeadlineMs']=$compileDeadlineMs
     $record.compileRuns += RunBounded $compiler $arguments 'compile' $compileDeadlineMs
     if ($record.compileRuns[-1].exitCode -ne 0 -or $record.compileRuns[-1].timedOut) { throw 'Clock SDK/runtime fixture compilation failed.' }
@@ -3683,6 +3688,10 @@ namespace ClockPrivateHierarchyParentWriteFixture {
         if(-not $record.nativePlayerMoveAnimWorkloadReaderTested){throw 'Focused actual movement workload reader scope incomplete'}
         $record.productionNativeCallbackTested=$true
     } elseif($Scope -eq 'PlayerMoveAnimSetterOwner'){
+        $record['nativePlayerStateOwnerTested']=$text.Contains('Production local player ped and movement state checks completed')
+        $record['nativePlayerMovingListTested']=$text.Contains('Production local player moving list admission and allocation checks completed')
+        if (-not $record.nativePlayerMovingListTested) { throw 'Local player moving list checks incomplete' }
+        if (-not $record.nativePlayerStateOwnerTested) { throw 'Local player state owner checks incomplete' }
         $record.nativePlayerMoveAnimSetterActualRuntimeTested=$text.Contains('Production player move animation setter actual runtime completed')
         $record.nativePlayerMoveAnimSetterMatchedIntentTested=$text.Contains('Production player move animation setter matched intent completed')
         $record.nativePlayerMoveAnimSetterRefusalsTested=$text.Contains('Production player move animation setter refusals completed')
@@ -4072,6 +4081,8 @@ namespace ClockPrivateHierarchyParentWriteFixture {
         }
         $record.productionNativeCallbackTested=$true
     } elseif($Scope -eq 'CameraBasics'){
+        $record['nativeCameraObservationsTested']=$text.Contains('Production camera transition matrix and shake observation fixture completed')
+        if (-not $record.nativeCameraObservationsTested) { throw 'Camera transition, matrix and shake observation checks incomplete' }
         $record.nativeCameraBasicsActualSdkOwnerTested=$text.Contains('Production camera basics actual SDK owner fixture completed')
         $record.nativeCameraRestoreOriginalTested=$text.Contains('Production camera restore whole original reference effects fixture completed')
         $record.nativeCameraBasicsRefusalsTested=$text.Contains('Production camera basics current owner refusals fixture completed')

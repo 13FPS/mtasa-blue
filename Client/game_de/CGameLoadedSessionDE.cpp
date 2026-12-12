@@ -23,8 +23,9 @@ namespace mta::game_de
         class AdapterClient final : public CGameLoadedSessionDE
         {
         public:
-            explicit AdapterClient(const NativePresentationPolicyBorrow& source, CCVarsInterface& profileValue, HWND windowValue) noexcept
-                : CGameLoadedSessionDE(source, *source.core), profile(profileValue), window(windowValue)
+            explicit AdapterClient(const NativePresentationPolicyBorrow& source, CCVarsInterface& profileValue, HWND windowValue,
+                                   const GameClientFrameSinkV1& frames) noexcept
+                : CGameLoadedSessionDE(source, *source.core, frames), profile(profileValue), window(windowValue)
             {
             }
 
@@ -45,8 +46,8 @@ namespace mta::game_de
                     // Force both lazy model factories while the clock owner
                     // can still refuse publication. A numeric skin is not a
                     // substitute for a usable stock model wrapper.
-                    auto* sdk = Current();
-                    if (!sdk || !sdk->GetModelInfo(0) || !sdk->GetModelInfo(7))
+                    auto* sdk = dynamic_cast<CGameClientServicesDE*>(Current());
+                    if (!sdk || !sdk->HasRequiredClientManagers() || !sdk->GetModelInfo(0) || !sdk->GetModelInfo(7))
                         return ClockResult::NotInitialized;
                     return ClockResult::Ok;
                 }
@@ -137,11 +138,11 @@ namespace mta::game_de
         return products->RetireOnProducer();
     }
 
-    extern "C" Status BeginGameClientSessionV1(std::uint32_t version, IGameAdapter* adapter, const ClockServiceRequestV1* request, ClockServiceStateV1* output,
-                                               const NativePresentationPolicyBorrow* source) noexcept
+    static Status BeginClientSession(IGameAdapter* adapter, const ClockServiceRequestV1* request, ClockServiceStateV1* output,
+                                     const NativePresentationPolicyBorrow* source, GameClientFrameSinkV1 frames) noexcept
     {
-        if (version != SessionPreparationVersionV1 || !adapter || !request || !output || !source || source->adapter != adapter || !source->Complete() ||
-            source->producerThread != GetCurrentThreadId() || source->lifetime->revoked || source->lifetime->consumed)
+        if (!adapter || !request || !output || !source || source->adapter != adapter || !source->Complete() || source->producerThread != GetCurrentThreadId() ||
+            source->lifetime->revoked || source->lifetime->consumed)
             return Status::InvalidArgument;
         // A copied borrow must not redirect an engine callback to a different
         // module. The adapter registry checks its Core identity before Begin.
@@ -170,9 +171,25 @@ namespace mta::game_de
             return Status::Unsupported;
         }
 
-        std::unique_ptr<CGameSessionClientDE> client(new (std::nothrow) AdapterClient(*source, *profile, window));
+        std::unique_ptr<CGameSessionClientDE> client(new (std::nothrow) AdapterClient(*source, *profile, window, frames));
         if (!client)
             return Status::Unsupported;
         return StartGameClientSession(adapter, source->core, *request, *output, std::move(client));
+    }
+
+    extern "C" Status BeginGameClientSessionV1(std::uint32_t version, IGameAdapter* adapter, const ClockServiceRequestV1* request, ClockServiceStateV1* output,
+                                               const NativePresentationPolicyBorrow* source) noexcept
+    {
+        if (version != SessionPreparationVersionV1)
+            return Status::InvalidArgument;
+        return BeginClientSession(adapter, request, output, source, {});
+    }
+
+    extern "C" Status BeginGameClientSessionV2(std::uint32_t version, IGameAdapter* adapter, const ClockServiceRequestV1* request, ClockServiceStateV1* output,
+                                               const NativePresentationPolicyBorrow* source, const GameClientFrameSinkV1* frames) noexcept
+    {
+        if (version != ClientSessionVersionV2 || !frames || !frames->Complete())
+            return Status::InvalidArgument;
+        return BeginClientSession(adapter, request, output, source, *frames);
     }
 }

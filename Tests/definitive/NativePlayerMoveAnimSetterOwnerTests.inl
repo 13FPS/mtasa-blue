@@ -34,11 +34,60 @@ namespace PlayerMoveAnimSetterOwnerFixture
 {
     using namespace PlayerMoveAnimHookOwnerFixture;
     namespace Hook = ClockMoveAnimSetterOwnerTest;
+    void CheckMovingList(NativeGameTimingAccess& access, NativePedReferenceToken token, std::uintptr_t ped)
+    {
+        namespace List = NativePlayerMovingList;
+        auto* moving = dynamic_cast<NativePlayerMovingListAccess*>(&access);
+        auto  stale = token;
+        ++stale.version;
+        Check(moving && moving->AddReferencedPedToMovingList(stale) != ClockResult::Ok, "a stale token cannot enroll a player for moving updates");
+        {
+            NativePedPoseMutation placement;
+            Check(placement && moving->AddReferencedPedToMovingList(token) == ClockResult::Busy,
+                  "movement insertion cannot overlap another native ped placement");
+        }
+        {
+            Check(NativeStreamingCompletionContext::TryEnter(), "borrow streaming exclusion for the nested movement test");
+            NativeStreamingCompletionContext::Scope streaming;
+            Check(moving->AddReferencedPedToMovingList(token) == ClockResult::Busy, "streaming blocks concurrent moving-list changes");
+        }
+        // The owned image has no engine allocator. Exercise the exact native
+        // cursor order and expected links without executing any image bytes.
+        List::Graph::PedGraph links;
+        auto&                 nodes = links.pools[1];
+        auto&                 bank = nodes.native;
+        bank.states.resize(7500);
+        nodes.bytes.resize(7500 * 24);
+        bank.objects = reinterpret_cast<std::uintptr_t>(nodes.bytes.data());
+        bank.cursor = 7499;
+        links.moving = bank.objects;
+        std::size_t next{};
+        links.sectors = 1;
+        Check(List::PlanInsertion(links, next) == ClockResult::NotInitialized, "an exhausted double-node pool blocks original entry");
+        bank.states[1] = 0xff;
+        bank.free = 1;
+        links.sectors = 0;
+        Check(List::PlanInsertion(links, next) == ClockResult::NotInitialized, "detached players cannot leave orphan moving nodes");
+        links.sectors = 1;
+        links.flags = 0x40000;
+        Check(List::PlanInsertion(links, next) == ClockResult::Ok && next == List::NoInsertion, "native suppression branch consumes no allocation");
+        links.flags = 0;
+        Check(List::PlanInsertion(links, next) == ClockResult::Ok && next == 1, "the native allocator wraps and skips the occupied head");
+        List::ExpectInsertion(links, ped, next);
+        std::array<std::uintptr_t, 6> words{};
+        std::memcpy(words.data(), nodes.bytes.data(), sizeof(words));
+        Check(links.movingNode == bank.objects + 24 && links.moving == links.movingNode && bank.cursor == 1 && !bank.free && !bank.states[1] &&
+                  words[2] == links.movingNode && words[3] == ped && words[4] == bank.objects && !words[5],
+              "insertion requires the former head backlink, new item, next and null predecessor plus generation rollover");
+        Check(List::PlanInsertion(links, next) == ClockResult::Ok && next == List::NoInsertion, "an already linked player never consumes a second node");
+    }
+
     struct LateProbe
     {
         unsigned                         calls = 0, trigger = 0;
         WorldGroundOwnerFixture::Writes* writes = nullptr;
         std::uintptr_t                   rva = 0;
+        std::uintptr_t                   field = 0;
         std::size_t                      size = 0;
         DWORD                            protection = PAGE_READWRITE;
         std::array<unsigned char, 8>     bytes{};
@@ -48,8 +97,51 @@ namespace PlayerMoveAnimSetterOwnerFixture
     {
         const auto result = CheckApplicationTimingOwner();
         if (result == ClockResult::Ok && late && ++late->calls == late->trigger)
-            WorldGroundOwnerFixture::Writes::Apply(late->writes, late->rva, late->bytes.data(), late->size, late->protection);
+        {
+            if (late->field)
+                std::memcpy(reinterpret_cast<void*>(late->field), late->bytes.data(), late->size);
+            else
+                WorldGroundOwnerFixture::Writes::Apply(late->writes, late->rva, late->bytes.data(), late->size, late->protection);
+        }
         return result;
+    }
+    void CheckStateBookends(const NativePedReferenceToken& token, std::uintptr_t ped)
+    {
+        struct Local final : NativePlayerStateOwner
+        {
+            NativePlayerStateBinding BindPlayerState() noexcept override
+            {
+                auto binding = runtime.access.BindPlayerState();
+                binding.check = &LateAfterApplication;
+                return binding;
+            }
+        } local;
+        LateProbe probe;
+        late = &probe;
+        PedState::Enum state = PedState::PED_DIE;
+        const auto     initial = local.ReadPlayerPedState(token, state);
+        late = nullptr;
+        Check(initial == ClockResult::Ok && state == PedState::PED_IDLE && probe.calls, "observe the final native owner check for this player");
+        probe.trigger = probe.calls;
+        probe.calls = 0;
+        probe.field = ped + 0x5fc;
+        probe.size = 4;
+        probe.bytes[0] = 0x37;
+        late = &probe;
+        const auto changed = local.ReadPlayerPedState(token, state);
+        late = nullptr;
+        Store(ped + 0x5fc, std::uint32_t{1});
+        Check(changed == ClockResult::OwnerConflict && state == PedState::PED_IDLE, "a late state transition cannot publish an obsolete value");
+        probe.calls = 0;
+        probe.field = ped + 0x7e0;
+        probe.bytes[0] = 1;
+        late = &probe;
+        const auto replaced = local.WritePlayerPedState(token, PedState::PED_DEAD);
+        late = nullptr;
+        Store(ped + 0x7e0, std::uint32_t{0});
+        std::uint32_t raw{};
+        std::memcpy(&raw, reinterpret_cast<void*>(ped + 0x5fc), sizeof(raw));
+        Check(replaced == ClockResult::BindingChanged && raw == 1, "a late player selector change blocks the state store");
     }
     void Run(ClockImageFixture& fixture, unsigned scenario)
     {
@@ -169,6 +261,19 @@ namespace PlayerMoveAnimSetterOwnerFixture
             const auto& pin = Player::Code[i];
             apply(pin.rva, pin.bytes.data(), pin.size, PAGE_EXECUTE_READ);
         }
+        if (scenario == 0)
+        {
+            // The state service requires the selected local player, even if a
+            // different published actor would be eligible for a movement group.
+            for (const auto& pin : Player::Code)
+                apply(pin.rva, pin.bytes.data(), pin.size, PAGE_EXECUTE_READ);
+            for (const auto& pin : NativePlayerInfoExtraProfile::Code)
+                apply(pin.rva, pin.bytes.data(), pin.size, PAGE_EXECUTE_READ);
+            writes.Global(Player::PlayerIndexRva, std::uint8_t{0});
+            code(NativePlayerStateProfile::Code);
+            Store(ped + 0x5fc, std::uint32_t{1});
+            Store(ped + 0x600, std::uint32_t{7});
+        }
         writes.Global(Player::PlayerVtableRva + 0x50, fixture.image + Player::PlayerControlRva, PAGE_READONLY);
         writes.Global(NativeGameStateProfile::stateRva, std::uint32_t{9});
         writes.Global(NativeStartGameProfile::ThreadInitializedRva, static_cast<unsigned char>(1));
@@ -212,11 +317,14 @@ namespace PlayerMoveAnimSetterOwnerFixture
         Check(!service.BeginGameTiming(request, rejected, &WorldGroundOwnerFixture::Callback::Invoke, &callback) &&
                   rejected.failure == ClockResult::UnsupportedBuild && !rejected.modulePinned,
               "new scalar fixture preserves shipping executable refusal before hook admission");
-        ClockNumericAssociationIssuedTest::admittedImage = fixture.image;
-        const bool began = service.BeginGameTiming(request, admitted, &WorldGroundOwnerFixture::Callback::Invoke, &callback);
-        ClockNumericAssociationIssuedTest::admittedImage = 0;
-        Check(began && admitted.bound && runtime.frameHooked.load() && CheckBinding(), "new scalar uses actual public frame/timing admission");
-        const auto generation = admitted.generation;
+        const auto begin = [&]
+        {
+            ClockNumericAssociationIssuedTest::admittedImage = fixture.image;
+            const bool began = service.BeginGameTiming(request, admitted, &WorldGroundOwnerFixture::Callback::Invoke, &callback);
+            ClockNumericAssociationIssuedTest::admittedImage = 0;
+            Check(began && admitted.bound && runtime.frameHooked.load() && CheckBinding(), "new scalar uses actual public frame/timing admission");
+        };
+        begin();
         const auto pulse = [&](const char* label, std::function<void(NativeGameTimingAccess&)> action)
         {
             callback.action = [&, label, action = std::move(action)](NativeGameTimingAccess& access)
@@ -227,20 +335,101 @@ namespace PlayerMoveAnimSetterOwnerFixture
                 action(access);
                 std::printf("MoveAnim setter phase %s elapsed %llu ms\n", label, static_cast<unsigned long long>(GetTickCount64() - at));
             };
-            engine.Pulse(service, generation);
+            engine.Pulse(service, admitted.generation);
             callback.action = [](NativeGameTimingAccess&) {};
         };
-        NativePedReferenceToken token;
+        NativePedReferenceToken fixedToken;
         ClockResult             result = ClockResult::NotInitialized;
-        pulse("acquire", [&](NativeGameTimingAccess& access) { result = access.AcquirePedReference(1, token); });
-        Check(result == ClockResult::Ok && runtime.pedReferences.IsRetained(), "actual registered owner issues current player token");
-        const auto fixedToken = token;
-        pulse("hooks",
-              [&](NativeGameTimingAccess& access)
-              {
-                  Check(access.EnablePlayerMoveAnimHooks() == ClockResult::Ok && runtime.playerMoveAnimHooks.Ready(),
-                        "new setter borrows genuine two-site ownership through actual peer hold");
-              });
+        const auto              acquire = [&]
+        {
+            pulse("acquire", [&](NativeGameTimingAccess& access) { result = access.AcquirePedReference(1, fixedToken); });
+            Check(result == ClockResult::Ok && runtime.pedReferences.IsRetained() && fixedToken.ownerGeneration == admitted.generation,
+                  "actual registered owner issues current player token");
+        };
+        const auto enable = [&]
+        {
+            pulse("hooks",
+                  [&](NativeGameTimingAccess& access)
+                  {
+                      Check(access.EnablePlayerMoveAnimHooks() == ClockResult::Ok && runtime.playerMoveAnimHooks.Ready(),
+                            "new setter borrows genuine two-site ownership through actual peer hold");
+                  });
+        };
+        const auto release = [&]
+        {
+            pulse("release",
+                  [&](NativeGameTimingAccess& access)
+                  {
+                      Check(access.WithdrawPlayerMoveAnimOverride(fixedToken) == ClockResult::Ok && access.ReleasePedReference(fixedToken) == ClockResult::Ok,
+                            "healthy native scalar keeps normal explicit snapshot/reference retirement");
+                  });
+            bool ended = service.End();
+            if (!ended && !runtime.playerMoveAnimHooks.IsRetained())
+            {
+                engine.Pulse(service, admitted.generation, true);
+                ended = service.End();
+            }
+            Check(ended && !service.IsRetained() && !runtime.playerMoveAnimGroupWrite.IsRetained(),
+                  "acknowledged scalar needs no End rollback or retained module owner");
+        };
+        acquire();
+        if (scenario == 0)
+        {
+            PedState::Enum     current = PedState::PED_DIE;
+            PedMoveState::Enum move = PedMoveState::PEDMOVE_NONE;
+            Check(runtime.access.ReadPlayerPedState(fixedToken, current) != ClockResult::Ok && current == PedState::PED_DIE &&
+                      runtime.access.WritePlayerPedState(fixedToken, PedState::PED_DEAD) != ClockResult::Ok,
+                  "a retained token cannot lend the player state fields to the producer thread");
+            pulse("local-player-state",
+                  [&](NativeGameTimingAccess& access)
+                  {
+                      auto* states = dynamic_cast<NativePlayerStateAccess*>(&access);
+                      CheckStateBookends(fixedToken, ped);
+                      Check(states && states->ReadPlayerPedState(fixedToken, current) == ClockResult::Ok && current == PedState::PED_IDLE &&
+                                states->ReadPlayerMoveState(fixedToken, move) == ClockResult::Ok && move == PedMoveState::PEDMOVE_SPRINT,
+                            "registered player exposes independent idle and sprint DWORDs");
+                      Check(states->WritePlayerPedState(fixedToken, PedState::PED_DEAD) == ClockResult::Ok &&
+                                states->ReadPlayerPedState(fixedToken, current) == ClockResult::Ok && current == PedState::PED_DEAD,
+                            "the Deathmatch ped-state intent commits through the current player reference");
+                      std::array<std::uint32_t, 2> native{};
+                      std::memcpy(native.data(), pool.objects + 0x5fc, sizeof(native));
+                      Check(native[0] == 0x37 && native[1] == 7, "the native setter preserves the adjacent movement state");
+                      Check(states->WritePlayerPedState(fixedToken, PedState::PED_NUM_STATES) == ClockResult::InvalidArgument,
+                            "the end marker is never a native pedestrian state");
+                      auto stale = fixedToken;
+                      ++stale.version;
+                      Check(states->WritePlayerPedState(stale, PedState::PED_IDLE) != ClockResult::Ok &&
+                                states->ReadPlayerMoveState(stale, move) != ClockResult::Ok && move == PedMoveState::PEDMOVE_SPRINT,
+                            "stale player tokens preserve native state and do not publish output");
+                      publish(1);
+                      Check(states->WritePlayerPedState(fixedToken, PedState::PED_IDLE) != ClockResult::Ok,
+                            "a live registered ped cannot substitute for the selected local player");
+                      publish(0);
+                      for (const auto& pin : NativePlayerStateProfile::Code)
+                      {
+                          const auto changed = static_cast<unsigned char>(pin.bytes[0] ^ 1);
+                          apply(pin.rva, &changed, 1, PAGE_EXECUTE_READ);
+                          Check(states->WritePlayerPedState(fixedToken, PedState::PED_IDLE) == ClockResult::BindingChanged,
+                                "both constructor and control consumers qualify the state store");
+                          apply(pin.rva, pin.bytes, pin.size, PAGE_EXECUTE_READ);
+                      }
+                      Store(ped + 0x600, std::uint32_t{8});
+                      Check(states->ReadPlayerMoveState(fixedToken, move) == ClockResult::BindingChanged && move == PedMoveState::PEDMOVE_SPRINT,
+                            "an invalid movement state never escapes as an SDK enum");
+                      Store(ped + 0x600, std::uint32_t{1});
+                      Check(states->ReadPlayerPedState(fixedToken, current) == ClockResult::Ok && current == PedState::PED_DEAD && !runtime.stopping.load(),
+                            "all preflight refusals preserve the accepted native state and the active owner");
+                      Store(ped + 0x5fc, std::uint32_t{0xffffffff});
+                      Check(states->ReadPlayerPedState(fixedToken, current) == ClockResult::BindingChanged && current == PedState::PED_DEAD &&
+                                states->WritePlayerPedState(fixedToken, PedState::PED_IDLE) == ClockResult::BindingChanged,
+                            "malformed native state is neither published nor silently repaired");
+                      Store(ped + 0x5fc, std::uint32_t{1});
+                  });
+            std::printf("Production local player ped and movement state checks completed\n");
+            pulse("local-player-moving-list", [&](NativeGameTimingAccess& access) { CheckMovingList(access, fixedToken, ped); });
+            std::printf("Production local player moving list admission and allocation checks completed\n");
+        }
+        enable();
         pulse("unpublished",
               [&](NativeGameTimingAccess& access)
               {
@@ -302,7 +491,8 @@ namespace PlayerMoveAnimSetterOwnerFixture
                       auto* groups = dynamic_cast<NativeAnimationAssociationGroupAccess*>(&access);
                       Check(groups != nullptr, "actual Runtime exposes its existing group endpoint");
                       NativeAnimationAssociationGroupReferenceToken group;
-                      Check(groups->ResolveAnimationAssociationGroup(generation, 55, group) == ClockResult::Ok, "resolve real current group for null fact");
+                      Check(groups->ResolveAnimationAssociationGroup(admitted.generation, 55, group) == ClockResult::Ok,
+                            "resolve real current group for null fact");
                       bool present = false;
                       Check(groups->ReadAnimationAssociationGroupChildArrayPresent(group, present) == ClockResult::Ok && present,
                             "genuine nonnull child-array parent fact is explicit");
@@ -350,6 +540,18 @@ namespace PlayerMoveAnimSetterOwnerFixture
             std::printf("Production player move animation setter refusals completed\n");
             for (const std::int32_t selector : {0, 1})
             {
+                // The two complete original calls and the refusal cases can
+                // outlast one public service lifetime on a busy test machine.
+                // Retire everything explicitly and issue a fresh token.
+                if (selector)
+                {
+                    release();
+                    const auto previous = admitted.generation;
+                    begin();
+                    Check(admitted.generation != previous, "a second player selection requires a new owner after End");
+                    acquire();
+                    enable();
+                }
                 const auto desired = selector ? 56 : 55;
                 publish(selector);
                 pulse("publish-current-player",
@@ -436,22 +638,7 @@ namespace PlayerMoveAnimSetterOwnerFixture
         }
         Hook::mode = 0;
         if (scenario == 0)
-        {
-            pulse("release",
-                  [&](NativeGameTimingAccess& access)
-                  {
-                      Check(access.WithdrawPlayerMoveAnimOverride(fixedToken) == ClockResult::Ok && access.ReleasePedReference(fixedToken) == ClockResult::Ok,
-                            "healthy native scalar keeps normal explicit snapshot/reference retirement");
-                  });
-            bool ended = service.End();
-            if (!ended && !runtime.playerMoveAnimHooks.IsRetained())
-            {
-                engine.Pulse(service, generation, true);
-                ended = service.End();
-            }
-            Check(ended && !service.IsRetained() && !runtime.playerMoveAnimGroupWrite.IsRetained(),
-                  "acknowledged scalar needs no End rollback or retained module owner");
-        }
+            release();
         engine.Stop();
         ClockReaderTestHost::image = previousImage;
         ClockPedReferenceOwnerTest::image = previousReferenceImage;

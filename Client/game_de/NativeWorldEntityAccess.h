@@ -54,13 +54,31 @@ namespace mta::game_de
         ~NativeWorldIdentityAccess() = default;
     };
 
-    // Identity alone does not grant permission to mutate world linkage.
-    class NativeWorldEntityAccess : public NativeWorldIdentityAccess
+    // A type-specific owner can qualify membership without claiming general
+    // world coverage. Identity lookups for camera/audio need no list census.
+    class NativeWorldMembershipAccess
     {
     public:
+        virtual ClockResult ObserveWorldMembership(std::uint64_t generation, CEntity* wrapper, CEntitySAInterface* native,
+                                                   NativeWorldObservation& output) noexcept = 0;
         // Recheck identity AND old membership at the point of mutation. A bare
         // building/dummy slot number cannot authorize general entity writes.
         virtual ClockResult ChangeWorldMembership(const NativeWorldObservation& expected, NativeWorldMembership target, eDebugCaller caller) noexcept = 0;
+
+    protected:
+        ~NativeWorldMembershipAccess() = default;
+    };
+
+    // The full service supplies both identity and membership for general
+    // entities. Only that service satisfies the client preparation check.
+    class NativeWorldEntityAccess : public NativeWorldIdentityAccess, public NativeWorldMembershipAccess
+    {
+    public:
+        ClockResult ObserveWorldMembership(std::uint64_t generation, CEntity* wrapper, CEntitySAInterface* native,
+                                           NativeWorldObservation& output) noexcept override
+        {
+            return ObserveWorldEntity(generation, wrapper, native, output);
+        }
 
     protected:
         ~NativeWorldEntityAccess() = default;

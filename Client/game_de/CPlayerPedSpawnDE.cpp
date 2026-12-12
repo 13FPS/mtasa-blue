@@ -76,13 +76,6 @@ namespace mta::game_de
             return op.access->ReadPlayerContact(op.token, address);
         }
 
-        PedState::Enum State() const
-        {
-            PedState::Enum state{};
-            Check(access->ReadPlayerPedState(token, state), "GetPedState");
-            return state;
-        }
-
         PlayerFootprints Footprints() const
         {
             PlayerFootprints value;
@@ -171,22 +164,30 @@ namespace mta::game_de
 
     PedMoveState::Enum CPlayerPedCompositionDE::GetMoveState() const
     {
-        SpawnOperation     op(*this);
+        PlayerOperation    op(*this);
+        auto&              access = op.Access<NativePlayerStateAccess>();
         PedMoveState::Enum state{};
-        op.Check(op.access->ReadPlayerMoveState(op.token, state), "GetMoveState");
+        op.Check(access.ReadPlayerMoveState(op.token, state), "GetMoveState");
         return state;
     }
 
     PedState::Enum CPlayerPedCompositionDE::GetPedState() const
     {
-        return SpawnOperation(*this).State();
+        PlayerOperation op(*this);
+        auto&           access = op.Access<NativePlayerStateAccess>();
+        PedState::Enum  state{};
+        op.Check(access.ReadPlayerPedState(op.token, state), "GetPedState");
+        return state;
     }
 
     void CPlayerPedCompositionDE::SetPedState(PedState::Enum state)
     {
-        SpawnOperation op(*this);
-        op.Check(op.access->WritePlayerPedState(op.token, state), "SetPedState");
-        if (op.State() != state)
+        PlayerOperation op(*this);
+        auto&           access = op.Access<NativePlayerStateAccess>();
+        op.Check(access.WritePlayerPedState(op.token, state), "SetPedState");
+        PedState::Enum applied{};
+        op.Check(access.ReadPlayerPedState(op.token, applied), "SetPedState readback");
+        if (applied != state)
             RequireSpawnResult(ClockResult::WriteFailure, "pedestrian state readback");
     }
 

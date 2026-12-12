@@ -6,6 +6,146 @@
 #include "NativeWorldMembershipFixture.h"
 namespace NativeWorldMembershipFixture
 {
+    inline unsigned stops = 0;
+    inline void     StopPedChange(mta::game_de::ClockResult) noexcept
+    {
+        ++stops;
+    }
+
+    template <class Check>
+    void RunPed(State& state, M::CheckOwner owner, Check check)
+    {
+        namespace D = mta::game_de::WorldPedDetail;
+        namespace Ped = mta::game_de::NativePedPoolProfile;
+        namespace T = mta::game_de::NativePedTeleportProfile;
+        using mta::game_de::ClockResult;
+        using Membership = mta::game_de::NativeWorldMembership;
+        state.Reset();
+        W::Pool peds{static_cast<std::int32_t>(Ped::NativeCapacity), Ped::ObjectStride}, entries{T::EntryCapacity, T::EntryStride};
+        check(peds.Ready() && entries.Ready(), "ped membership uses independent entry and ped allocations");
+        peds.flags[0] = 1;
+        mta::game_de::NativePedPoolReader::Value ped{};
+        ped.pool = peds.Address();
+        ped.flags = reinterpret_cast<std::uintptr_t>(peds.flags);
+        ped.nativePed = ped.objects = peds.Row(0);
+        ped.capacity = peds.capacity;
+        ped.handle = ped.generation = 1;
+        state.Global(T::EntryRootRva, entries.Address());
+        const auto image = state.image;
+        const auto head = T::SectorGridRva + T::PedHeadOffset;
+        const auto attach = [&]
+        {
+            entries.flags[0] = 1;
+            W::Put(entries.Row(0), 0, image + head);
+            W::Put(entries.Row(0), 8, state.doubles.Row(0));
+            W::Put(entries.Row(0), 0x10, image + T::SectorGridRva);
+            W::Put(ped.nativePed, T::WorldEntryOffset, entries.Row(0));
+            W::Put(ped.nativePed, T::MovingNodeOffset, state.doubles.Row(1));
+            state.Node(1, 0, ped.nativePed);
+            state.Node(1, 1, ped.nativePed);
+            state.Global(head, state.doubles.Row(0));
+            state.Global(T::MovingHeadRva, state.doubles.Row(1));
+        };
+        const auto detach = [&]
+        {
+            entries.flags[0] |= 0x80;
+            W::Put(ped.nativePed, T::WorldEntryOffset, std::uintptr_t{0});
+            W::Put(ped.nativePed, T::MovingNodeOffset, std::uintptr_t{0});
+            state.Global(head, std::uintptr_t{0});
+            state.Global(T::MovingHeadRva, std::uintptr_t{0});
+            state.doubles.flags[0] |= 0x80;
+            state.doubles.flags[1] |= 0x80;
+        };
+        const auto capture = [&](D::Snapshot& snapshot)
+        {
+            snapshot.pose.transform.ped = ped;
+            return M::CapturePedGraph(image, ped, snapshot.links);
+        };
+        D::Snapshot before;
+        check(capture(before) == ClockResult::Ok && before.Membership() == Membership::Detached && M::SealPedGraph(image, ped, before.links),
+              "complete absence of both local and global links establishes detachment");
+        attach();
+        check(!M::SealPedGraph(image, ped, before.links) && capture(before) == ClockResult::Ok && before.Membership() == Membership::Attached &&
+                  before.links.sectors == 1 && before.links.movingNode == state.doubles.Row(1) && M::SealPedGraph(image, ped, before.links),
+              "the complete sector graph and moving list agree with a single native ped");
+        const auto refuse = [&](const char* reason)
+        { check(capture(before) == ClockResult::BindingChanged && before.links.sectors == 1 && before.links.movingNode == state.doubles.Row(1), reason); };
+        W::Put(ped.nativePed, T::WorldEntryOffset, std::uintptr_t{0});
+        W::Put(ped.nativePed, T::MovingNodeOffset, std::uintptr_t{0});
+        refuse("a globally linked ped with severed local roots cannot be inserted again");
+        attach();
+        state.Global(head, std::uintptr_t{0});
+        refuse("an unreachable local sector entry cannot authorize removal");
+        attach();
+        W::Put(entries.Row(0), 8, state.doubles.Row(1));
+        refuse("a moving-list node cannot stand in for the selected sector node");
+        attach();
+        W::Put(entries.Row(0), 0x20, entries.Row(0));
+        refuse("a repeated entry cannot consume the same native node twice");
+        W::Put(entries.Row(0), 0x20, std::uintptr_t{0});
+        state.Node(0, 0, ped.nativePed);
+        state.Global(P::NormalRva, state.singles.Row(0));
+        refuse("unexpected ped linkage into a building head refuses the write");
+        state.Global(P::NormalRva, std::uintptr_t{0});
+        entries.flags[0] |= 0x80;
+        refuse("a free entry slot cannot authorize unlinking an occupied sector node");
+        attach();
+
+        // Run the production dispatch and acknowledgement over the owned
+        // graphs. Only the engine call, registry recheck and bounds producer
+        // are supplied by this fixture. No executable image is entered.
+        const D::Binding binding{image, owner, &StopPedChange};
+        stops = 0;
+        unsigned    calls = 0;
+        bool        accept = true, effect = true;
+        ClockResult returned = ClockResult::Ok;
+        const auto  validate = [&](const D::Snapshot& snapshot)
+        { return accept && M::SealPedGraph(image, ped, snapshot.links) ? ClockResult::Ok : ClockResult::BindingChanged; };
+        const auto prepare = [](D::Binding, const D::Snapshot& snapshot, D::Plan& plan)
+        {
+            // The chosen cell is (64,64), which aliases to repeat cell (0,0).
+            return plan.Require({215.0f, 220.0f, 220.0f, 215.0f}, snapshot.links);
+        };
+        const auto invoke = [&](D::Entry selected, void* receiver)
+        {
+            ++calls;
+            const auto rva = reinterpret_cast<std::uintptr_t>(selected) - image;
+            check(reinterpret_cast<std::uintptr_t>(receiver) == ped.nativePed && (rva == D::O::AddRva || rva == D::O::RemoveRva),
+                  "the membership call selects the verified entry and exact ped");
+            if (effect)
+            {
+                if (rva == D::O::AddRva)
+                    attach();
+                else
+                    detach();
+            }
+            return returned;
+        };
+        const auto change = [&](Membership from, Membership to)
+        {
+            check(capture(before) == ClockResult::Ok, "a fresh native graph is observed before a membership transition");
+            return D::Change(binding, from, to, before, validate, prepare, invoke, capture);
+        };
+        const auto remove = [&] { return change(Membership::Attached, Membership::Detached); };
+        const auto add = [&] { return change(Membership::Detached, Membership::Attached); };
+        check(add() == ClockResult::BindingChanged && !calls && !stops, "an outdated detached observation never causes duplicate insertion");
+        accept = false;
+        check(remove() == ClockResult::BindingChanged && !calls && !stops, "lost registration at the last fence refuses without entering or stopping");
+        accept = true;
+        check(remove() == ClockResult::Ok && calls == 1 && !stops, "one native removal confirms fresh detachment without rereading retired links");
+        std::memset(entries.flags, 0, T::EntryCapacity);
+        check(add() == ClockResult::NotInitialized && calls == 1 && !stops, "no native entry is attempted if the fixed entry pool is exhausted");
+        entries.Reset();
+        check(add() == ClockResult::Ok && calls == 2 && !stops, "insertion confirms the predicted repeat cell and moving node");
+        effect = false;
+        check(remove() == ClockResult::BindingChanged && calls == 3 && stops == 1, "an unconfirmed native return stops its owner without replay");
+        effect = true;
+        returned = ClockResult::OriginalException;
+        check(remove() == ClockResult::OriginalException && calls == 4 && stops == 2 && capture(before) == ClockResult::Ok &&
+                  before.Membership() == Membership::Detached,
+              "a failed entered removal keeps its actual effect and never invokes compensating insertion");
+    }
+
     // The existing host supplies its real current Runtime owner callbacks and
     // world/heap source graph. No final-original double or native call is used.
     // Image writes below are owned fixture setup/corruption only.
@@ -100,5 +240,6 @@ namespace NativeWorldMembershipFixture
               "missing current owner refuses without publishing a report");
         check(M::Capture(image, 0, state.kind, 0, owner, afterApplication, output) == ClockResult::InvalidArgument && output.generation == 0xfedcba,
               "an absent owner generation is not an admitted observation");
+        RunPed(state, owner, check);
     }
 }

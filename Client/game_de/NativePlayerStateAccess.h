@@ -1,0 +1,26 @@
+/****************************************************************************
+ * PROJECT: Multi Theft Auto
+ * LICENSE: See LICENSE in the repository root
+ * PURPOSE: Access the selected player's independent state and locomotion fields
+ ****************************************************************************/
+#pragma once
+#include "NativePedReferenceToken.h"
+#include <game/CGameClockService.h>
+#include <enums/PedMoveState.h>
+#include <enums/PedState.h>
+
+namespace mta::game_de
+{
+    // The local state fields are useful before the owner can also perform
+    // resurrection, replace a skin and run the complete initial task reset.
+    class NativePlayerStateAccess
+    {
+    public:
+        virtual ClockResult ReadPlayerMoveState(const NativePedReferenceToken&, PedMoveState::Enum&) noexcept = 0;
+        virtual ClockResult ReadPlayerPedState(const NativePedReferenceToken&, PedState::Enum&) noexcept = 0;
+        virtual ClockResult WritePlayerPedState(const NativePedReferenceToken&, PedState::Enum) noexcept = 0;
+
+    protected:
+        ~NativePlayerStateAccess() = default;
+    };
+}

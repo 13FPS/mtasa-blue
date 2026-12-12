@@ -44,6 +44,7 @@
             Check(Refused([&] { (void)sdk.GetPointLights(); }), "missing GetPointLights");
             Check(Refused([&] { (void)sdk.GetBuildingRemoval(); }), "missing GetBuildingRemoval");
             Check(!sdk.GetRenderer(), "missing GetRenderer");
+            Check(!client.HasRequiredClientManagers(), "a game without managers was ready for Core");
             Check(!sdk.GetVehicleAudioSettingsManager(), "missing GetVehicleAudioSettingsManager");
             Check(Refused([&] { client.RequireResetReady(); }) && owner.maintenance.empty(), "reset started without required managers");
             Check(Refused([&] { sdk.DisableVSync(); }), "presentation succeeded without Core");
@@ -60,6 +61,7 @@
             Check(Refused([&] { client.BindClientManagers(directory); }), "wrong generation borrowed manager directory");
             --directory.generation;
             client.BindClientManagers(directory);
+            Check(!client.HasRequiredClientManagers(), "a partial directory could publish a retail game");
             directory.renderer.reset();
             directory.visibilityPlugins.reset();
             Check(!renderer.expired() && sdk.GetRenderer() == renderer.lock().get() && sdk.GetVisibilityPlugins() == visibility,

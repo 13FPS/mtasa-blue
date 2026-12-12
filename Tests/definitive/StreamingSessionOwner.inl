@@ -23,7 +23,14 @@ ClockResult CheckStream(std::uint64_t generation) const noexcept
 ClockResult ReadStreamingDirectory(std::uint64_t generation, std::shared_ptr<const NativeStreamingDirectory>& directory) noexcept override
 {
     if (!skipStreamObservation)
+    {
+        if (streamDirectory && streamArchive.id != INVALID_ARCHIVE_ID && streamDirectory->archives[streamArchive.id] != streamArchive.version)
+        {
+            streamDirectory = std::make_shared<NativeStreamingDirectory>(*streamDirectory);
+            streamDirectory->archives[streamArchive.id] = streamArchive.version;
+        }
         directory = streamDirectory;
+    }
     return CheckStream(generation);
 }
 ClockResult RelinkStreamingModel(const NativeStreamingDirectory& expected, const NativeStreamingLink& link) noexcept override
@@ -31,7 +38,8 @@ ClockResult RelinkStreamingModel(const NativeStreamingDirectory& expected, const
     ++streamRelinks;
     if (streamRelinks == failBeforeLink)
         return ClockResult::WriteFailure;
-    if (&expected != streamDirectory.get() || expected.generation != current.generation)
+    if (&expected != streamDirectory.get() || expected.generation != current.generation ||
+        (streamArchive.id != INVALID_ARCHIVE_ID && expected.archives[streamArchive.id] != streamArchive.version))
         return ClockResult::BindingChanged;
     if (streamResult != ClockResult::Ok || skipStreamCommit)
         return streamResult;
@@ -85,7 +93,14 @@ ClockResult CloseStreamingArchive(std::uint64_t generation, NativeStreamingArchi
         return ClockResult::OwnerConflict;
     const auto status = CheckStream(generation);
     if (status == ClockResult::Ok)
+    {
+        if (streamDirectory)
+        {
+            streamDirectory = std::make_shared<NativeStreamingDirectory>(*streamDirectory);
+            streamDirectory->archives[expected.id].reset();
+        }
         streamArchive = {};
+    }
     return status;
 }
 ClockResult ReadStreamingBufferBlocks(std::uint64_t generation, std::optional<std::uint32_t>& blocks) noexcept override

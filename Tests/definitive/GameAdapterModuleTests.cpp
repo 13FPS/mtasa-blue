@@ -1066,6 +1066,19 @@ namespace
         resolve(api.retire, "RetireGamePresentationClientV1");
         resolve(api.read, "ReadGamePresentationPolicyV1");
         resolve(api.end, "EndGamePresentationPolicyV1");
+        GameClientFrameSinkV1 sink;
+        sink.context = &state;
+        const auto startFrames = [&](std::uint32_t version, const GameClientFrameSinkV1* descriptor)
+        { return BeginGameClientSessionV2(version, adapter.value, &request, &state, &presenter, descriptor); };
+        Check(startFrames(2, nullptr) == Status::InvalidArgument && startFrames(2, &sink) == Status::InvalidArgument,
+              "a missing client frame callback was accepted");
+        sink.onFrame = [](void*, CGame&, std::uint64_t, std::uint64_t) noexcept -> ClockResult { std::abort(); };
+        sink.reserved[1] = 1;
+        Check(startFrames(2, &sink) == Status::InvalidArgument, "reserved client frame options were accepted");
+        sink.reserved[1] = 0;
+        Check(startFrames(1, &sink) == Status::InvalidArgument && startFrames(2, &sink) == Status::NotInitialized && !state.generation &&
+                  !presenter.lifetime->consumed && !adapter.value->GetGameInterface(),
+              "an unsupported or uninstalled client frame sink acquired an owner");
         Check(presenter.Complete() && BeginGameClientSessionV1(1, adapter.value, &request, &state, &presenter) == Status::NotInitialized && !state.generation &&
                   !presenter.lifetime->consumed && !adapter.value->GetGameInterface(),
               "an uninstalled presentation generation admitted a game");

@@ -13,6 +13,16 @@ qualified native providers for the session, its managers and the player.
 The production timing owner does not yet supply those providers. Connecting
 the x64 network module alone cannot enable gameplay.
 
+Core can opt into engine work with `BeginNativeClientFrames`. It requires
+the V2 loaded session export and a current presentation lease. V1 callers
+continue to observe preparation or claim presentation without a frame sink.
+Once the engine confirms publication, a producer pulse requests one client
+callback. Repeated pulses coalesce. The callback receives the session's
+`CGame` on the engine thread and can use it synchronously. A failed callback,
+changed actor or changed stock model closes publication. Keep the callback
+and its context alive through native clock retirement, even if Begin returns
+a cleanup token on failure.
+
 `CGameClientPresentationDE` asks the lifecycle owner to prepare the session's
 26 typed manager entries, then binds its own world and animation manager.
 Core's presentation lease is consumed only after those checks succeed.
@@ -113,6 +123,11 @@ The player can report stable contact even when the object lacks a registered
 wrapper. A contact entity lookup requires a registered ped. The standing
 transition and movement state are independent of contact. Unfreezing keeps
 friction disabled at the static mass threshold.
+The timing owner reads movement and ped state for a registered local player
+and can change ped state. Its moving-list and world membership operations
+check the actor, pool allocation and sector links before and after the
+native call. These paths cover registered peds only. Other entity kinds and
+the rest of each player service still require their own native owners.
 The retail owner must implement `NativePlayerSpawnAccess`,
 `NativePlayerMotionAccess`, `NativePlayerPoseAccess` and
 `NativePlayerInteractionAccess` for the same retained player token.
@@ -148,8 +163,9 @@ are in the [DE audio instructions](../definitive/README.md#sound-effects-and-rad
 FOV or matrix query. A DE session camera must supply a `CameraTransitionSource`
 that captures state, FOV, world position, look-at target and up direction from
 the same camera update and reports unavailable samples explicitly. The enclosing
-session must keep this source alive as long as the camera. The retail camera
-source and world-sound playback source still need implementation.
+session must keep this source alive as long as the camera. The native timing
+owner reads the transition, camera matrix and shake force during its engine
+callback. Camera mutations and world-sound playback still need full providers.
 
 Deathmatch queries the optional `CCameraTransitionFOV` interface to read a DE
 transition's activity and field of view from one update. An inactive transition

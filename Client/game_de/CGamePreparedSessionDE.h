@@ -51,6 +51,7 @@ namespace mta::game_de
                 {
                     candidate = nullptr;
                     presenterBound = false;
+                    frameRequested = false;
                     selected = {};
                     client.reset();
                     graph.reset();
@@ -75,6 +76,7 @@ namespace mta::game_de
     private:
         ClockResult                          Update(NativeGameTimingAccess&, CClockDE&, std::uint64_t) noexcept;
         void                                  UpdateClient(CClockDE&) noexcept;
+        ClockResult                           DispatchClientFrame(CLocalPlayerSelectionDE::Reader&) noexcept;
         void                                  Revoke(ClockResult reason) noexcept;
         mutable SRWLOCK                       lock = SRWLOCK_INIT;
         std::atomic<bool>                    closing{false};
@@ -89,6 +91,7 @@ namespace mta::game_de
         DWORD                                 producerThread = 0;
         CGame*                                candidate = nullptr;
         bool                                  presenterBound = false;
+        bool                                  frameRequested = false;
         CGame*                                published = nullptr;
         CLocalPlayerSelectionDE::Observation  selected{};
     };

@@ -6,6 +6,7 @@
 #pragma once
 #include "NativeWorldAddBudgetMemory.h"
 #include "NativeWorldMembershipProfile.h"
+#include "NativePedPoolReader.h"
 #include <array>
 #include <vector>
 namespace mta::game_de::NativeWorldMembershipMemory
@@ -34,14 +35,8 @@ namespace mta::game_de::NativeWorldMembershipMemory
         Group          group = Group::NormalBuilding;
         unsigned char  generation = 0;
     };
-    struct Value
+    struct Graph
     {
-        NativeStreamingCompletionContext::Value world;
-        NativeModelReferenceHeap::Value         heap;
-        NativeWorldPoolMatrixMemory::Entity     entity;
-        // Supplied by the same current owner whose callbacks fence the borrow;
-        // this plain identity is not an independently issued generation lease.
-        std::uint64_t generation = 0;
         // The same fixed native allocations also serve IPL/Cover. Unreachable
         // occupied nodes remain opaque; this is no external-reference census.
         std::array<Pool, 2>         pools;
@@ -50,6 +45,27 @@ namespace mta::game_de::NativeWorldMembershipMemory
         std::array<std::size_t, 7>  counts{};
         std::vector<Occurrence>     occurrences;
     };
+    struct Value : Graph
+    {
+        NativeStreamingCompletionContext::Value world;
+        NativeModelReferenceHeap::Value         heap;
+        NativeWorldPoolMatrixMemory::Entity     entity;
+        // Supplied by the same current owner whose callbacks fence the borrow;
+        // this plain identity is not an independently issued generation lease.
+        std::uint64_t generation = 0;
+    };
+    struct PedGraph : Graph
+    {
+        Pool           entries;
+        std::uintptr_t first = 0, movingNode = 0;
+        std::uint32_t  flags = 0;
+        std::size_t    sectors = 0;
+    };
+    // The pose owner separately fences the ped allocation, actor and every
+    // local entry. Require a bijection with the complete graph as well, so a
+    // severed local list cannot make an attached ped look safe to insert.
+    ClockResult CapturePedGraph(std::uintptr_t image, const NativePedPoolReader::Value&, PedGraph&);
+    bool        SealPedGraph(std::uintptr_t image, const NativePedPoolReader::Value&, const PedGraph&) noexcept;
     bool Profile(std::uintptr_t image) noexcept;
     // Only an Ok result with no occurrences proves absence from these complete
     // world head graphs in this owner callback. It grants no write/free/release,

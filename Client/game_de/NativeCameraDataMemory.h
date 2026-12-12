@@ -1,14 +1,17 @@
 /****************************************************************************
  * PROJECT: Multi Theft Auto
  * LICENSE: See LICENSE in the repository root
- * PURPOSE: Observe native camera scalar bits through the existing owner
+ * PURPOSE: Observe native camera data through the existing owner
  ****************************************************************************/
 #pragma once
 #include <game/CGameClockService.h>
 #include "NativeCameraRowBorrow.h"
 #include "NativeCameraDataProfile.h"
 #include "NativeStreamingCompletionContext.h"
+#include "CameraTransitionSource.h"
 #include <cstdint>
+#include <optional>
+class CMatrix;
 class CVector;
 namespace mta::game_de::NativeCameraDataMemory
 {
@@ -42,4 +45,7 @@ namespace mta::game_de::NativeCameraDataMemory
     ClockResult ReadDirection(std::uintptr_t image, std::uint32_t row, CheckOwner owner, std::uint32_t& horizontal, std::uint32_t& vertical) noexcept;
     ClockResult ReadActive(std::uintptr_t image, CheckOwner owner, std::uint8_t& output) noexcept;
     ClockResult ReadFov(std::uintptr_t image, std::uint32_t logicalRow, CheckOwner owner, std::uint32_t& rawBits) noexcept;
+    ClockResult ReadTransition(std::uintptr_t image, CheckOwner owner, CameraTransitionSample& output) noexcept;
+    ClockResult ReadMatrix(std::uintptr_t image, CheckOwner owner, CMatrix& output, bool& published) noexcept;
+    ClockResult ReadShakeForce(std::uintptr_t image, CheckOwner owner, std::optional<float>& output) noexcept;
 }

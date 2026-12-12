@@ -281,11 +281,12 @@ struct CClientCamera
     CClientPed*    m_pFocusedPlayer = nullptr;
     CClientEntity* m_pFocusedEntity = nullptr;
     CClientEntity* m_pFocusedGameEntity = nullptr;
+    std::uint64_t  m_focusRevision{};
     void           SetFocus(CClientPed*, eCamMode) { std::abort(); }
     eCamMode       m_focusMode = MODE_NONE;
     bool           m_smoothFocusTransition = false;
     void           SetEntityFocus(CClientEntity*, eCamMode, bool) { std::abort(); }
-    void           SetCenterOfWorldCached(CVector* position, float)
+    void           SetCenterOfWorldCached(const CVector* position, float)
     {
         if (position)
             std::abort();

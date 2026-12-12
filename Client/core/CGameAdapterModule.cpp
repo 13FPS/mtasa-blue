@@ -168,10 +168,13 @@ bool CGameAdapterModule::Start(CCoreInterface* owner, const std::wstring& absolu
     }
     resolveClock(m_sessionPreparationBegin, "BeginGameSessionPreparationV1");
     resolveClock(m_clientSessionBegin, "BeginGameClientSessionV1");
+    resolveClock(m_clientFramesBegin, "BeginGameClientSessionV2");
     resolveClock(m_sessionPreparationRead, "ReadGameSessionPreparationV1");
     if (!m_sessionPreparationBegin || !m_sessionPreparationRead || !m_clockRenew || !m_clockRead || !m_clockEnd)
     {
         m_sessionPreparationBegin = nullptr;
+        m_clientSessionBegin = nullptr;
+        m_clientFramesBegin = nullptr;
         m_sessionPreparationRead = nullptr;
     }
     resolveClock(m_gameTimeRead, "ReadGameTimeStateV1");
@@ -966,7 +969,15 @@ bool CGameAdapterModule::BeginNativeSessionPreparation(const mta::game_de::Clock
     return BeginPreparation(request, state, true);
 }
 
-bool CGameAdapterModule::BeginPreparation(const mta::game_de::ClockServiceRequestV1& request, mta::game_de::ClockServiceStateV1& state, bool loadedSession)
+bool CGameAdapterModule::BeginNativeClientFrames(const mta::game_de::ClockServiceRequestV1& request, mta::game_de::ClockServiceStateV1& state,
+                                                 const mta::game_de::GameClientFrameSinkV1& frames)
+{
+    const auto copy = frames;
+    return BeginPreparation(request, state, true, &copy);
+}
+
+bool CGameAdapterModule::BeginPreparation(const mta::game_de::ClockServiceRequestV1& request, mta::game_de::ClockServiceStateV1& state, bool loadedSession,
+                                          const mta::game_de::GameClientFrameSinkV1* frames)
 {
     using namespace mta::game_de;
     const auto* operation = loadedSession ? "BeginNativeSessionPreparation" : "BeginNativeConstructorPreparation";
@@ -1005,7 +1016,15 @@ bool CGameAdapterModule::BeginPreparation(const mta::game_de::ClockServiceReques
     // Obtain the one producer lease before clock admission. A session
     // without an installed presenter remains observation-only.
     NativePresentationPolicyBorrow presentation;
-    const bool                     client = loadedSession && m_clientSessionBegin && BorrowPresentationPolicy(presentation);
+    const bool                     client =
+        loadedSession && (frames ? m_clientFramesBegin && frames->Complete() : m_clientSessionBegin != nullptr) && BorrowPresentationPolicy(presentation);
+    // A caller supplying a frame consumer depends on actual engine dispatch.
+    // Never silently downgrade that request to an observation-only owner.
+    if (frames && !client)
+    {
+        SetError("Client frames require a complete V2 adapter, callback and current presentation provider");
+        return false;
+    }
     // Admission can fail after native hook ownership. Preserve the returned
     // cleanup token even on failure; no preparation retry precedes retirement.
     m_clockAttemptPending = true;
@@ -1013,8 +1032,13 @@ bool CGameAdapterModule::BeginPreparation(const mta::game_de::ClockServiceReques
     auto& generation = loadedSession ? m_sessionPreparationGeneration : m_constructorPreparationGeneration;
     generation = 0;
     ClockServiceStateV1 next;
-    const auto          status = client ? m_clientSessionBegin(SessionPreparationVersionV1, m_adapter, &request, &next, &presentation)
-                                        : begin(loadedSession ? SessionPreparationVersionV1 : ConstructorPreparationVersionV1, m_adapter, &request, &next);
+    Status              status;
+    if (frames)
+        status = m_clientFramesBegin(ClientSessionVersionV2, m_adapter, &request, &next, &presentation, frames);
+    else if (client)
+        status = m_clientSessionBegin(SessionPreparationVersionV1, m_adapter, &request, &next, &presentation);
+    else
+        status = begin(loadedSession ? SessionPreparationVersionV1 : ConstructorPreparationVersionV1, m_adapter, &request, &next);
     if (next.size != sizeof(next) || next.version != ClockServiceVersionV1 || next.producerThread != m_ownerThread || !next.generation || next.reserved[0] ||
         next.reserved[1])
     {
@@ -2240,6 +2264,7 @@ void CGameAdapterModule::Stop() noexcept
     m_constructorPreparationBegin = nullptr;
     m_constructorPreparationRead = nullptr;
     m_clientSessionBegin = nullptr;
+    m_clientFramesBegin = nullptr;
     m_sessionPreparationBegin = nullptr;
     m_sessionPreparationReadable = false;
     m_sessionPreparationRead = nullptr;

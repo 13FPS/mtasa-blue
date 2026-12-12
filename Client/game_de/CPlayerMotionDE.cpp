@@ -137,7 +137,7 @@ namespace mta::game_de
     void CPlayerPedCompositionDE::AddToMovingList()
     {
         PlayerOperation operation(*this);
-        auto&           access = operation.Access<NativePlayerMotionAccess>();
+        auto&           access = operation.Access<NativePlayerMovingListAccess>();
         operation.Check(access.AddReferencedPedToMovingList(operation.token), "AddToMovingList");
     }
 

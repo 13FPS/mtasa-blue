@@ -89,6 +89,7 @@ public:
     bool                 BeginNativeConstructorPreparation(const mta::game_de::ClockServiceRequestV1& request, mta::game_de::ClockServiceStateV1& state);
     bool                 ReadNativeConstructorPreparation(std::uint64_t generation, mta::game_de::ConstructorPreparationStateV1& state);
     bool                 BeginNativeSessionPreparation(const mta::game_de::ClockServiceRequestV1& request, mta::game_de::ClockServiceStateV1& state);
+    bool BeginNativeClientFrames(const mta::game_de::ClockServiceRequestV1&, mta::game_de::ClockServiceStateV1&, const mta::game_de::GameClientFrameSinkV1&);
     bool                 ReadNativeSessionPreparation(std::uint64_t generation, mta::game_de::SessionPreparationStateV1& state);
     bool                 HasGameTimeService() const noexcept;
     mta::game_de::Status ReadGameTimeState(mta::game_de::GameTimeStateV1& state) noexcept;
@@ -128,7 +129,8 @@ public:
 private:
     bool RequireOwnerThread(const char* operation);
     bool RequireClockRetired();
-    bool BeginPreparation(const mta::game_de::ClockServiceRequestV1&, mta::game_de::ClockServiceStateV1&, bool loadedSession);
+    bool BeginPreparation(const mta::game_de::ClockServiceRequestV1&, mta::game_de::ClockServiceStateV1&, bool loadedSession,
+                          const mta::game_de::GameClientFrameSinkV1* frames = nullptr);
     bool RequireLocalInputRetired();
     bool StartNativeRenderDispatchObservation(mta::game_de::RenderObservationRoute route, bool captureDevice, bool captureWindow = false);
     bool RecordStatus(mta::game_de::Status status, const char* operation);
@@ -161,6 +163,7 @@ private:
     decltype(&mta::game_de::ReadGameConstructorPreparationV1)       m_constructorPreparationRead = nullptr;
     decltype(&mta::game_de::BeginGameSessionPreparationV1)          m_sessionPreparationBegin = nullptr;
     decltype(&mta::game_de::BeginGameClientSessionV1)               m_clientSessionBegin = nullptr;
+    decltype(&mta::game_de::BeginGameClientSessionV2)               m_clientFramesBegin = nullptr;
     decltype(&mta::game_de::ReadGameSessionPreparationV1)           m_sessionPreparationRead = nullptr;
     decltype(&mta::game_de::ReadGameTimeStateV1)                    m_gameTimeRead = nullptr;
     decltype(&mta::game_de::UpdateGameLocalPlayerSampleV1)          m_localPlayerUpdate = nullptr;

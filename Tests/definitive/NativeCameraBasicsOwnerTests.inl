@@ -6,6 +6,7 @@
 namespace CameraBasicsOwnerFixture
 {
     namespace P = NativeCameraDataProfile;
+    namespace U = NativeCameraUpdateProfile;
     namespace R = NativePedReferenceProfile;
     namespace C = NativeCameraRestoreProfile;
     struct Node
@@ -22,6 +23,107 @@ namespace CameraBasicsOwnerFixture
         if (result == ClockResult::Ok && ++ownerChecks == mutateOn)
             *reinterpret_cast<std::uint32_t*>(mutateAddress) ^= 1;
         return result;
+    }
+
+    void CheckUpdate(ClockImageFixture& fixture, NativeGameTimingAccess& access, std::uint64_t generation)
+    {
+        const auto* transitions = dynamic_cast<const CameraTransitionSource*>(&access);
+        auto*       observations = dynamic_cast<NativeCameraObservationAccess*>(&access);
+        Check(transitions && observations, "the admitted timing owner supplies both camera readers");
+
+        // Use the producer's actual shape independently of the reader. Active
+        // row values, interpolation inputs and final position must not alias.
+        const auto put = [&](std::size_t offset, const auto& value) { fixture.Put(P::CameraRva + offset, value); };
+        put(0x5b, std::uint8_t{0});
+        put(0x190, 43.0f);
+        put(0x124, 54.0f);
+        put(0x100, 79.5f);
+        put(0x7b0, CVector(1, 2, 3));
+        put(0x7bc, CVector(4, 5, 6));
+        put(0x7c8, CVector(-1, 0, 1));
+        CameraTransitionSample sample{};
+        for (const auto state : {std::uint8_t{1}, std::uint8_t{0}, std::uint8_t{2}})
+        {
+            put(0x5a, state);
+            Check(transitions->ReadCameraTransition(sample) == ClockResult::Ok && sample.state == state && sample.fov == 79.5f &&
+                      sample.source == CVector(1, 2, 3) && sample.target == CVector(4, 5, 6) && sample.up == CVector(-1, 0, 1),
+                  "transition state, FOV, position, target and rolled up vector come from one native update");
+        }
+        put(0x100, std::uint32_t{0x7fc12345});
+        Check(transitions->ReadCameraTransition(sample) == ClockResult::Ok && WorldGroundOwnerFixture::Bits(sample.fov) == 0x7fc12345u,
+              "the native reader leaves nonfinite transition filtering to the SDK");
+
+        put(0x830, CVector(0, -1, 0));
+        put(0x840, CVector(1, 0, 0));
+        put(0x850, CVector(0, 0, 1));
+        put(0x860, CVector(21, 22, 23));
+        CMatrix matrix;
+        bool    published = false;
+        Check(observations->ReadCameraMatrix(generation, matrix, published) == ClockResult::Ok && published && matrix.vRight == CVector(0, -1, 0) &&
+                  matrix.vFront == CVector(1, 0, 0) && matrix.vUp == CVector(0, 0, 1) && matrix.vPos == CVector(21, 22, 23),
+              "camera matrix skips native padding and reads the final position, independent of transition state");
+        put(0x13c, std::uint32_t{0x80000000});
+        std::optional<float> force;
+        Check(observations->ReadCameraShakeForce(generation, force) == ClockResult::Ok && force && WorldGroundOwnerFixture::Bits(*force) == 0x80000000u,
+              "a negative zero shake setting is a real observation");
+        put(0x13c, 1.25f);
+        Check(observations->ReadCameraShakeForce(generation, force) == ClockResult::Ok && force && *force == 1.25f,
+              "the native reader returns current stored shake before per-frame decay");
+
+        published = false;
+        matrix = CMatrix(CVector(101, 102, 103));
+        force = -7.0f;
+        sample = {17, -2.0f, CVector(7, 8, 9), CVector(10, 11, 12), CVector(13, 14, 15)};
+        const auto unchanged = [&]
+        {
+            return !published && matrix.vRight == CVector(1, 0, 0) && matrix.vPos == CVector(101, 102, 103) && force && *force == -7.0f && sample.state == 17 &&
+                   sample.fov == -2.0f && sample.source == CVector(7, 8, 9) && sample.target == CVector(10, 11, 12) && sample.up == CVector(13, 14, 15);
+        };
+        Check(observations->ReadCameraMatrix(generation + 1, matrix, published) == ClockResult::OwnerConflict &&
+                  observations->ReadCameraShakeForce(0, force) == ClockResult::OwnerConflict && unchanged(),
+              "a stale or absent game generation cannot observe the current camera");
+        Check(NativeStreamingCompletionContext::TryEnter(), "hold the shared owner before camera update reads");
+        Check(transitions->ReadCameraTransition(sample) == ClockResult::Busy &&
+                  observations->ReadCameraMatrix(generation, matrix, published) == ClockResult::Busy &&
+                  observations->ReadCameraShakeForce(generation, force) == ClockResult::Busy && unchanged(),
+              "the camera update reads refuse reentry without publishing");
+        NativeStreamingCompletionContext::Leave();
+
+        const auto drift = [&](std::size_t offset, unsigned at)
+        {
+            mutateAddress = fixture.image + P::CameraRva + offset;
+            ownerChecks = 0;
+            mutateOn = at;
+        };
+        drift(0x7c4, 3);
+        Check(NativeCameraDataMemory::ReadTransition(fixture.image, &MutatingOwner, sample) == ClockResult::BindingChanged && unchanged(),
+              "a final target change refuses the whole transition observation");
+        drift(0x864, 2);
+        Check(NativeCameraDataMemory::ReadMatrix(fixture.image, &MutatingOwner, matrix, published) == ClockResult::BindingChanged && unchanged(),
+              "a changing matrix does not publish a mixture of camera frames");
+        drift(0x13c, 3);
+        Check(NativeCameraDataMemory::ReadShakeForce(fixture.image, &MutatingOwner, force) == ClockResult::BindingChanged && unchanged(),
+              "unconfirmed shake force does not replace the caller value");
+        mutateOn = 0;
+
+        for (const auto& pin : U::Pins)
+        {
+            const auto changed = static_cast<unsigned char>(pin.bytes[0] ^ 1);
+            fixture.Patch(pin.rva, &changed, 1);
+            const auto result = transitions->ReadCameraTransition(sample);
+            fixture.Patch(pin.rva, pin.bytes, 1);
+            Check(result == ClockResult::UnsupportedBuild && unchanged(), "a changed camera update invalidates transition authority");
+        }
+        const auto& last = U::Pins.back();
+        const auto  changed = static_cast<unsigned char>(last.bytes[0] ^ 1);
+        fixture.Patch(last.rva, &changed, 1);
+        std::uint8_t active = 255;
+        Check(observations->ReadCameraMatrix(generation, matrix, published) == ClockResult::UnsupportedBuild &&
+                  observations->ReadCameraShakeForce(generation, force) == ClockResult::UnsupportedBuild && unchanged() &&
+                  access.ReadCameraActiveIndex(active) == ClockResult::Ok && active == 0,
+              "an unsupported camera update refuses the new reads without affecting the independent row reader");
+        fixture.Patch(last.rva, last.bytes, 1);
+        std::puts("Production camera transition matrix and shake observation fixture completed");
     }
 
     void Run(ClockImageFixture& fixture, unsigned scenario)
@@ -58,6 +160,8 @@ namespace CameraBasicsOwnerFixture
         for (const auto& pin : NativePlayerInfoExtraProfile::Code)
             apply(pin.rva, pin.bytes.data(), pin.size, PAGE_EXECUTE_READ);
         for (const auto& pin : P::Pins)
+            apply(pin.rva, pin.bytes, pin.size, PAGE_EXECUTE_READ);
+        for (const auto& pin : U::Pins)
             apply(pin.rva, pin.bytes, pin.size, PAGE_EXECUTE_READ);
         for (const auto& group : P::Groups)
         {
@@ -178,6 +282,8 @@ namespace CameraBasicsOwnerFixture
             foreign.join();
             Check(result != ClockResult::Ok && fov == 0xdeadbeef && !runtime.stopping.load(),
                   "a foreign thread cannot borrow the retained camera owner or modify caller bits");
+            callback.action = [&](NativeGameTimingAccess& access) { CheckUpdate(fixture, access, state.generation); };
+            pulse();
             for (const std::uint8_t value : {std::uint8_t{0}, std::uint8_t{1}, std::uint8_t{2}, std::uint8_t{255}})
             {
                 fixture.Put(P::ActiveRva, value);

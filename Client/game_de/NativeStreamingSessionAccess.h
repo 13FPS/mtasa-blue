@@ -5,6 +5,7 @@
  ****************************************************************************/
 #pragma once
 #include "CStreamingDE.h"
+#include <array>
 #include <memory>
 #include <string_view>
 #include <vector>
@@ -25,6 +26,10 @@ namespace mta::game_de
     {
         std::uint64_t                      generation{}, version{};
         std::vector<NativeStreamingRecord> rows;
+        // A byte ID can be recycled without changing any row. Absence means
+        // closed, zero denotes an engine archive and a positive value identifies
+        // the exact session handle issued by OpenStreamingArchive.
+        std::array<std::optional<std::uint64_t>, INVALID_ARCHIVE_ID> archives{};
     };
 
     struct NativeStreamingLink
@@ -46,8 +51,8 @@ namespace mta::game_de
     {
     public:
         virtual ClockResult ReadStreamingDirectory(std::uint64_t generation, std::shared_ptr<const NativeStreamingDirectory>& directory) noexcept = 0;
-        // Commit against this exact snapshot or refuse before changing a
-        // replacement row. The owner performs eviction and both link edits.
+        // Commit against this exact snapshot, including the archive identities,
+        // or refuse before eviction or either link edit.
         virtual ClockResult RelinkStreamingModel(const NativeStreamingDirectory& expected, const NativeStreamingLink& link) noexcept = 0;
         virtual ClockResult ReinitializeStreaming(const NativeStreamingDirectory& expected) noexcept = 0;
         // The owner retains all handles until an exact release or shutdown.

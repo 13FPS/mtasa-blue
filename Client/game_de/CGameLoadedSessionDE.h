@@ -23,6 +23,8 @@ namespace mta::game_de
             // presentation client; that producer stamp is checked separately.
             if (!engineThread || GetCurrentThreadId() != engineThread || !game || retired.load())
                 return nullptr;
+            if (frameSink.Complete() && (!presentation.lifetime || presentation.lifetime->revoked.load()))
+                return nullptr;
             return game;
         }
 
@@ -32,8 +34,9 @@ namespace mta::game_de
         ClockResult DrainOnProducer() noexcept final;
 
     protected:
-        explicit CGameLoadedSessionDE(const NativePresentationPolicyBorrow& source, CCoreInterface& coreReporting) noexcept
-            : presentation(source), reportingCore(coreReporting)
+        explicit CGameLoadedSessionDE(const NativePresentationPolicyBorrow& source, CCoreInterface& coreReporting,
+                                      const GameClientFrameSinkV1& frames = {}) noexcept
+            : CGameSessionClientDE(frames), presentation(source), reportingCore(coreReporting)
         {
         }
 

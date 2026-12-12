@@ -10,6 +10,24 @@ namespace mta::game_de
 {
     struct NativePresentationPolicyBorrow;
     inline constexpr std::uint32_t SessionPreparationVersionV1 = 1;
+    inline constexpr std::uint32_t ClientSessionVersionV2 = 2;
+
+    // Producer-side publication does not give the producer an engine frame.
+    // V2 copies this descriptor at Begin. The caller keeps its code and context
+    // alive until the clock owner has retired, including failed Begin cleanup.
+    // Each post-publication producer pulse can authorize at most one call.
+    // Use the supplied game synchronously, without entering Core or waiting
+    // for the producer. Returning a failure revokes this session.
+    struct GameClientFrameSinkV1
+    {
+        std::uint32_t size = sizeof(GameClientFrameSinkV1), version = 1;
+        void*         context{};
+        ClockResult (*onFrame)(void* context, CGame& game, std::uint64_t generation, std::uint64_t frame) noexcept = nullptr;
+        std::uint32_t reserved[2]{};
+
+        bool Complete() const noexcept { return size == sizeof(*this) && version == 1 && context && onFrame && !reserved[0] && !reserved[1]; }
+    };
+    static_assert(std::is_standard_layout_v<GameClientFrameSinkV1> && std::is_trivially_copyable_v<GameClientFrameSinkV1>);
     enum class SessionPreparationPhase : std::uint32_t
     {
         Waiting,
@@ -70,5 +88,9 @@ namespace mta::game_de
     extern "C" MTA_SESSION_PREPARATION_EXPORT Status BeginGameClientSessionV1(std::uint32_t version, IGameAdapter* adapter,
                                                                               const ClockServiceRequestV1* request, ClockServiceStateV1* output,
                                                                               const NativePresentationPolicyBorrow* presentation) noexcept;
+    extern "C" MTA_SESSION_PREPARATION_EXPORT Status BeginGameClientSessionV2(std::uint32_t version, IGameAdapter* adapter,
+                                                                              const ClockServiceRequestV1* request, ClockServiceStateV1* output,
+                                                                              const NativePresentationPolicyBorrow* presentation,
+                                                                              const GameClientFrameSinkV1*          frames) noexcept;
 #undef MTA_SESSION_PREPARATION_EXPORT
 }

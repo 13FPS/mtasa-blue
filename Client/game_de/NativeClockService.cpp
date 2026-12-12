@@ -10,7 +10,9 @@
 #include "NativeClockMemory.h"
 #include "NativePresentTransitionGate.h"
 #include "NativeGameTimingAccess.h"
-#include "NativePedEntityAccess.h"
+#include "NativeWorldPedAccess.h"
+#include "NativePlayerStateOwner.h"
+#include "NativePlayerMovingListOwner.h"
 #include "NativePreparedGameBorrow.h"
 #include "NativeGameStateMemory.h"
 #include "NativeCheatFlagAccess.h"
@@ -76,6 +78,8 @@
 #include "NativeWorldIgnoredEntityMemory.h"
 #include "NativeCameraSphereVisibleCalls.h"
 #include "NativeCameraDataMemory.h"
+#include "NativeCameraObservationAccess.h"
+#include "CameraTransitionSource.h"
 #include "NativeCameraFovWrite.h"
 #include "NativeCameraDirection.h"
 #include "NativeCameraRowBorrow.h"
@@ -238,7 +242,11 @@ namespace mta::game_de
 
         class NativeAccess final : public NativeClockAccess,
                                    public NativeGameTimingAccess,
-                                   public NativePedEntityAccess,
+                                   public NativeWorldPedAccess,
+                                   public NativePlayerStateOwner,
+                                   public NativePlayerMovingListOwner,
+                                   public NativeCameraObservationAccess,
+                                   public CameraTransitionSource,
                                    public NativeAnimationSequenceStorageAccess,
                                    public NativeAnimationSequenceAccess,
                                    public NativeAnimationHierarchyAccess,
@@ -357,6 +365,7 @@ namespace mta::game_de
             ClockResult SetPedVital(const NativePedReferenceToken&, NativePedVitalField, float) noexcept override;
             ClockResult ReadPedMetadata(const NativePedReferenceToken&, NativePedMetadata&) noexcept override;
             ClockResult ReadPedRender(const NativePedReferenceToken&, std::uintptr_t&) noexcept override;
+            NativePlayerStateBinding BindPlayerState() noexcept override;
             ClockResult ReadPedMoveAnim(const NativePedReferenceToken&, std::int32_t&) noexcept override;
             ClockResult ReapplyCurrentPlayerMoveAnim(const NativePedReferenceToken&) noexcept override;
             ClockResult WriteCurrentPlayerMoveAnimGroup(const NativePedReferenceToken&, std::int32_t) noexcept override;
@@ -382,6 +391,9 @@ namespace mta::game_de
             ClockResult ReadWorldCurrentArea(std::uint32_t&) noexcept override;
             ClockResult ReadJetpackMaxHeight(float&) noexcept override;
             ClockResult ReadCameraSphereVisible(const CVector&, float, bool&) noexcept override;
+            ClockResult ReadCameraTransition(CameraTransitionSample&) const noexcept override;
+            ClockResult ReadCameraMatrix(std::uint64_t, CMatrix&, bool&) noexcept override;
+            ClockResult ReadCameraShakeForce(std::uint64_t, std::optional<float>&) noexcept override;
             ClockResult ReadCameraActiveIndex(std::uint8_t&) noexcept override;
             ClockResult ReadCameraWidescreen(bool&) noexcept override;
             ClockResult WriteCameraWidescreen(bool) noexcept override;
@@ -614,6 +626,7 @@ namespace mta::game_de
             ClockResult ReadNumericGarageOpen(std::uint32_t, bool&) noexcept override;
             ClockResult SetNumericGarageOpen(std::uint32_t, bool) noexcept override;
             ClockResult ReadNamedGarageGeometry(const NativeGarageName&, NativeGarageGeometry&) noexcept override;
+            NativeWorldPedAccess::Binding WorldPedBinding() noexcept override;
             ClockResult CheckPedPoolAccess() noexcept override;
             ClockResult ProbePedPoolHandle(std::uint32_t, bool&, NativePedPoolReader::Value&) noexcept override;
             ClockResult ReadNamedGarageType(const NativeGarageName&, std::uint8_t&) noexcept override;
@@ -5676,6 +5689,10 @@ namespace mta::game_de
             // numeric garage ID mapping or retained row lifetime.
             return NativeNamedGarageMemory({runtime.image}, &CheckTimingOwner).ReadGeometry(name, output);
         }
+        NativeWorldPedAccess::Binding NativeAccess::WorldPedBinding() noexcept
+        {
+            return {runtime.image, &CheckTimingOwner, &Stop};
+        }
         ClockResult NativeAccess::CheckPedPoolAccess() noexcept
         {
             const auto result = CheckTimingOwner();
@@ -6752,6 +6769,24 @@ namespace mta::game_de
                 output = value.allocatedInArchive;
             return result;
         }
+        ClockResult NativeAccess::ReadCameraTransition(CameraTransitionSample& output) const noexcept
+        {
+            return NativeCameraDataMemory::ReadTransition(runtime.image, &CheckTimingOwner, output);
+        }
+        ClockResult NativeAccess::ReadCameraMatrix(std::uint64_t generation, CMatrix& output, bool& published) noexcept
+        {
+            // A camera wrapper can survive a session change on the same thread.
+            // Check its own generation before the memory reader checks the callback.
+            if (!generation || generation != runtime.generation.load() || generation != timingCallbackGeneration)
+                return ClockResult::OwnerConflict;
+            return NativeCameraDataMemory::ReadMatrix(runtime.image, &CheckTimingOwner, output, published);
+        }
+        ClockResult NativeAccess::ReadCameraShakeForce(std::uint64_t generation, std::optional<float>& output) noexcept
+        {
+            if (!generation || generation != runtime.generation.load() || generation != timingCallbackGeneration)
+                return ClockResult::OwnerConflict;
+            return NativeCameraDataMemory::ReadShakeForce(runtime.image, &CheckTimingOwner, output);
+        }
         ClockResult NativeAccess::ReadCameraActiveIndex(std::uint8_t& output) noexcept
         {
             return NativeCameraDataMemory::ReadActive(runtime.image, &CheckTimingOwner, output);
@@ -7368,6 +7403,10 @@ namespace mta::game_de
             if (receipt.entered && result != ClockResult::Ok)
                 Stop(result);
             return result;
+        }
+        NativePlayerStateBinding NativeAccess::BindPlayerState() noexcept
+        {
+            return {*this, runtime.image, &CheckTimingOwner, &Stop};
         }
         ClockResult NativeAccess::ReadPedMoveAnim(const NativePedReferenceToken& token, std::int32_t& output) noexcept
         {

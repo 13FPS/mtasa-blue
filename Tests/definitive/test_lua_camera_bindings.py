@@ -68,7 +68,7 @@ def prepare_matrix_fixture(work, arch, record):
     (work / "TuplePush.inl").write_text("template <typename... Ts>\n" +
                                         definition(parser, "int PushResult(lua_State* L, const CLuaMultiReturn<Ts...>& result)"))
     (work / "FloatPush.inl").write_text(definition(basic, "inline void Push(lua_State* L, float value)"))
-    header = current("Client/game_de/CCameraTransitionDE.h")
+    header = current("Client/game_de/CameraTransitionSource.h")
     (work / "TransitionSample.inl").write_text(definition(header, "struct CameraTransitionSample\n") + ";")
     source = current("Client/game_de/CCameraTransitionDE.cpp")
     methods = ["GetTransitionMatrix", "TryGetActiveTransitionFOV", "TryGetTransitionView"]

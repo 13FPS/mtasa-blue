@@ -15,11 +15,10 @@ namespace mta::game_de
 {
     namespace
     {
-        template <class Guard, class Value>
-        Value ReadCameraValue(const Guard& operation, ClockResult (NativeCameraSessionAccess::*read)(std::uint64_t, std::optional<Value>&) noexcept,
-                              const char*  name)
+        template <class Guard, class Owner, class Value>
+        Value ReadCameraValue(const Guard& operation, ClockResult (Owner::*read)(std::uint64_t, std::optional<Value>&) noexcept, const char* name)
         {
-            auto&                owner = operation.template Owner<NativeCameraSessionAccess>();
+            auto&                owner = operation.template Owner<Owner>();
             std::optional<Value> value;
             operation.Check((owner.*read)(operation.Generation(), value), name);
             if (!value)
@@ -237,7 +236,7 @@ namespace mta::game_de
             return nullptr;
 
         auto    operation = BeginOperation();
-        auto&   owner = operation.Owner<NativeCameraSessionAccess>();
+        auto&   owner = operation.Owner<NativeCameraObservationAccess>();
         CMatrix observed;
         bool    published = false;
         operation.Check(owner.ReadCameraMatrix(operation.Generation(), observed, published), "GetMatrix");
@@ -246,7 +245,8 @@ namespace mta::game_de
 
         if (!MtaGame::CEntityPhysicsState::IsValidMatrix(observed))
         {
-            operation.Check(owner.RestoreCameraLastGoodState(operation.Generation()), "GetMatrix repair");
+            auto& controller = operation.Owner<NativeCameraSessionAccess>();
+            operation.Check(controller.RestoreCameraLastGoodState(operation.Generation()), "GetMatrix repair");
             published = false;
             operation.Check(owner.ReadCameraMatrix(operation.Generation(), observed, published), "GetMatrix readback");
             if (!published || !MtaGame::CEntityPhysicsState::IsValidMatrix(observed))
@@ -419,7 +419,7 @@ namespace mta::game_de
         auto  operation = BeginOperation();
         auto& owner = operation.Owner<NativeCameraSessionAccess>();
         operation.Check(owner.SetCameraShakeForce(operation.Generation(), force), "SetShakeForce");
-        const auto observed = ReadCameraValue(operation, &NativeCameraSessionAccess::ReadCameraShakeForce, "SetShakeForce readback");
+        const auto observed = ReadCameraValue(operation, &NativeCameraObservationAccess::ReadCameraShakeForce, "SetShakeForce readback");
         if (!SameFloatBits(observed, force))
             throw std::runtime_error("DE camera shake force was not confirmed by its native reader");
         operation.Validate();
@@ -428,7 +428,7 @@ namespace mta::game_de
     float CCameraSessionDE::GetShakeForce()
     {
         auto operation = BeginOperation();
-        return ReadCameraValue(operation, &NativeCameraSessionAccess::ReadCameraShakeForce, "GetShakeForce");
+        return ReadCameraValue(operation, &NativeCameraObservationAccess::ReadCameraShakeForce, "GetShakeForce");
     }
 
     void CCameraSessionDE::ShakeCamera(float radius, float x, float y, float z) noexcept

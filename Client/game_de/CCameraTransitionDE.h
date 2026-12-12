@@ -5,31 +5,12 @@
  ****************************************************************************/
 #pragma once
 #include "CCameraTargetDE.h"
+#include "CameraTransitionSource.h"
 #include <game/CCameraTransitionFOV.h>
 #include <game/CCameraTransitionView.h>
 
 namespace mta::game_de
 {
-    struct CameraTransitionSample
-    {
-        std::uint8_t state;
-        float        fov;
-        CVector      source;
-        CVector      target;
-        CVector      up;
-    };
-
-    class CameraTransitionSource
-    {
-    public:
-        // Capture all fields from the same camera update. Ok publishes the whole
-        // sample; unavailable owners must report their status even if state is zero.
-        virtual ClockResult ReadCameraTransition(CameraTransitionSample& sample) const noexcept = 0;
-
-    protected:
-        ~CameraTransitionSource() = default;
-    };
-
     class CCameraTransitionDE : public CCameraTargetDE, public CCameraTransitionFOV, public CCameraTransitionView
     {
     public:

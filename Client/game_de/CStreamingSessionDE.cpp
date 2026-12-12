@@ -83,12 +83,17 @@ namespace mta::game_de
         return Dispatch([&] { return CStreamingDE::GetModelLoadState(model); });
     }
 
-    std::shared_ptr<const NativeStreamingDirectory> CStreamingSessionDE::ReadDirectory(const Operation& operation)
+    std::shared_ptr<const NativeStreamingDirectory> CStreamingSessionDE::ReadDirectory(const Operation& operation) const
     {
         std::shared_ptr<const NativeStreamingDirectory> directory;
         operation.Check(operation.Owner<NativeStreamingSessionAccess>().ReadStreamingDirectory(operation.Generation(), directory), "streaming directory");
         if (!directory || directory->generation != operation.Generation() || !directory->version || directory->rows.size() > UINT32_MAX)
             throw std::runtime_error("Invalid DE streaming directory");
+        // Refresh can publish every cached row. Verify the complete session
+        // handle set so an open ID cannot silently switch to a different file.
+        for (std::size_t id = 0; id < archives.size(); ++id)
+            if (directory->archives[id].value_or(0) != archives[id])
+                throw std::runtime_error("DE streaming archive changed during the session");
         return directory;
     }
 
@@ -152,6 +157,8 @@ namespace mta::game_de
         if (id >= before->rows.size() || (next < UINT16_MAX && (next >= before->rows.size() || next == id)))
             throw std::runtime_error("Invalid DE streaming row");
         const auto&         original = before->rows[id];
+        if (!before->archives[stream] || (original.info.archiveId != INVALID_ARCHIVE_ID && !before->archives[original.info.archiveId]))
+            throw std::runtime_error("DE streaming link refers to a closed archive");
         NativeStreamingLink link{id, offset, size, static_cast<std::uint16_t>(next), stream, original.hasRenderObject, std::nullopt};
         // A replaced DFF must be evicted while the old archive still owns it.
         // Match the contiguous predecessor without wrapping block arithmetic.
@@ -167,7 +174,7 @@ namespace mta::game_de
         }
         operation.Check(operation.Owner<NativeStreamingSessionAccess>().RelinkStreamingModel(*before, link), "relink model");
         const auto after = ReadDirectory(operation);
-        if (after->version <= before->version || after->rows.size() != before->rows.size() ||
+        if (after->version <= before->version || after->rows.size() != before->rows.size() || after->archives[stream] != before->archives[stream] ||
             (link.predecessor && after->rows[*link.predecessor].info.nextInImg != UINT16_MAX))
             throw std::runtime_error("Unconfirmed DE streaming directory change");
         const auto& result = after->rows[id];

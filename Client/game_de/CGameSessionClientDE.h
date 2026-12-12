@@ -21,7 +21,9 @@ namespace mta::game_de
     class CGameSessionClientDE
     {
     public:
+        explicit CGameSessionClientDE(const GameClientFrameSinkV1& frames = {}) noexcept : frameSink(frames) {}
         virtual ~CGameSessionClientDE() = default;
+        const GameClientFrameSinkV1 frameSink;
         virtual ClockResult Start(CGamePreparedBorrowDE&, CClockDE&, const CLocalPlayerSelectionDE&,
                                   const CLocalPlayerSelectionDE::Observation& actor) noexcept = 0;
         virtual CGame*      Current() const noexcept = 0;

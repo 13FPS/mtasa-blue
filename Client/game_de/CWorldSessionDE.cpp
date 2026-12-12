@@ -79,12 +79,14 @@ namespace mta::game_de
         Validate();
     }
 
-    NativeWorldObservation CWorldSessionDE::Operation::Observe(CEntity* wrapper, CEntitySAInterface* native) const
+    NativeWorldObservation CWorldSessionDE::Operation::Observe(CEntity* wrapper, CEntitySAInterface* native, NativeWorldMembershipAccess* membership) const
     {
         if (!!wrapper == !!native)
             throw std::runtime_error("DE world requires one entity identity");
         NativeWorldObservation observation{};
-        Check(Owner<NativeWorldIdentityAccess>().ObserveWorldEntity(generation, wrapper, native, observation), "observe world entity");
+        const auto             result = membership ? membership->ObserveWorldMembership(generation, wrapper, native, observation)
+                                                   : Owner<NativeWorldIdentityAccess>().ObserveWorldEntity(generation, wrapper, native, observation);
+        Check(result, "observe world entity");
         const auto& entity = observation.entity;
         if (!entity.native || entity.generation != generation || !entity.version || (wrapper && wrapper != entity.wrapper) ||
             (native && native != entity.native))
@@ -101,16 +103,16 @@ namespace mta::game_de
     void CWorldSessionDE::SetMembership(CEntity* wrapper, CEntitySAInterface* native, NativeWorldMembership target, eDebugCaller caller)
     {
         auto       operation = BeginOperation();
-        const auto before = operation.Observe(wrapper, native);
+        auto&      owner = operation.Owner<NativeWorldMembershipAccess>();
+        const auto before = operation.Observe(wrapper, native, &owner);
         if (before.membership == target)
             return;
         // Never insert twice, unlink an unknown entity, or replay a write
         // whose outcome was not confirmed by the owning engine.
         if (before.membership != NativeWorldMembership::Attached && before.membership != NativeWorldMembership::Detached)
             throw std::runtime_error("DE world entity membership is unknown");
-        auto& owner = operation.Owner<NativeWorldEntityAccess>();
         operation.Check(owner.ChangeWorldMembership(before, target, caller), "change world membership");
-        const auto after = operation.Observe(nullptr, before.entity.native);
+        const auto after = operation.Observe(nullptr, before.entity.native, &owner);
         if (after.entity != before.entity || after.membership != target)
             throw std::runtime_error("DE world membership was not confirmed for the same entity");
     }

@@ -4,6 +4,7 @@
  * PURPOSE: Expose optional session-bound operations for the complete camera SDK
  ****************************************************************************/
 #pragma once
+#include "NativeCameraObservationAccess.h"
 #include "NativeWorldEntityAccess.h"
 #include <CMatrix.h>
 #include <CVector.h>
@@ -21,7 +22,7 @@
 
 namespace mta::game_de
 {
-    class NativeCameraSessionAccess
+    class NativeCameraSessionAccess : public NativeCameraObservationAccess
     {
     public:
         // The entity token came from the same registered world owner. The
@@ -29,7 +30,6 @@ namespace mta::game_de
         virtual ClockResult TakeCameraControlOfEntity(std::uint64_t, const NativeWorldEntity&, eCamMode, int) noexcept = 0;
         virtual ClockResult TakeCameraControlOfPosition(std::uint64_t, const CVector&, int) noexcept = 0;
 
-        virtual ClockResult ReadCameraMatrix(std::uint64_t, CMatrix&, bool& published) noexcept = 0;
         // This is the complete Classic recovery itinerary, including its
         // active Cam state reset; a matrix-only substitute is not sufficient.
         virtual ClockResult RestoreCameraLastGoodState(std::uint64_t) noexcept = 0;
@@ -55,7 +55,6 @@ namespace mta::game_de
         virtual ClockResult ReadCameraVehicleViewMode(std::uint64_t, std::optional<std::uint8_t>&) noexcept = 0;
         virtual ClockResult ReadCameraPedViewMode(std::uint64_t, std::optional<std::uint8_t>&) noexcept = 0;
         virtual ClockResult SetCameraShakeForce(std::uint64_t, float) noexcept = 0;
-        virtual ClockResult ReadCameraShakeForce(std::uint64_t, std::optional<float>&) noexcept = 0;
         virtual ClockResult ShakeCamera(std::uint64_t, float, float, float, float) noexcept = 0;
         virtual ClockResult ResetCameraShake(std::uint64_t) noexcept = 0;
 

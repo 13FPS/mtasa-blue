@@ -4082,9 +4082,9 @@ namespace ClockObjectGroupOwnerTest
 // NativeAccess owns this virtual in every scope, so its complete read-only
 // implementation must link once even when the isolated census main is absent.
 #include "../../Client/game_de/NativePoolUsageMemory.cpp"
-#if defined(MTA_TEST_WORLD_MEMBERSHIP_OWNER)
-    #include "../../Client/game_de/NativeWorldMembershipMemory.cpp"
-#endif
+// The registered-ped adapter shares this traversal in every runtime scope.
+#include "../../Client/game_de/NativeWorldMembershipMemory.cpp"
+#include "../../Client/game_de/NativeWorldPedAccess.cpp"
 
 #include "../../Client/game_de/NativeWorldIplLoadedMemory.cpp"
 #include "../../Client/game_de/NativeWorldIplMemory.cpp"

@@ -66,6 +66,16 @@ try {
         'DE_LocalInputRuntimeStartPersistentV1','DE_NativeFrontendStartV1','DE_NativeFrontendStopV1','DE_NativeFrontendReadV1')) {
         if (-not @($bridgeExports | Where-Object { $_ -match ('\s' + [regex]::Escape($name) + '\s*$') }).Count) { throw "Client bridge export missing: $name" }
     }
+    # Prepared player operations use the C++ SDK. Keep them out of the
+    # scalar script API even if a future declaration changes linkage.
+    foreach ($name in @('RequestPreparedPlayer', 'CancelPreparedPlayer', 'ReadPreparedPlayer')) {
+        $symbol = [regex]::Escape('?' + $name + '@deonline@@')
+        $matchesCpp = @($bridgeExports | Where-Object { $_ -cmatch ('\s' + $symbol + '\S+') })
+        if ($matchesCpp.Count -ne 1) { throw "Expected one C++ bridge export for deonline::$name." }
+    }
+    if (@($bridgeExports | Where-Object { $_ -cmatch '\s\w*PreparedPlayer\w*\s*$' }).Count) {
+        throw 'Prepared player controls must not be exported as script functions.'
+    }
     $asiExports = & $dumpbinPath /nologo /exports MtaDefinitive.asi
     if ($LASTEXITCODE -ne 0 -or -not @($asiExports | Where-Object { $_ -match '\sInitializeASI\s*$' }).Count) { throw 'Native MTA ASI export inspection failed.' }
     & $compilerPath @commonArguments (Join-Path $repositoryRoot 'Tests/definitive/ProtocolTests.cpp') /Fede_protocol_tests.exe

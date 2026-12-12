@@ -14,12 +14,13 @@ param(
     [ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedXmllSha256 = '80c521b1cac98ed5263ab500510853dd06e6572870350caf6957c78e9c3d7349',
     [switch]$BindingPersistenceOnly,
     [switch]$NativeHostOnly,
-    [switch]$FrontendAdmissionOnly
+    [switch]$FrontendAdmissionOnly,
+    [switch]$PreparedPlayerOnly
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-if (([int][bool]$BindingPersistenceOnly + [int][bool]$NativeHostOnly + [int][bool]$FrontendAdmissionOnly) -gt 1) { throw 'Choose one focused worker suite.' }
-$runHistorical = -not ($BindingPersistenceOnly -or $NativeHostOnly -or $FrontendAdmissionOnly)
+if (([int][bool]$BindingPersistenceOnly + [int][bool]$NativeHostOnly + [int][bool]$FrontendAdmissionOnly + [int][bool]$PreparedPlayerOnly) -gt 1) { throw 'Choose one focused worker suite.' }
+$runHistorical = -not ($BindingPersistenceOnly -or $NativeHostOnly -or $FrontendAdmissionOnly -or $PreparedPlayerOnly)
 $repositoryRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 $outputRoot = Join-Path $repositoryRoot ('Build/mta-core-startup-worker/' + (Get-Date -Format yyyyMMdd-HHmmss) + '-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $outputRoot | Out-Null
@@ -27,6 +28,9 @@ function Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA25
 $sourceNames = @('Client/definitive/CoreStartupReference.h','Client/definitive/CoreStartupReference.cpp','Client/definitive/FrontendControlMailbox.h',
     'Client/definitive/NativeFrontendHost.h','Client/definitive/NativeFrontendHost.cpp','Client/definitive/NativeFrontendActivation.h','Client/game_de/NativeRenderObservation.h',
     'Client/definitive/LocalPlayerMailbox.h','Client/sdk/core/DefinitiveLocalPlayerSample.h','Shared/data/MTA San Andreas/MTA/locale/en_US/client.pot',
+    'Client/definitive/PreparedPlayerChannel.h','Client/definitive/PreparedPlayerWorker.h','Client/core/DefinitivePreparedPlayer.h','Client/core/CGameAdapterModule.h',
+    'Client/definitive/FrontendMoveAnimWorkloadGate.h','Client/core/DefinitiveMoveAnimWorkload.h','Client/definitive/FrontendAdmissionSample.h',
+    'Client/sdk/game/CGameSessionPreparation.h','Client/sdk/game/CGameConstructorPreparation.h',
     'Client/definitive/FrontendRuntimeReport.h','Client/definitive/FrontendRuntimeMailbox.h','Client/definitive/FrontendRuntimeCache.h','Client/core/DefinitiveFrontendRuntime.h','Client/core/DefinitiveLocalInputRuntime.h','Client/definitive/coreconfig.xml',
     'Client/definitive/FrontendStartupReport.h','Client/definitive/PersistentFrontendHostLease.h','Client/core/DefinitivePersistentFrontend.h','Client/core/DefinitiveFrontendStartup.h','Client/core/DefinitiveGuiFrontendInputReference.h',
     'Client/core/DefinitiveFrontend.h','Client/core/DefinitiveFrontendClockReference.h','Client/core/DefinitiveGuiFrontendReference.h',
@@ -110,7 +114,7 @@ try {
     Compile 'fixture-missing-frontend-clock-export' @((Join-Path $PSScriptRoot 'CoreStartupFixture.cpp')) $missingFrontendClockFixture @('/LD','/DCORE_FIXTURE_MISSING_FRONTEND_CLOCK_EXPORT=1')
     Compile 'fixture-missing-local-runtime-export' @((Join-Path $PSScriptRoot 'CoreStartupFixture.cpp')) $missingLocalRuntimeFixture @('/LD','/DCORE_FIXTURE_MISSING_LOCAL_RUNTIME_EXPORT=1')
     }
-    if (-not $FrontendAdmissionOnly) {
+    if (-not ($FrontendAdmissionOnly -or $PreparedPlayerOnly)) {
         Compile 'fixture-missing-binding-persistence-export' @((Join-Path $PSScriptRoot 'CoreStartupFixture.cpp')) $missingBindingPersistenceFixture @('/LD','/DCORE_FIXTURE_MISSING_BINDING_PERSISTENCE_EXPORT=1')
     }
     $syntheticRoot = Join-Path $outputRoot 'synthetic-host'
@@ -120,8 +124,8 @@ try {
     Compile 'production-worker-host' @((Join-Path $PSScriptRoot 'CoreStartupReferenceTests.cpp'),(Join-Path $repositoryRoot 'Client/definitive/CoreStartupReference.cpp'),
         (Join-Path $repositoryRoot 'Client/definitive/NativeFrontendHost.cpp')) $hostPath @('/DMTA_TEST_CORE_STARTUP_ACCESS=1','user32.lib')
     if ((Hash $hostPath) -eq '63e633bb51c35fe35ca98f503b62e7ddb8403abe4c9d501cfa9162892453846f') { throw 'Owned host unexpectedly matches the real game image.' }
-    if ($runHistorical) {
-    $runs += Run-Host 'controlled-loader' $syntheticRoot @($syntheticRoot,'synthetic',$normalFixture,$missingFixture)
+    if ($runHistorical -or $PreparedPlayerOnly) {
+    if ($runHistorical) { $runs += Run-Host 'controlled-loader' $syntheticRoot @($syntheticRoot,'synthetic',$normalFixture,$missingFixture) }
     $actualRoot = Join-Path $outputRoot 'actual-host/CLEO/de-online'
     New-Item -ItemType Directory -Path (Join-Path $actualRoot 'mta/logs') -Force | Out-Null
     Copy-Item -LiteralPath $hostPath -Destination (Join-Path $actualRoot 'SanAndreas.exe')
@@ -147,6 +151,20 @@ try {
     Copy-Item -LiteralPath (Join-Path $repositoryRoot 'Client/definitive/coreconfig.xml') -Destination (Join-Path $actualRoot 'mta/config/coreconfig.xml')
     $localeRoot = New-Item -ItemType Directory -Path (Join-Path $actualRoot 'mta/locale/en_US') -Force
     Copy-Item -LiteralPath (Join-Path $repositoryRoot 'Shared/data/MTA San Andreas/MTA/locale/en_US/client.pot') -Destination $localeRoot
+    $preparedFixture = Join-Path $fixtureDirectory 'CorePreparedPlayer.dll'
+    Compile 'fixture-prepared-player' @((Join-Path $PSScriptRoot 'CoreStartupFixture.cpp')) $preparedFixture @('/LD','/DCORE_FIXTURE_PREPARED_PLAYER=1')
+    foreach ($mode in @('prepared-player-hidden','prepared-player-missing')) {
+        $preparedRoot = Join-Path $outputRoot ($mode + '-host')
+        New-Item -ItemType Directory -Path $preparedRoot -Force | Out-Null
+        Copy-Item -LiteralPath $hostPath -Destination (Join-Path $preparedRoot 'SanAndreas.exe')
+        Copy-Item -LiteralPath $GameDeDll -Destination (Join-Path $preparedRoot 'game_de.dll')
+        if ((Hash (Join-Path $preparedRoot 'game_de.dll')) -ne $ExpectedGameDeSha256.ToLowerInvariant()) { throw 'Prepared player backend hash differs.' }
+        $selected = if ($mode -eq 'prepared-player-hidden') { $preparedFixture } else { $normalFixture }
+        $runs += Run-Host $mode $preparedRoot @($preparedRoot,$mode,$selected)
+    }
+    $runs += Run-Host 'actual-prepared-player' $actualRoot @($actualRoot,'actual-prepared-player')
+    }
+    if ($runHistorical) {
     $runs += Run-Host 'actual-core-wrong-image' $actualRoot @($actualRoot,'actual')
     $runs += Run-Host 'actual-completed-core-wrong-image' $actualRoot @($actualRoot,'actual-frontend-startup')
     $runs += Run-Host 'actual-completed-clock-core-wrong-image' $actualRoot @($actualRoot,'actual-frontend-startup-v2')
@@ -232,7 +250,7 @@ try {
         $runs += Run-Host $mode $movementRoot @($movementRoot,$mode,$selectedFixture)
     }
     }
-    if (-not ($NativeHostOnly -or $FrontendAdmissionOnly)) {
+    if (-not ($NativeHostOnly -or $FrontendAdmissionOnly -or $PreparedPlayerOnly)) {
     foreach ($mode in @('binding-runtime-default','binding-runtime-enabled','binding-runtime-saved','binding-runtime-refused',
         'binding-runtime-wrong-readonly','binding-runtime-incoherent-loads','binding-runtime-regressed-loads','binding-runtime-missing-export')) {
         $bindingRuntimeRoot = Join-Path $outputRoot ($mode + '-host')
@@ -246,7 +264,7 @@ try {
         $runs += Run-Host $mode $bindingRuntimeRoot @($bindingRuntimeRoot,$mode,$selectedBindingFixture)
     }
     }
-    if (-not ($BindingPersistenceOnly -or $FrontendAdmissionOnly)) {
+    if (-not ($BindingPersistenceOnly -or $FrontendAdmissionOnly -or $PreparedPlayerOnly)) {
     foreach ($mode in @('native-host-activation','native-host-default','native-host-persistent','native-host-local-persistent',
         'native-host-missing-export','native-host-refused','native-host-stop-loading','native-host-player-handoff')) {
         $nativeRoot = Join-Path $outputRoot ($mode + '-host')
@@ -258,7 +276,7 @@ try {
         $runs += Run-Host $mode $nativeRoot @($nativeRoot,$mode,$selectedNativeFixture)
     }
     }
-    if (-not ($BindingPersistenceOnly -or $NativeHostOnly)) {
+    if (-not ($BindingPersistenceOnly -or $NativeHostOnly -or $PreparedPlayerOnly)) {
     $admissionModes = @('frontend-admission-retry','frontend-admission-stop','frontend-admission-mutated',
         'frontend-admission-published','frontend-admission-failed','frontend-admission-capabilities',
         'frontend-admission-device-timeout','frontend-admission-timeout-acquired')
@@ -281,7 +299,8 @@ $unchanged = $true
 foreach ($name in $sourceNames) { if ((Hash (Join-Path $repositoryRoot $name)) -ne $sourceHashes[$name]) { $unchanged=$false } }
 foreach ($artifact in $artifacts) { if ((Hash $artifact.source) -ne $artifact.sha256) { $unchanged=$false } }
 $record = [ordered]@{
-    recorded_at=[DateTimeOffset]::Now.ToString('o');directory=$outputRoot;success=($null -eq $failure -and $unchanged -and $runs.Count -eq $(if ($BindingPersistenceOnly) { 8 } elseif ($FrontendAdmissionOnly) { 10 } elseif ($NativeHostOnly) { 8 } else { 242 }));
+    recorded_at=[DateTimeOffset]::Now.ToString('o');directory=$outputRoot;success=($null -eq $failure -and $unchanged -and $runs.Count -eq $(if ($BindingPersistenceOnly) { 8 } elseif ($FrontendAdmissionOnly) { 10 } elseif ($NativeHostOnly) { 8 } elseif ($PreparedPlayerOnly) { 3 } else { 245 }));
+    prepared_player_controlled_cases_expected=2;prepared_player_actual_preflight_cases_expected=1;prepared_player_only=[bool]$PreparedPlayerOnly;
     failure=$failure;source_hashes=$sourceHashes;sources_unchanged=$unchanged;compiles=$compiles;runs=$runs;normal_artifacts=$artifacts;
     historical_cases_expected=65;surface_cases_expected=24;completed_core_actual_cases_expected=1;persistent_core_actual_cases_expected=1;
     clock_controlled_cases_expected=14;clock_actual_preflight_cases_expected=1;historical_total_preserved=91;

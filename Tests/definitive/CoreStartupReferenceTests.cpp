@@ -12,7 +12,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -700,6 +702,165 @@ namespace
                       read(R::AcknowledgedSequence) == (scenario == 1 || scenario == 7 ? 4u : 2u) &&
                       fixture.counters[47] == (scenario == 1 || scenario == 7 ? 2 : 1),
                   "explicit Stop remains clean after either a deferred-only session or a subsequent successful view");
+    }
+
+    void TestPreparedPlayerWorker(deonline::CoreStartupReference& worker, const std::filesystem::path& root, const std::wstring& mode,
+                                  const wchar_t* fixturePath)
+    {
+        namespace R = deonline::FrontendRuntimeReport;
+        namespace C = DefinitiveFrontendRuntime;
+        namespace P = DefinitivePreparedPlayer;
+        using Result = DefinitiveFrontend::Status;
+        const bool             available = mode == L"prepared-player-hidden";
+        const bool             missing = mode == L"prepared-player-missing";
+        std::optional<Fixture> fixture;
+        if (fixturePath)
+        {
+            fixture.emplace(980);
+            CopyCore(fixturePath, root);
+            SetEvent(fixture->release);
+        }
+        const auto generation = Fast([&] { return worker.BeginFrontendRuntime(&anchor); });
+        Check(generation != 0, "prepared observations use the ordinary retained runtime without input");
+        const auto deadline = GetTickCount64() + 15000;
+        const auto read = [&](std::uint32_t field) { return worker.ReadFrontendRuntime(field); };
+        const auto wait = [&](auto ready, const char* message)
+        {
+            while (!ready())
+            {
+                Check(worker.HeartbeatFrontendRuntime(generation) && worker.PollFrontendRuntime() == 0 && GetTickCount64() < deadline, message);
+                Sleep(5);
+            }
+        };
+        wait([&] { return worker.CaptureFrontendRuntime() && read(R::WorkerPhase) == static_cast<std::uint32_t>(R::Phase::Hidden); },
+             "prepared player runtime did not reach Hidden");
+        const auto core = GetModuleHandleW(L"core.dll");
+        Check(core && (GetProcAddress(core, "MTA_StepDEFrontendRuntimePreparedPlayerV1") != nullptr) == !missing && !worker.CaptureLocalInputRuntime() &&
+                  !read(R::ViewAttempts) && !read(R::CoreOffset + C::NetworkStarted) && !read(R::CoreOffset + C::GameplayReady) &&
+                  !read(R::CoreOffset + C::ViewBorrowed),
+              "selected Core export and isolated hidden runtime state must match this case");
+        deonline::PreparedPlayerReport report{};
+        const auto                     receive = [&](std::uint32_t sequence) { return worker.ReadPreparedPlayer(generation, sequence, report); };
+        const auto                     request = [&](std::uint32_t sequence, bool prepare)
+        { return Fast([&] { return worker.RequestPreparedPlayer(generation, sequence, 14000, prepare); }); };
+        Check(!receive(1) && !worker.RequestPreparedPlayer(generation + 1, 1, 14000, false) && !worker.RequestPreparedPlayer(generation, 0, 14000, false) &&
+                  !worker.RequestPreparedPlayer(generation, 1, 0, false) && !worker.RequestPreparedPlayer(generation, 1, 30001, false),
+              "no implicit player request or admission with invalid lease, generation or sequence");
+        bool        foreign = false;
+        std::thread begin([&] { foreign = worker.RequestPreparedPlayer(generation, 1, 14000, false); });
+        begin.join();
+        Check(!foreign, "only the runtime host thread may submit an observation");
+        // A nonblocking status capture may race a hidden publication. Retry
+        // this exact sequence only while no request has been accepted.
+        wait([&] { return request(1, false); }, "initial hidden player request was refused");
+        wait([&] { return receive(1) && (available ? report.state.session.frames != 0 : report.status == Result::Failed); },
+             "the worker did not report the first hidden observation or refusal");
+        Check(report.generation == generation && report.sequence == 1 && !report.state.paired && !report.state.script.localPedHandle &&
+                  !worker.RequestPreparedPlayer(generation, 1, 14000, false),
+              "an empty observation or refusal must preserve its exact request identity");
+        if (available)
+        {
+            Check(report.status == Result::Ok && report.state.runtimeGeneration == 0x10000005bull && report.state.transaction == 0x200000001ull &&
+                      report.state.phase == P::Phase::Observing && report.state.session.generation == 81 && !report.state.constructor.generation &&
+                      !receive(2) && !worker.ReadPreparedPlayer(generation + 1, 1, report) && !worker.CancelPreparedPlayer(generation, 2) &&
+                      !worker.CancelPreparedPlayer(generation + 1, 1) && !request(2, false),
+                  "the live Core transaction and clock must remain distinct from the host generation and sequence");
+            std::thread cancel([&] { foreign = receive(1) || worker.CancelPreparedPlayer(generation, 1); });
+            cancel.join();
+            Check(!foreign, "another thread cannot read or cancel the host's observation");
+        }
+        else
+            Check(report.state.phase == P::Phase::Idle && !report.state.transaction && !report.state.frame.frame,
+                  "missing export or unbound release Core must refuse without creating a transaction");
+
+        DefinitiveLocalPlayer::SampleV1 sample;
+        sample.generation = generation;
+        sample.sequence = 1;
+        sample.localPedHandle = 42;
+        sample.x = -12.5f;
+        sample.y = 3;
+        sample.z = 7;
+        sample.heading = 270;
+        sample.velocityX = -1;
+        sample.velocityY = 0.25f;
+        sample.velocityZ = 8;
+        const auto publish = [&](bool delayAcceptance = false)
+        {
+            if (delayAcceptance)
+                Set(L"MTA_CORE_FIXTURE_PLAYER_BUSY", L"1");
+            sample.sampleAtMs = GetTickCount64();
+            Check(worker.PublishLocalPlayer(sample), "a prepared observation or refusal must leave script delivery available");
+            const auto receipt = (static_cast<std::uint64_t>(generation) << 32) | sample.sequence;
+            if (delayAcceptance)
+            {
+                wait([&] { return WaitForSingleObject(fixture->movementRelease, 0) == WAIT_OBJECT_0 && receive(1); },
+                     "the worker did not attempt delivery of the replacement actor");
+                Check(worker.LocalPlayerReceipt() == receipt - 1 && report.state.session.sampleSequence == sample.sequence - 1 && !report.state.paired &&
+                          !report.state.script.localPedHandle && !report.state.frame.frame,
+                      "a new script selection must immediately hide the previous pair even while Core is busy");
+                Set(L"MTA_CORE_FIXTURE_PLAYER_BUSY", L"0");
+            }
+            wait([&] { return worker.LocalPlayerReceipt() == receipt; }, "hidden Core did not accept the requested player update");
+        };
+        publish();
+        if (available)
+        {
+            const auto pair = [&]
+            {
+                wait([&] { return receive(1) && report.state.paired && report.state.script.sequence == sample.sequence; },
+                     "the hidden request did not publish the current script selection");
+                const auto& state = report.state;
+                Check(report.status == Result::Ok && state.phase == P::Phase::Observing &&
+                          state.session.phase == mta::game_de::SessionPreparationPhase::Retained &&
+                          state.session.playerResult == mta::game_de::ClockResult::Ok && state.session.frames == state.frame.frame &&
+                          state.session.generation == state.frame.generation && state.session.sampleSequence == sample.sequence &&
+                          state.frame.sampleSequence == sample.sequence && state.session.frontendGeneration == generation &&
+                          state.frame.frontendGeneration == generation && !std::memcmp(&state.script, &sample, sizeof(sample)) &&
+                          state.frame.sampleAtMs == sample.sampleAtMs && state.frame.scriptModel == sample.modelId && state.frame.nativeModel == 72 &&
+                          state.frame.position[0] == 31.5f && state.script.x == -12.5f,
+                      "the worker must deliver both the independent native coordinates and the exact selected actor");
+            };
+            pair();
+            const auto first = report.state.frame.frame;
+            ++sample.sequence;
+            ++sample.localPedHandle;
+            publish(true);
+            pair();
+            Check(report.state.frame.frame > first, "replacement of a same-skin actor must advance the observed engine frame");
+            const auto last = report.state.frame.frame;
+            sample = {};
+            sample.generation = generation;
+            sample.sequence = 3;
+            publish();
+            wait([&] { return receive(1) && report.state.session.frames > last && !report.state.paired; },
+                 "withdrawal must invalidate the previous observation");
+            Check(!report.state.frame.frame && !report.state.script.localPedHandle && Fast([&] { return worker.CancelPreparedPlayer(generation, 1); }),
+                  "the host can cancel an active observation after withdrawal");
+            wait([&] { return receive(1) && report.state.phase == P::Phase::Idle; }, "cancel must await explicit Core retirement");
+            Check(report.status == Result::Ok && fixture->counters[41] == 1 && fixture->counters[42] == 1 && fixture->counters[43] == 1 && !request(1, true),
+                  "only a new sequence can begin preparation after a busy cancellation drains");
+            wait([&] { return request(2, true); }, "new preparation was refused after retirement");
+            wait([&] { return receive(2) && report.state.phase == P::Phase::Preparing; }, "the explicit preparation action did not reach Core");
+            Check(report.state.transaction == 0x200000002ull && !worker.CancelPreparedPlayer(generation, 1) && !report.state.paired && !receive(1),
+                  "a previous cancellation cannot affect a new preparation");
+        }
+        // Stop also has to drain a live preparation before Core shutdown.
+        AdmitRuntimeCommand(worker, generation, 1, R::Command::Stop);
+        while (worker.PollFrontendRuntime() == 0)
+        {
+            worker.HeartbeatFrontendRuntime(generation);
+            Check(GetTickCount64() < deadline, "prepared player retirement exceeded the host budget");
+            Sleep(5);
+        }
+        Check(worker.CaptureFrontendRuntime() && read(R::WorkerPhase) == static_cast<std::uint32_t>(R::Phase::Stopped) && !read(R::LastFailure) &&
+                  read(R::CleanupComplete) && read(R::CoreStoppedVerified) && read(R::CoreReleasedVerified) && read(R::CoreUnloadedVerified) &&
+                  !read(R::ViewAttempts) && !worker.LocalPlayerReceipt() && !GetModuleHandleW(L"core.dll") && !GetModuleHandleW(L"game_de.dll"),
+              "prepared player completion must retire the original hidden Core without opening a view");
+        if (fixture)
+            Check(fixture->counters[44] == 1 && fixture->counters[48] == (available ? 2 : 1) && fixture->counters[49] == 1 && !fixture->counters[2] &&
+                      fixture->counters[1] == fixture->counters[0] && !fixture->counters[47] && !fixture->counters[54] && !fixture->counters[55] &&
+                      (!available || (fixture->counters[41] == 2 && fixture->counters[42] == 2 && fixture->counters[43] == 2)),
+                  "all prepared calls and both cleanup retries must precede same-thread shutdown and unload");
     }
 
     void TestLocalRuntimeWorker(deonline::CoreStartupReference& worker, const std::filesystem::path& root, const std::wstring& mode,
@@ -2354,6 +2515,13 @@ int wmain(int argc, wchar_t** argv)
         {
             Check(argc == 4, "native host fixture requires its controlled Core DLL");
             TestNativeFrontendHost(worker, root, argv[2], argv[3]);
+        }
+        else if (std::wstring(argv[2]) == L"prepared-player-hidden" || std::wstring(argv[2]) == L"prepared-player-missing" ||
+                 std::wstring(argv[2]) == L"actual-prepared-player")
+        {
+            const bool actual = std::wstring(argv[2]) == L"actual-prepared-player";
+            Check(argc == (actual ? 3 : 4), "prepared player worker requires the designated Core fixture or the staged release root");
+            TestPreparedPlayerWorker(worker, root, argv[2], actual ? nullptr : argv[3]);
         }
         else if (std::wstring(argv[2]).find(L"frontend-admission-") == 0)
         {

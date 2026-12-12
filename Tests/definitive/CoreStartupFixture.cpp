@@ -25,6 +25,9 @@
 #include "../../Client/core/DefinitiveFrontendStartup.h"
 #include "../../Client/core/DefinitiveFrontendRuntime.h"
 #include "../../Client/core/DefinitiveLocalInputRuntime.h"
+#if defined(CORE_FIXTURE_PREPARED_PLAYER)
+    #include "../../Client/core/DefinitivePreparedPlayer.h"
+#endif
 #include <filesystem>
 #include <stdexcept>
 #if defined(CORE_FIXTURE_MOVEANIM_WORKER)
@@ -504,16 +507,112 @@ extern "C" __declspec(dllexport) std::uint32_t MTA_DEFrontendRuntimeApiVersion()
 {
     return Setting(L"MTA_CORE_FIXTURE_RUNTIME_MODE") == 8 ? 2u : 1u;
 }
+#if defined(CORE_FIXTURE_PREPARED_PLAYER)
+namespace
+{
+    // Keep the Core, native clock and script generations distinct. A truncated
+    // Core generation or a script generation sent to Core must fail here.
+    constexpr std::uint64_t         preparedRuntime = 0x10000005bull;
+    std::uint64_t                   preparedTransaction = 0, preparedFrame = 0;
+    bool                            preparing = false, draining = false;
+    DefinitiveLocalPlayer::SampleV1 preparedSample;
+
+    // Both an explicit End and runtime shutdown retire the same Core lease.
+    bool RetirePreparedPlayer()
+    {
+        if (!draining)
+        {
+            Call(42);
+            draining = true;
+            return false;
+        }
+        Call(43);
+        draining = false;
+        preparedTransaction = 0;
+        return true;
+    }
+}
+
+extern "C" __declspec(dllexport) DefinitiveFrontend::Status MTA_StepDEFrontendRuntimePreparedPlayerV1(void*                                      handle,
+                                                                                                      const DefinitivePreparedPlayer::RequestV1* request,
+                                                                                                      DefinitivePreparedPlayer::StateV1*         output)
+{
+    namespace P = DefinitivePreparedPlayer;
+    using namespace mta::game_de;
+    if (handle != &runtimeOwner || !counters || static_cast<DWORD>(counters[0]) != GetCurrentThreadId() || runtimeViewActive || !request || !output ||
+        request->runtimeGeneration != preparedRuntime || request->size != sizeof(*request) || request->version != P::ApiVersion || request->reserved[0] ||
+        request->reserved[1] || output->size != sizeof(*output) || output->version != P::ApiVersion)
+        return P::Status::InvalidArgument;
+    P::StateV1 state;
+    state.runtimeGeneration = preparedRuntime;
+    if (request->action == P::Action::Observe || request->action == P::Action::PrepareAndObserve)
+    {
+        if (preparedTransaction || request->transaction || request->maximumDurationMs != 14000)
+            return P::Status::InvalidArgument;
+        Call(41);
+        preparedTransaction = 0x200000000ull + static_cast<std::uint32_t>(counters[41]);
+        preparing = request->action == P::Action::PrepareAndObserve;
+        preparedFrame = 0;
+    }
+    else if (!preparedTransaction || request->transaction != preparedTransaction || request->maximumDurationMs ||
+             (request->action != P::Action::Advance && request->action != P::Action::End))
+        return P::Status::InvalidArgument;
+    state.transaction = preparedTransaction;
+    if (request->action == P::Action::End || draining)
+    {
+        if (!RetirePreparedPlayer())
+        {
+            state.phase = P::Phase::Draining;
+            *output = state;
+            return P::Status::Busy;
+        }
+    }
+    else if (preparing)
+        state.phase = P::Phase::Preparing;
+    else
+    {
+        state.phase = P::Phase::Observing;
+        if (request->action == P::Action::Advance)
+        {
+            state.session.generation = 81;
+            state.session.frames = ++preparedFrame;
+            state.session.phase = SessionPreparationPhase::Retained;
+            state.session.result = ClockResult::Ok;
+            state.session.missingProviders = MissingPlayerMotion;
+            if (preparedSample.localPedHandle)
+            {
+                state.session.playerResult = ClockResult::Ok;
+                state.session.frontendGeneration = state.frame.frontendGeneration = preparedSample.generation;
+                state.session.sampleSequence = state.frame.sampleSequence = preparedSample.sequence;
+                state.frame.generation = state.session.generation;
+                state.frame.frame = state.session.frames;
+                state.frame.sampleAtMs = preparedSample.sampleAtMs;
+                state.frame.scriptModel = preparedSample.modelId;
+                state.frame.nativeModel = 72;
+                state.frame.position[0] = 31.5f;
+                state.script = preparedSample;
+                state.paired = 1;
+            }
+        }
+    }
+    *output = state;
+    return P::Status::Ok;
+}
+#endif
 extern "C" __declspec(dllexport) DefinitiveFrontendRuntime::Status MTA_UpdateDEFrontendRuntimeLocalPlayerV1(void* handle, std::uint64_t coreGeneration,
                                                                                                             const DefinitiveLocalPlayer::SampleV1* sample)
 {
     using Status = DefinitiveFrontendRuntime::Status;
-    if (handle != &runtimeOwner || coreGeneration != runtimeOwner[DefinitiveFrontendRuntime::SessionGenerationLow] || !counters ||
-        static_cast<DWORD>(counters[0]) != GetCurrentThreadId() || !sample || !DefinitiveLocalPlayer::IsValidSample(*sample))
+    const auto expectedGeneration = static_cast<std::uint64_t>(runtimeOwner[DefinitiveFrontendRuntime::SessionGenerationLow]) |
+                                    (static_cast<std::uint64_t>(runtimeOwner[DefinitiveFrontendRuntime::SessionGenerationHigh]) << 32);
+    if (handle != &runtimeOwner || coreGeneration != expectedGeneration || !counters || static_cast<DWORD>(counters[0]) != GetCurrentThreadId() || !sample ||
+        !DefinitiveLocalPlayer::IsValidSample(*sample))
         return Status::InvalidArgument;
+#if !defined(CORE_FIXTURE_PREPARED_PLAYER)
     if (sample->localPedHandle && (sample->localPedHandle != 42 || sample->modelId != 0 || sample->x != -12.5f || sample->y != 3 || sample->z != 7 ||
                                    sample->heading != 270 || sample->velocityX != -1 || sample->velocityY != 0.25f || sample->velocityZ != 8))
         return Status::InvalidArgument;
+#endif
     if (Setting(L"MTA_CORE_FIXTURE_PLAYER_BUSY"))
     {
         const auto observed = Event(L"MTA_CORE_FIXTURE_MOVEMENT_RELEASE", EVENT_MODIFY_STATE);
@@ -523,6 +622,9 @@ extern "C" __declspec(dllexport) DefinitiveFrontendRuntime::Status MTA_UpdateDEF
         CloseHandle(observed);
         return Status::Busy;
     }
+#if defined(CORE_FIXTURE_PREPARED_PLAYER)
+    preparedSample = *sample;
+#endif
     return Status::Ok;
 }
 extern "C" __declspec(dllexport) void* MTA_BeginDEFrontendRuntime(std::uint32_t version)
@@ -542,6 +644,11 @@ extern "C" __declspec(dllexport) void* MTA_BeginDEFrontendRuntime(std::uint32_t 
     runtimeOwner[S::CapabilitiesLow] = 33;
     for (std::uint32_t field = C::SessionGenerationLow; field <= C::BindingLoads; ++field)
         runtimeOwner[field] = field == C::SessionGenerationHigh ? 0u : 1u;
+#if defined(CORE_FIXTURE_PREPARED_PLAYER)
+    runtimeOwner[C::SessionGenerationLow] = static_cast<std::uint32_t>(preparedRuntime);
+    runtimeOwner[C::SessionGenerationHigh] = static_cast<std::uint32_t>(preparedRuntime >> 32);
+    preparedSample = {};
+#endif
     runtimeOwner[C::HiddenNeutralVerified] = runtimeOwner[C::ConfigurationReadOnly] = 1;
     runtimeOwner[C::BindCount] = 87;
     localRuntime = {};
@@ -574,6 +681,12 @@ extern "C" __declspec(dllexport) DefinitiveFrontendRuntime::Status MTA_PulseDEFr
     Call(46);
     if (handle != &runtimeOwner)
         return DefinitiveFrontend::Status::InvalidArgument;
+#if defined(CORE_FIXTURE_PREPARED_PLAYER)
+    // The real controller will not grant its ordinary pulse while the
+    // prepared player owner has the clock. Only Step can advance it.
+    if (preparedTransaction)
+        return DefinitiveFrontend::Status::Busy;
+#endif
 #if defined(CORE_FIXTURE_MOVEANIM_WORKER)
     if (MoveAnimWorkerFixture::Enabled())
         MoveAnimWorkerFixture::Pulsed();
@@ -1058,6 +1171,10 @@ extern "C" __declspec(dllexport) DefinitiveFrontendRuntime::Status MTA_ShutdownD
     Call(48);
     if (handle != &runtimeOwner || runtimeViewActive)
         return DefinitiveFrontend::Status::Busy;
+#if defined(CORE_FIXTURE_PREPARED_PLAYER)
+    if (preparedTransaction && !RetirePreparedPlayer())
+        return DefinitiveFrontend::Status::Busy;
+#endif
 #if defined(CORE_FIXTURE_MOVEANIM_WORKER)
     if (MoveAnimWorkerFixture::Enabled())
         return MoveAnimWorkerFixture::Shutdown();

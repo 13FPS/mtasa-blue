@@ -82,6 +82,29 @@ for a live game.
 
 ### Running a prepared player transaction
 
+The x64 [C++ bridge](Bridge.h) can run an observation on the hidden
+frontend worker. On the bound controller thread, start an ordinary
+`DE_FrontendRuntimeStartV1` runtime and wait for `Hidden`. Keep sending
+the host heartbeat and publishing local player samples. Local input and
+automatic views own separate startup paths and cannot submit this work.
+
+* Call `deonline::RequestPreparedPlayer(generation, sequence, durationMs, prepare)`
+  with the frontend generation and a fresh, increasing nonzero sequence.
+  Use `false` to observe existing state. Only `true` requests constructor
+  writes. Acceptance queues the request. It does not confirm admission.
+* Poll `deonline::ReadPreparedPlayer(generation, sequence, report)` for a
+  copy. Use the script and frame only with `Ok` and `report.state.paired == 1`.
+  A replacement, withdrawal, cancellation or expired sample clears the pair
+  immediately. An older Core without the export reports `Failed` and `Idle`.
+* Call `deonline::CancelPreparedPlayer(generation, sequence)` and wait for
+  `Idle` before submitting another request. A view command also preempts the
+  observation. Stop drains the active lease through Core shutdown.
+
+The worker owns the following Core calls. A controller using the bridge
+must leave those calls to the worker. Ordinary menu startup makes no
+prepared player request. This path does not start Deathmatch or certify
+that the native service groups are complete.
+
 The retained Core runtime exports `MTA_StepDEFrontendRuntimePreparedPlayerV1`
 for a hidden runtime on its producer thread. Use the Core runtime generation
 from its snapshot. The bridge and the two native clocks have their own

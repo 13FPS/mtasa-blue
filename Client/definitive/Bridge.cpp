@@ -709,6 +709,26 @@ std::uint32_t DE_FrontendRuntimeReadV1(std::uint32_t field)
     return ControllerAccessAllowed() ? coreStartup.ReadFrontendRuntime(field) : 0;
 }
 
+namespace deonline
+{
+    // Keep ownership with the controller that started the worker. Loading the
+    // SDK or polling the frontend cannot initiate a player transaction.
+    bool RequestPreparedPlayer(std::uint32_t generation, std::uint32_t sequence, std::uint32_t maximumDurationMs, bool prepare) noexcept
+    {
+        return ControllerAccessAllowed() && coreStartup.RequestPreparedPlayer(generation, sequence, maximumDurationMs, prepare);
+    }
+
+    bool CancelPreparedPlayer(std::uint32_t generation, std::uint32_t sequence) noexcept
+    {
+        return ControllerAccessAllowed() && coreStartup.CancelPreparedPlayer(generation, sequence);
+    }
+
+    bool ReadPreparedPlayer(std::uint32_t generation, std::uint32_t sequence, PreparedPlayerReport& output) noexcept
+    {
+        return ControllerAccessAllowed() && coreStartup.ReadPreparedPlayer(generation, sequence, output);
+    }
+}
+
 std::uint32_t DE_LocalInputRuntimeApiVersionV1()
 {
     return DefinitiveLocalInputRuntime::ApiVersion;

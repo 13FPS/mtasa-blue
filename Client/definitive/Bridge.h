@@ -7,11 +7,14 @@
 
 #include <cstdint>
 #include "NativeFrontendHost.h"
+#include "PreparedPlayerChannel.h"
 
 #ifdef DE_BRIDGE_EXPORTS
     #define DE_BRIDGE_API extern "C" __declspec(dllexport)
+    #define DE_BRIDGE_CPP_API __declspec(dllexport)
 #else
     #define DE_BRIDGE_API extern "C" __declspec(dllimport)
+    #define DE_BRIDGE_CPP_API __declspec(dllimport)
 #endif
 
 // This ABI carries values rather than classic GTA pointers. A future DE adapter
@@ -35,6 +38,17 @@ DE_BRIDGE_API int           DE_FrontendRuntimeHeartbeatV1(std::uint32_t generati
 DE_BRIDGE_API int           DE_FrontendRuntimePollV1();
 DE_BRIDGE_API int           DE_FrontendRuntimeCaptureV1();
 DE_BRIDGE_API std::uint32_t DE_FrontendRuntimeReadV1(std::uint32_t field);
+
+// Only the existing controller can request work on its retained Core.
+// The typed report and explicit preparation choice stay on the C++ SDK.
+namespace deonline
+{
+    DE_BRIDGE_CPP_API bool RequestPreparedPlayer(std::uint32_t generation, std::uint32_t sequence, std::uint32_t maximumDurationMs, bool prepare) noexcept;
+    DE_BRIDGE_CPP_API bool CancelPreparedPlayer(std::uint32_t generation, std::uint32_t sequence) noexcept;
+    DE_BRIDGE_CPP_API bool ReadPreparedPlayer(std::uint32_t generation, std::uint32_t sequence, PreparedPlayerReport& output) noexcept;
+}
+#undef DE_BRIDGE_CPP_API
+
 // The existing menu runtime may opt into actual configured local input after
 // Hide. Its separate32-word record never changes the frontend416 ABI.
 DE_BRIDGE_API std::uint32_t DE_LocalInputRuntimeApiVersionV1();

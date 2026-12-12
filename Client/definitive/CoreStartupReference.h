@@ -29,6 +29,7 @@
 #include "../core/DefinitiveLocalInputRuntime.h"
 #include "FrontendRuntimeMailbox.h"
 #include "LocalPlayerMailbox.h"
+#include "PreparedPlayerChannel.h"
 #include "FrontendRuntimeCache.h"
 #include "FrontendAdmissionSample.h"
 
@@ -101,6 +102,9 @@ namespace deonline
         bool          CaptureLocalInputRuntime() noexcept;
         std::uint32_t ReadLocalInputRuntime(std::uint32_t field) const noexcept;
         bool          PublishLocalPlayer(const DefinitiveLocalPlayer::SampleV1& sample) noexcept;
+        bool          RequestPreparedPlayer(std::uint32_t generation, std::uint32_t sequence, std::uint32_t maximumDurationMs, bool prepare) noexcept;
+        bool          CancelPreparedPlayer(std::uint32_t generation, std::uint32_t sequence) noexcept;
+        bool          ReadPreparedPlayer(std::uint32_t generation, std::uint32_t sequence, PreparedPlayerReport& output) const noexcept;
         std::uint64_t LocalPlayerReceipt() const noexcept { return localPlayerReceipt.load(std::memory_order_acquire); }
         bool          CommandFrontendRuntime(std::uint32_t generation, std::uint32_t sequence, std::uint32_t command) noexcept;
         bool          HeartbeatFrontendRuntime(std::uint32_t generation) noexcept;
@@ -140,6 +144,7 @@ namespace deonline
         void                      PublishFrontendStartup(const FrontendStartupReport::Snapshot& report) noexcept;
         void                      RunFrontendRuntime(HMODULE core, const std::wstring& mtaDirectory, const std::wstring& gtaDirectory) noexcept;
         bool                      DeliverLocalPlayer() noexcept;
+        bool                      AllowsPreparedPlayer(std::uint32_t generation) const noexcept;
         void                      PublishRuntime() noexcept;
         void                      FinishRuntime(HMODULE core) noexcept;
         static bool               RuntimeViewCancelled();
@@ -242,6 +247,7 @@ namespace deonline
         DefinitiveLocalInputRuntime::Snapshot                     capturedLocalInputRuntime{};
         FrontendRuntimeMailbox                                    runtimeMailbox;
         LocalPlayerMailbox                                        localPlayerMailbox;
+        PreparedPlayerChannel                                     preparedPlayerChannel;
         std::atomic<std::uint64_t>                                localPlayerReceipt{0};
         // Only the worker accesses this binding while its retained Core and module are alive.
         DefinitiveFrontendRuntime::UpdateLocalPlayer localPlayerUpdate = nullptr;

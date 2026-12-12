@@ -5,6 +5,7 @@
 
 #include "CoreStartupReference.h"
 #include "FrontendMoveAnimWorkloadGate.h"
+#include "PreparedPlayerWorker.h"
 #include <cstring>
 #include "../core/DefinitiveFrontend.h"
 #include "../game_de/NativeRenderObservation.h"
@@ -178,6 +179,7 @@ namespace deonline
             if (!token || runtimeHostLease.Begin(current, GetTickCount64()) != token)
                 return false;
             localPlayerMailbox.Begin(token);
+            preparedPlayerChannel.Reset();
             localPlayerReceipt.store(0, std::memory_order_release);
             deliveredLocalPlayerSequence = 0;
         }
@@ -901,6 +903,49 @@ namespace deonline
                runtimeHostLease.AllowsPublication(GetCurrentThreadId(), sample.generation, now) && localPlayerMailbox.Publish(sample, now);
     }
 
+    bool CoreStartupReference::AllowsPreparedPlayer(std::uint32_t generation) const noexcept
+    {
+        // A native input or automatically shown view can acquire its own clock
+        // without a controller command. Never let a manual request race it.
+        return ownerThread.load() == GetCurrentThreadId() && frontendRuntimeRequested && !localInputRuntimeRequested && !loadedWorldAutoShowRequested &&
+               IsPending() && !cancellation.load() && !runtimeMailbox.Stopping() &&
+               runtimeHostLease.AllowsPublication(GetCurrentThreadId(), generation, GetTickCount64());
+    }
+
+    bool CoreStartupReference::RequestPreparedPlayer(std::uint32_t generation, std::uint32_t sequence, std::uint32_t maximumDurationMs, bool prepare) noexcept
+    {
+        namespace R = FrontendRuntimeReport;
+        R::Snapshot visible{};
+        return AllowsPreparedPlayer(generation) && runtimeMailbox.Pending().command == R::Command::None && runtimeCache.Capture(visible) &&
+               visible[R::SessionGenerationLow] == generation && visible[R::WorkerPhase] == static_cast<std::uint32_t>(R::Phase::Hidden) &&
+               !visible[R::LastFailure] && preparedPlayerChannel.Submit(sequence, maximumDurationMs, prepare);
+    }
+
+    bool CoreStartupReference::CancelPreparedPlayer(std::uint32_t generation, std::uint32_t sequence) noexcept
+    {
+        return AllowsPreparedPlayer(generation) && preparedPlayerChannel.Cancel(sequence);
+    }
+
+    bool CoreStartupReference::ReadPreparedPlayer(std::uint32_t generation, std::uint32_t sequence, PreparedPlayerReport& output) const noexcept
+    {
+        PreparedPlayerReport next;
+        if (!AllowsPreparedPlayer(generation) || !preparedPlayerChannel.Capture(generation, sequence, next))
+            return false;
+        // A new selection, withdrawal or timeout invalidates the pair even
+        // before the worker gets its next opportunity to deliver an update.
+        DefinitiveLocalPlayer::SampleV1 latest;
+        if (next.state.paired &&
+            (runtimeMailbox.Pending().command != FrontendRuntimeReport::Command::None || !localPlayerMailbox.Capture(generation, GetTickCount64(), latest) ||
+             std::memcmp(&latest, &next.state.script, sizeof(latest)) != 0))
+        {
+            next.state.paired = 0;
+            next.state.frame = {};
+            next.state.script = {};
+        }
+        output = next;
+        return true;
+    }
+
     bool CoreStartupReference::DeliverLocalPlayer() noexcept
     {
         DefinitiveLocalPlayer::SampleV1 sample;
@@ -1347,6 +1392,7 @@ namespace deonline
         using SetDirectory = void (*)(const wchar_t*, std::size_t);
         const auto version = reinterpret_cast<Version>(GetProcAddress(core, "MTA_DEFrontendRuntimeApiVersion"));
         const auto updatePlayer = reinterpret_cast<C::UpdateLocalPlayer>(GetProcAddress(core, "MTA_UpdateDEFrontendRuntimeLocalPlayerV1"));
+        const auto stepPlayer = reinterpret_cast<DefinitivePreparedPlayer::Step>(GetProcAddress(core, "MTA_StepDEFrontendRuntimePreparedPlayerV1"));
         const auto begin = reinterpret_cast<C::Begin>(GetProcAddress(core, "MTA_BeginDEFrontendRuntime"));
         const auto read = reinterpret_cast<C::Read>(GetProcAddress(core, "MTA_ReadDEFrontendRuntime"));
         const auto pulse = reinterpret_cast<C::Pulse>(GetProcAddress(core, "MTA_PulseDEFrontendRuntime"));
@@ -1657,6 +1703,7 @@ namespace deonline
             localPlayerUpdate = updatePlayer;
             localPlayerCore = handle;
             localPlayerCoreGeneration = coreGeneration;
+            PreparedPlayerWorker playerWorker(preparedPlayerChannel, runtimeMailbox.Generation(), handle, coreGeneration, stepPlayer);
             if (!hidden(lastCore) || !sampleLocal())
                 fail(R::Failure::CoreState);
             if (!runtimeReport[R::LastFailure] && bindingPersistenceRequested)
@@ -1698,6 +1745,24 @@ namespace deonline
                 {
                     fail(R::Failure::CoreRead);
                     break;
+                }
+                // A manual observation owns all pulses until its End succeeds.
+                // Stop goes straight to Core shutdown, which drains that same
+                // owner even after an incomplete or malformed response.
+                const auto playerStep = playerWorker.Poll(runtimeMailbox.Pending().command != R::Command::None, moveAnimGate.Blocks());
+                if (playerStep == PreparedPlayerWorker::Result::Fault)
+                {
+                    // Revoke any previously cached pair before cleanup or a
+                    // faulting Core can remain retained across host reads.
+                    runtimeHostLease.Revoke();
+                    fail(R::Failure::CoreState);
+                    break;
+                }
+                if (playerStep == PreparedPlayerWorker::Result::Owned)
+                {
+                    PublishRuntime();
+                    Sleep(50);
+                    continue;
                 }
                 if (pending.command == R::Command::Show && moveAnimGate.Blocks())
                 {

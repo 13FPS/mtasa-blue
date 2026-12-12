@@ -12,6 +12,7 @@
 #include <Psapi.h>
 #include <game/CGame.h>
 #include <game/CPools.h>
+#include <game/CPoolUsage.h>
 #include "CModelCacheManager.h"
 
 DECLARE_ENUM(ePools);
@@ -142,15 +143,18 @@ namespace
                 // Replace ~X0 with X
                 if (const char* szPos = strchr(szText, '~'))
                 {
-                    uint     iPos = (uint)szPos - (uint)szText;
-                    SStringX strText(szText);
-                    if (szPos[2] == '0')
+                    // Work in string offsets even on x64. A final '~' has
+                    // no following character and must not read past the NUL.
+                    const auto iPos = static_cast<std::size_t>(szPos - szText);
+                    strTemp.assign(szText);
+                    if (szPos[1] && szPos[2] == '0')
                     {
-                        strTemp = strText.SubStr(0, iPos) + strText.SubStr(iPos + 1, 1) + strText.SubStr(iPos + 3);
+                        strTemp.erase(iPos + 2, 1);
+                        strTemp.erase(iPos, 1);
                     }
                     else
                     {
-                        strTemp = strText.SubStr(0, iPos) + strText.SubStr(iPos + 2);
+                        strTemp.erase(iPos, 2);
                     }
                     szText = strTemp;
                 }
@@ -985,11 +989,15 @@ void CMemStats::CreateTables()
         for (int i = 0; i < MAX_POOLS; i++)
         {
             SString strName = EnumToString((ePools)i);
-            int     iDefCapacity = g_pCore->GetGame()->GetPools()->GetPoolDefaultCapacity((ePools)i);
-            int     iCapacity = g_pCore->GetGame()->GetPools()->GetPoolCapacity((ePools)i);
-            int     iUsedSpaces = g_pCore->GetGame()->GetPools()->GetNumberOfUsedSpaces((ePools)i);
-            int     iUsedPercent = iCapacity > 0 ? (iUsedSpaces * 100 / iCapacity) : 0;
-            table.AddRow(SString("%s|%d|%d|%d%%", *strName, iCapacity, iUsedSpaces, iUsedPercent));
+            const auto usage = MtaGame::ReadPoolUsage(g_pCore->GetGame()->GetPools(), static_cast<ePools>(i));
+            // Unsupported pools must not abort the overlay or look empty.
+            if (!usage)
+            {
+                table.AddRow(SString("%s|N/A|N/A|N/A", *strName));
+                continue;
+            }
+            const int usedPercent = static_cast<int>(static_cast<std::int64_t>(usage->used) * 100 / usage->capacity);
+            table.AddRow(SString("%s|%d|%d|%d%%", *strName, usage->capacity, usage->used, usedPercent));
         }
     }
 }

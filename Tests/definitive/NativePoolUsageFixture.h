@@ -114,6 +114,23 @@ namespace NativePoolUsageFixture
     {
         State state(image, writer, host);
         check(state.Ready(), "seven genuine owned native pool allocations exist");
+        // The default reader additionally qualifies the building class.
+        // Supply the same fixture identity as the reset-owner test.
+        namespace Building = mta::game_de::NativeBuildingPoolDefaultProfile;
+        state.Global(Building::VtableRva, image + Building::DestructorRva, PAGE_READONLY);
+        CPools* receiver = &sdk;
+        check(receiver->GetPoolDefaultCapacity(BUILDING_POOL) == mta::game_de::NativeBuildingPoolDefaultProfile::OriginalCapacity,
+              "SDK building default uses the verified original capacity");
+        bool refusedDefault = false;
+        try
+        {
+            (void)receiver->GetPoolDefaultCapacity(PED_POOL);
+        }
+        catch (const std::runtime_error&)
+        {
+            refusedDefault = true;
+        }
+        check(refusedDefault && !MtaGame::ReadPoolUsage(nullptr, PED_POOL), "an unrelated pool cannot inherit the building default");
         const auto unchanged = [&](std::size_t selected, const char* reason)
         {
             Value      output{0xabcde, 0xfedcb};
@@ -155,6 +172,9 @@ namespace NativePoolUsageFixture
                       sdk.GetPoolCapacity(SdkKinds[selected]) == static_cast<int>(capacity) &&
                       sdk.GetNumberOfUsedSpaces(SdkKinds[selected]) == static_cast<int>(expected),
                   "both actual CPools SDK virtuals and the status path consume the same owner-bound native allocation census");
+            const auto usage = MtaGame::ReadPoolUsage(receiver, SdkKinds[selected]);
+            check(usage && usage->capacity == static_cast<int>(capacity) && usage->used == static_cast<int>(expected),
+                  "SDK usage returns the matching capacity and occupied rows together");
             if (Kinds[selected] == Kind::Ped)
                 check(sdk.GetPedCount() == 0 && expected > 0, "native ped used spaces remain independent of the CPU borrowed-wrapper registration count");
 
@@ -302,6 +322,7 @@ namespace NativePoolUsageFixture
                 refusedUsed = true;
             }
             check(refusedCapacity && refusedUsed, "unsupported CPools virtuals throw instead of fabricating an empty native pool");
+            check(!MtaGame::ReadPoolUsage(receiver, unsupported), "diagnostics distinguish unsupported pools from empty allocations");
         }
         std::puts("Production native pool usage census completed");
     }

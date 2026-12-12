@@ -1063,7 +1063,7 @@ $sourceNames += @('Client/game_de/NativeCameraSphereVisibleAccess.h','Client/gam
     # its remaining rejecting methods belong only to the selected new scope.
     $sourceNames += @('Client/game_de/NativePoolUsageAccess.h','Client/game_de/NativePoolUsageMemory.h','Client/game_de/NativePoolUsageMemory.cpp')
     if($Scope -in @('PoolUsageOwner','NestedPoolReadersOwner')){
-        $sourceNames += @('Client/game_de/CPoolsUsageDE.h','Client/game_de/CPoolsUsageDE.cpp',
+        $sourceNames += @('Client/game_de/CPoolsUsageDE.h','Client/game_de/CPoolsUsageDE.cpp','Client/sdk/game/CPoolUsage.h',
             'Client/game_de/CPoolsEntityDE.h','Client/game_de/CPoolsEntityDE.cpp',
             'Tests/definitive/NativePoolUsageFixture.h','Tests/definitive/NativePoolUsageOwnerTests.inl',
             'Tests/definitive/Write-PoolUsageFixture.ps1','Tests/definitive/NativeWorldIplFixture.h',

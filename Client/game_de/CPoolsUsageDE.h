@@ -6,17 +6,20 @@
 #pragma once
 #include "CPoolsEntityDE.h"
 #include "NativePoolUsageAccess.h"
+#include <game/CPoolUsage.h>
 
 namespace mta::game_de
 {
     // The existing SDK object and ped registry remain the same receiver. Only
-    // current allocation usage is implemented here; allocation, resizing and
-    // unsupported default/max-capacity policies still require their own owner.
-    class CPoolsUsageDE : public CPoolsEntityDE
+    // BUILDING has a verified original capacity. Allocation, resizing and
+    // modded limits still require their own owner.
+    class CPoolsUsageDE : public CPoolsEntityDE, public MtaGame::CPoolUsageQuery
     {
     public:
         int         GetNumberOfUsedSpaces(ePools) override;
         int         GetPoolCapacity(ePools) override;
+        int                               GetPoolDefaultCapacity(ePools) override;
+        std::optional<MtaGame::PoolUsage> QueryPoolUsage(ePools) noexcept override;
         ClockResult ReadPoolUsage(ePools, NativePoolUsageAccess::Value&) noexcept;
 
     protected:

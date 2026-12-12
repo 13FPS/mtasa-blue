@@ -52,6 +52,27 @@ namespace mta::game_de
         output = value;
         return ClockResult::Ok;
     }
+    std::optional<MtaGame::PoolUsage> CPoolsUsageDE::QueryPoolUsage(ePools pool) noexcept
+    {
+        NativePoolUsageAccess::Value value;
+        if (ReadPoolUsage(pool, value) != ClockResult::Ok)
+            return std::nullopt;
+        return MtaGame::PoolUsage{static_cast<int>(value.capacity), static_cast<int>(value.used)};
+    }
+
+    int CPoolsUsageDE::GetPoolDefaultCapacity(ePools pool)
+    {
+        // This is the original allocation policy, independent of any live
+        // resize. Only the building pool has a qualified original in DE.
+        if (pool != BUILDING_POOL)
+            RequireUsage(ClockResult::InvalidArgument, "GetPoolDefaultCapacity");
+        std::uint32_t capacity{};
+        RequireUsage(usageOwner.ReadDefaultBuildingPoolCapacity(capacity), "GetPoolDefaultCapacity");
+        if (!capacity || capacity > static_cast<std::uint32_t>((std::numeric_limits<int>::max)()))
+            RequireUsage(ClockResult::BindingChanged, "GetPoolDefaultCapacity");
+        return static_cast<int>(capacity);
+    }
+
     void CPoolsUsageDE::RequireUsage(ClockResult result, const char* operation)
     {
         if (result != ClockResult::Ok)

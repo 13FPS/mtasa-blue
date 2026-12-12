@@ -7,13 +7,13 @@ function Write-PoolUsageFixture([string]$RepositoryRoot,[string]$OutputPath) {
     $text=[IO.File]::ReadAllText($parentPath).Replace('namespace pool_registry_fixture {','namespace pool_usage_fixture {')
     $text=$text.Replace('class Pools final : public mta::game_de::CPoolsDE','class Pools final : public mta::game_de::CPoolsUsageDE')
     $text=$text.Replace(': CPoolsDE(owner,factory){}',': CPoolsUsageDE(owner,factory){}')
-    $remove='(?m)^.*\b(?:GetEntity|GetClientEntity|GetPoolCapacity|GetNumberOfUsedSpaces)\([^\r\n]+\r?\n'
-    if([regex]::Matches($text,$remove).Count -ne 4){throw 'The four newly inherited pool SDK methods are not unique.'}
+    $remove='(?m)^.*\b(?:GetEntity|GetClientEntity|GetPoolCapacity|GetNumberOfUsedSpaces|GetPoolDefaultCapacity)\([^\r\n]+\r?\n'
+    if([regex]::Matches($text,$remove).Count -ne 5){throw 'The five newly inherited pool SDK methods are not unique.'}
     $text=[regex]::Replace($text,$remove,'')
     $pools=[regex]::Match($text,'(?s)class Pools final :.*?\r?\n};')
     $declarations=@($pools.Value -split '\r?\n'|Where-Object{$_ -match '\s+override\b' -and $_ -notmatch '~Pools'}|
         ForEach-Object{[regex]::Replace($_,'\s+override\b.*$',' override;')})
-    if($declarations.Count -ne 23){throw 'Remaining pool factory/allocation surface changed.'}
+    if($declarations.Count -ne 22){throw 'Remaining pool factory/allocation surface changed.'}
     $probes=@('namespace pool_usage_fixture {','static_assert(!std::is_abstract_v<Pools>);')
     for($omit=0;$omit -lt $declarations.Count;++$omit) {
         $probes+='class Missing'+$omit+' : public mta::game_de::CPoolsUsageDE {public:'
@@ -24,5 +24,5 @@ function Write-PoolUsageFixture([string]$RepositoryRoot,[string]$OutputPath) {
     $probes+='}'
     [IO.File]::WriteAllText($OutputPath,$text+"`n"+($probes -join "`n")+"`n",[Text.UTF8Encoding]::new($false))
     [ordered]@{path=$OutputPath;sha256=(Get-FileHash -LiteralPath $OutputPath -Algorithm SHA256).Hash.ToLowerInvariant();
-        inheritedPoolSignatures=11;rejectingPoolSignatures=23;pureOmissionProbes=23;parent=$parent;historicalTestsExecuted=$false;productionFactoryPublished=$false}
+        inheritedPoolSignatures=12;rejectingPoolSignatures=22;pureOmissionProbes=22;parent=$parent;historicalTestsExecuted=$false;productionFactoryPublished=$false}
 }

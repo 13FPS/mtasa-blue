@@ -79,29 +79,45 @@ namespace mta::game_de
                 sessionPools = &pools;
             }
 
-            CPlayerPed* created = nullptr;
-            auto        result = factory.Create(game, pools, created);
-            if (result != ClockResult::Ok)
-                return result;
-
-            std::uint32_t currentHandle{};
-            result = sampleReader.Read(currentHandle);
-            if (result == ClockResult::Ok && (!hasSelectedHandle || currentHandle != selectedHandle))
-                result = ClockResult::BindingChanged;
-            if (result == ClockResult::Ok && (game.GetPools() != &pools || !pools.HasNativeOwner(nativeOwner)))
-                result = ClockResult::BindingChanged;
-            CPed* verified = nullptr;
-            if (result == ClockResult::Ok)
-                result = pools.ReadPedFromRef(currentHandle, verified);
-            if (result == ClockResult::Ok && (retireRequested || verified != created))
-                result = retireRequested ? ClockResult::Stopped : ClockResult::BindingChanged;
-            if (result != ClockResult::Ok)
+            // The final sample read can inspect the provisional row and call
+            // Cancel. Keep it inside the same guard as service acquisition.
+            const auto prepare = [&](CPlayerPedCompositionDE& created, const bool& cancelled) noexcept
             {
-                const auto cleanup = factory.Retire();
-                return cleanup == ClockResult::Ok ? result : cleanup;
-            }
-            output = created;
-            return ClockResult::Ok;
+                if (dynamic_cast<NativePlayerIntelligenceAccess*>(&nativeOwner))
+                {
+                    const auto acquired = created.AcquireIntelligence(cancelled);
+                    if (acquired != ClockResult::Ok || cancelled)
+                        return cancelled ? ClockResult::Stopped : acquired;
+                }
+
+                std::uint32_t currentHandle{};
+                auto          result = sampleReader.Read(currentHandle);
+                if (result != ClockResult::Ok || cancelled)
+                    return cancelled ? ClockResult::Stopped : result;
+                if (!hasSelectedHandle || currentHandle != selectedHandle || game.GetPools() != &pools || !pools.HasNativeOwner(nativeOwner))
+                    return ClockResult::BindingChanged;
+                if (cancelled)
+                    return ClockResult::Stopped;
+                CPed* verified = nullptr;
+                result = pools.ReadPedFromRef(currentHandle, verified);
+                if (result != ClockResult::Ok || cancelled)
+                    return cancelled ? ClockResult::Stopped : result;
+                if (verified != &created)
+                    return ClockResult::BindingChanged;
+
+                // A former local ped can remain registered under its original
+                // handle after selection moves to another actor.
+                try
+                {
+                    const auto* row = pools.GetLocalPlayerRow();
+                    return row && row->pEntity == verified ? ClockResult::Ok : ClockResult::BindingChanged;
+                }
+                catch (...)
+                {
+                    return ClockResult::BindingChanged;
+                }
+            };
+            return factory.CreatePrepared(game, pools, output, prepare);
         }
 
         void Cancel() noexcept override

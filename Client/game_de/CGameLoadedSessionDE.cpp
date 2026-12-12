@@ -4,6 +4,7 @@
  * PURPOSE: Admit the installed Core presenter and live readers before publishing an SDK game
  ****************************************************************************/
 #include "CGameLoadedSessionDE.h"
+#include "NativePlayerIntelligenceAccess.h"
 #include <game/CAESoundManager.h>
 #include <game/CModelInfo.h>
 // Legacy Core declarations normally inherit the client precompiled header.
@@ -22,18 +23,25 @@ namespace mta::game_de
     {
         class AdapterClient final : public CGameLoadedSessionDE
         {
-            // The adapter gets both services from the graph issuer. Other
-            // clients can supply their own sources to Assemble.
+            // Only the adapter requires these sources on the graph issuer.
+            // A player can acquire intelligence after receiving a ped token.
+            // Interface presence alone cannot confirm a usable task manager.
             struct Sources
             {
                 explicit Sources(NativeGameTimingAccess& owner) noexcept
-                    : transition(dynamic_cast<CameraTransitionSource*>(&owner)), manager(dynamic_cast<CAESoundManager*>(&owner))
+                    : transition(dynamic_cast<CameraTransitionSource*>(&owner)),
+                      manager(dynamic_cast<CAESoundManager*>(&owner)),
+                      hasIntelligence(dynamic_cast<NativePlayerIntelligenceAccess*>(&owner) != nullptr)
                 {
                 }
 
-                std::uint32_t           Missing() const noexcept { return (transition ? 0u : MissingCameraSession) | (manager ? 0u : MissingAudioSession); }
+                std::uint32_t Missing() const noexcept
+                {
+                    return (transition ? 0u : MissingCameraSession) | (manager ? 0u : MissingAudioSession) | (hasIntelligence ? 0u : MissingPlayerInteraction);
+                }
                 CameraTransitionSource* transition;
                 CAESoundManager*        manager;
+                bool                    hasIntelligence;
             };
 
         public:

@@ -151,7 +151,7 @@ try {
             $record['normalAdapter']=[ordered]@{path=$module;sha256=(Sha $copy);importLibrary=$import;importSha256=(Sha $import)}
             $compileFlags=@('/DMTA_TEST_LOCAL_PLAYER_ADAPTER')
             $importLibraries=@($import)
-            $expectedChecks+=31
+            $expectedChecks+=71
         }
         $arguments=$compileFlags+@('/nologo','/MP4','/std:c++17','/EHsc','/W4','/WX','/O2','/MD','/DWIN32','/DNOMINMAX','/DWIN32_LEAN_AND_MEAN',
             ('/I'+(Join-Path $taskRoot 'Shared/sdk')),('/I'+(Join-Path $taskRoot 'Client/sdk')),('/I'+$scratchRoot),
@@ -172,6 +172,10 @@ try {
         $result['localPlayerCompositionDispatchTested']=$stdout.Contains('Actual local player composition inherited dispatch fixture completed')
         $result['localPlayerProductionFactoryTested']=$stdout.Contains('Concrete production player registered, exercised and retired')
         $result['deathmatchSpawnTested']=$stdout.Contains('Deathmatch spawn packet exercised the registered DE player')
+        if ($GameDeDll) {
+            $result['playerIntelligenceLeaseTested']=$stdout.Contains('SDK player intelligence lease admission and retirement completed')
+            if (-not $result.playerIntelligenceLeaseTested) { throw 'SDK player intelligence lease checks did not complete.' }
+        }
         $bits=if($architecture -eq 'x86'){32}else{64}
         if($result.test.exitCode -ne 0 -or $result.test.timedOut -or $result.checks -ne $expectedChecks -or $result.pointerBits -ne $bits){throw "$architecture composition SDK checks failed."}
         foreach($marker in $markers){if(-not $result[$marker]){throw "$architecture required marker missing: $marker"}}

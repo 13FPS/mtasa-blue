@@ -18,6 +18,7 @@
 #include <game/CWanted.h>
 #include "../../Client/game_de/CPlayerPedCompositionDE.h"
 #include "../../Client/game_de/NativePlayerInteractionAccess.h"
+#include "../../Client/game_de/NativePlayerIntelligenceAccess.h"
 #include "../../Client/game_de/NativePlayerVehicleAccess.h"
 #include "../../Client/game_de/NativePlayerMotionAccess.h"
 #include "../../Client/game_de/NativePlayerPoseAccess.h"
@@ -1074,6 +1075,205 @@ namespace
 
 #ifdef MTA_TEST_LOCAL_PLAYER_ADAPTER
     #include "PlayerVehicleSdkChecks.inl"
+    struct IntelligenceOwner final : SpawnOwner, NativePlayerIntelligenceAccess
+    {
+        enum class Offer
+        {
+            Ready,
+            Refused,
+            ManagerOnly,
+            IntelligenceOnly,
+            UnownedManager,
+            ForeignOwner,
+            StaleToken,
+            OtherManager,
+            VirtualManager,
+            Expired,
+            Unstable,
+            Deselected,
+            Cancel,
+            CancelLookup
+        };
+
+        // Observe actual shared ownership through weak references. A manager
+        // is usable only while the same player owns both typed receivers.
+        struct Manager final : ped_intelligence_fixture::ManagerBase
+        {
+            std::string& retired;
+            int          lastPriority = -1;
+            Manager(Owner& provider, const NativePedReferenceToken& selected, std::string& trace) : ManagerBase(provider, selected), retired(trace) {}
+            ~Manager() { retired += 'M'; }
+            CTask* GetTask(int priority) override
+            {
+                lastPriority = priority;
+                return nullptr;
+            }
+        };
+        struct Intelligence final : ped_intelligence_fixture::Intelligence
+        {
+            IntelligenceOwner& issuer;
+            Intelligence(Owner& provider, const NativePedReferenceToken& selected, CTaskManagerDE& tasks, IntelligenceOwner& fixture)
+                : ped_intelligence_fixture::Intelligence(provider, selected, tasks), issuer(fixture)
+            {
+            }
+            ~Intelligence() { issuer.retirement += 'I'; }
+            CTaskManager* GetTaskManager() override
+            {
+                ++issuer.managerLookups;
+                if (issuer.offer == Offer::VirtualManager)
+                    return &issuer.alternate;
+                if (issuer.offer == Offer::CancelLookup)
+                {
+                    issuer.factory->Cancel();
+                    return issuer.manager.lock().get();
+                }
+                return CPedIntelligenceDE::GetTaskManager();
+            }
+        };
+
+        Offer                                 offer = Offer::Ready;
+        Owner                                 foreign;
+        ped_intelligence_fixture::ManagerBase alternate{*this, token};
+        std::weak_ptr<Manager>                manager;
+        std::weak_ptr<Intelligence>           intelligence;
+        CLocalPlayerSdkFactoryDE*             factory = nullptr;
+        std::string                           retirement;
+        unsigned                              requests{}, managerLookups{};
+        bool                                  releasedAfterLease{};
+
+        ClockResult AcquirePlayerIntelligence(const NativePedReferenceToken& selected, PlayerIntelligenceLease& output) noexcept override
+        {
+            ++requests;
+            if (!Same(selected, token) || acquires != 1 || releases)
+                return ClockResult::OwnerConflict;
+            auto& provider = offer == Offer::ForeignOwner ? foreign : static_cast<Owner&>(*this);
+            auto  binding = selected;
+            if (offer == Offer::StaleToken)
+                ++binding.version;
+
+            try
+            {
+                if (offer == Offer::UnownedManager)
+                    output.manager = std::shared_ptr<CTaskManagerDE>(std::shared_ptr<CTaskManagerDE>{}, &alternate);
+                else if (offer != Offer::IntelligenceOnly)
+                {
+                    auto tasks = std::make_shared<Manager>(provider, binding, retirement);
+                    manager = tasks;
+                    output.manager = std::move(tasks);
+                }
+                if (offer != Offer::ManagerOnly)
+                {
+                    // The alternate manager stays alive on the fixture. Even
+                    // with matching owner and token it is a different object.
+                    CTaskManagerDE& tasks = offer == Offer::OtherManager || !output.manager ? alternate : *output.manager;
+                    auto            service = std::make_shared<Intelligence>(provider, binding, tasks, *this);
+                    intelligence = service;
+                    output.intelligence = std::move(service);
+                }
+            }
+            catch (...)
+            {
+                return ClockResult::ReadFailure;
+            }
+
+            if (offer == Offer::Expired)
+                intelligenceAddress = 0;
+            if (offer == Offer::Unstable)
+                replaceIntelligence = true;
+            if (offer == Offer::Deselected)
+                ++localAddress;
+            if (offer == Offer::Cancel)
+                factory->Cancel();
+            return offer == Offer::Refused ? ClockResult::Busy : ClockResult::Ok;
+        }
+
+        ClockResult ReleasePedReference(const NativePedReferenceToken& selected) noexcept override
+        {
+            releasedAfterLease = intelligence.expired() && manager.expired();
+            retirement += 'R';
+            return SpawnOwner::ReleasePedReference(selected);
+        }
+    };
+
+    void CheckIntelligenceLease(const CLocalPlayerSampleHandleDE::Source& source, const NativePedPoolReader::Value& actor)
+    {
+        using Offer = IntelligenceOwner::Offer;
+        const auto exercise = [&](Offer offer)
+        {
+            IntelligenceOwner provider;
+            provider.offer = offer;
+            provider.value.slot = actor.slot;
+            provider.value.handle = actor.handle;
+            provider.value.generation = actor.generation;
+            Game                                    game;
+            CClientEntity                           client;
+            CLocalPlayerSdkFactoryDE                session(provider, source, nullptr, 7u);
+            local_player_composition_fixture::Pools pools(provider, &session);
+            game.pools = &pools;
+            provider.factory = &session;
+
+            if (offer != Offer::Ready)
+            {
+                CPlayerPedCompositionDE sentinel(provider, provider.token, game, pools, nullptr, 7u);
+                CPlayerPed*             output = &sentinel;
+                const auto              result = session.Create(game, pools, output);
+                const bool              withdrawn = !pools.GetPedCount() && provider.releases == 1;
+                const auto              cleanup = session.Retire();
+                const char* expected = offer == Offer::ManagerOnly ? "MR" : offer == Offer::IntelligenceOnly || offer == Offer::UnownedManager ? "IR" : "IMR";
+                if (offer == Offer::Refused)
+                    Check(result == ClockResult::Busy && !provider.managerLookups && !provider.intelligenceReads,
+                          "a provider refusal was relabeled or followed by a service call");
+                if (offer == Offer::Cancel)
+                    Check(result == ClockResult::Stopped && !provider.managerLookups && !provider.intelligenceReads,
+                          "acquisition cancellation was followed by a manager lookup");
+                if (offer == Offer::CancelLookup)
+                    Check(result == ClockResult::Stopped && provider.managerLookups == 1 && !provider.intelligenceReads,
+                          "cancellation during manager lookup still consulted native intelligence");
+                Check(result != ClockResult::Ok && output == &sentinel && withdrawn && provider.requests == 1 && provider.acquires == 1,
+                      "invalid intelligence was published or left a provisional player");
+                Check(cleanup == ClockResult::Ok && provider.releases == 1 && provider.retirement == expected && provider.releasedAfterLease &&
+                          !provider.foreign.acquires && !provider.foreign.releases,
+                      "intelligence refusal leaked a service, retired out of order or retried native release");
+                return;
+            }
+
+            const bool registered = pools.AssociateLocalPlayer(game, &client);
+            auto*      row = pools.GetLocalPlayerRow();
+            auto*      player = row ? row->pEntity : nullptr;
+            auto*      intelligence = player ? player->GetPedIntelligence() : nullptr;
+            auto*      manager = intelligence ? intelligence->GetTaskManager() : nullptr;
+            const bool matched = registered && row && row->pClientEntity == &client && intelligence && manager &&
+                                 provider.intelligence.lock().get() == intelligence && provider.manager.lock().get() == manager;
+            const bool stable = matched && player->GetPedIntelligence() == intelligence && intelligence->GetTaskManager() == manager &&
+                                !manager->GetSimplestTask(TASK_PRIORITY_PRIMARY) && provider.manager.lock()->lastPriority == TASK_PRIORITY_PRIMARY;
+            provider.replaceIntelligence = true;
+            const bool stale = matched && !player->GetPedIntelligence() && Refused([&] { (void)intelligence->GetTaskManager(); }, ClockResult::BindingChanged);
+            provider.replaceIntelligence = false;
+            const bool restored = matched && player->GetPedIntelligence() == intelligence && intelligence->GetTaskManager() == manager;
+            // The pool registration and both typed receivers can survive a
+            // change of local player. Only the current actor may expose them.
+            ++provider.localAddress;
+            const bool deselected =
+                matched && !player->GetPedIntelligence() && !provider.intelligence.expired() && !provider.manager.expired() && !provider.releases;
+            provider.localAddress = provider.value.nativePed;
+            const bool reselected = matched && player->GetPedIntelligence() == intelligence && intelligence->GetTaskManager() == manager;
+            const auto cleanup = session.Retire();
+            Check(matched && stable && provider.requests == 1 && provider.acquires == 1,
+                  "the registered SDK player did not keep one matching typed task manager");
+            Check(stale && restored, "an unstable native allocation escaped a later task lookup or replaced the owned SDK services");
+            Check(deselected, "the previous local actor exposed its owned intelligence after selection changed");
+            Check(reselected, "restoring selection lost the player's original intelligence or task manager");
+            Check(cleanup == ClockResult::Ok && !pools.GetPedCount() && provider.releasedAfterLease && provider.retirement == "IMR" &&
+                      session.Retire() == ClockResult::Ok && provider.releases == 1,
+                  "player retirement must release intelligence, manager and native reference exactly once in order");
+        };
+        for (auto offer :
+             {Offer::Ready, Offer::Refused, Offer::ManagerOnly, Offer::IntelligenceOnly, Offer::UnownedManager, Offer::ForeignOwner, Offer::StaleToken,
+              Offer::OtherManager, Offer::VirtualManager, Offer::Expired, Offer::Unstable, Offer::Deselected, Offer::Cancel, Offer::CancelLookup})
+            exercise(offer);
+        std::puts("SDK player intelligence lease admission and retirement completed");
+    }
+
     void CheckAdapterPlayerRegistration()
     {
         CheckPlayerVehicleRegistration();
@@ -1159,12 +1359,15 @@ namespace
             ClockResult      status = ClockResult::Ok;
             std::uint32_t    candidateHandle{};
             mutable unsigned reads{};
+            std::function<void(unsigned)> onRead;
             ClockResult      Read(std::uint32_t& output) const noexcept override
             {
                 ++reads;
                 if (status != ClockResult::Ok)
                     return status;
                 output = candidateHandle;
+                if (onRead)
+                    onRead(reads);
                 return ClockResult::Ok;
             }
         } source;
@@ -1194,11 +1397,56 @@ namespace
         Check(sourceRegistered && sourceOwner.acquires == 1 && source.reads == 5 && sourceRow &&
                   sourceRow->pEntity == sourcePools.GetPedFromRef(sample.localPedHandle) && dynamic_cast<CPlayerPedCompositionDE*>(sourceRow->pEntity),
               "the engine-thread source constructs the same concrete player for its exact matching native actor");
+        Check(!sourceRow->pEntity->GetPedIntelligence(), "an owner without the optional provider must leave intelligence unbound");
         Check(sourceSession.Retire() == ClockResult::Ok && sourceOwner.releases == 1 && !sourcePools.GetPedCount(),
               "the source-backed factory exposes controller-ordered teardown");
         source.status = ClockResult::BindingChanged;
         Check(!sourcePools.AssociateLocalPlayer(sourceGame, &sourceClient) && sourceOwner.acquires == 1 && sourceOwner.releases == 1,
               "the source-backed factory refuses a stale sample after controlled teardown");
+        source.status = ClockResult::Ok;
+        CheckIntelligenceLease(source, sourceOwner.value);
+
+        // A callback in the confirming sample can change local selection or
+        // cancel the factory while returning precisely the original handle.
+        const auto checkFinalSample = [](bool cancel)
+        {
+            IntelligenceOwner selected;
+            Game              selectedGame;
+            ControlledSource  changing;
+            changing.candidateHandle = selected.value.handle;
+            CLocalPlayerSdkFactoryDE                changingSession(selected, changing, nullptr, 7u);
+            local_player_composition_fixture::Pools changingPools(selected, &changingSession);
+            selectedGame.pools = &changingPools;
+            selected.factory = &changingSession;
+            bool acquired = false, retained = false;
+            changing.onRead = [&](unsigned reads)
+            {
+                if (reads != 2)
+                    return;
+                acquired = selected.managerLookups && !selected.intelligence.expired() && !selected.manager.expired() && changingPools.GetPedCount() == 1;
+                if (cancel)
+                {
+                    changingSession.Cancel();
+                    retained = !selected.intelligence.expired() && !selected.manager.expired() && !selected.releases && selected.retirement.empty();
+                }
+                else
+                    ++selected.localAddress;
+            };
+            CPlayerPedCompositionDE sentinel(selected, selected.token, selectedGame, changingPools, nullptr, 7u);
+            CPlayerPed*             output = &sentinel;
+            const auto              result = changingSession.Create(selectedGame, changingPools, output);
+            const bool              withdrawn = !changingPools.GetPedCount() && selected.releases == 1;
+            const auto              cleanup = changingSession.Retire();
+            if (cancel)
+                Check(retained && result == ClockResult::Stopped, "canceling inside the final sample released the lease before its callback returned");
+            Check(acquired && changing.reads == 2 && result != ClockResult::Ok && output == &sentinel && withdrawn,
+                  "the second sample published a live handle after cancellation or loss of local selection");
+            Check(cleanup == ClockResult::Ok && selected.requests == 1 && selected.acquires == 1 && selected.releases == 1 && selected.releasedAfterLease &&
+                      selected.retirement == "IMR",
+                  "late refusal failed to withdraw the owned services before releasing the token");
+        };
+        checkFinalSample(false);
+        checkFinalSample(true);
     }
 #endif
 

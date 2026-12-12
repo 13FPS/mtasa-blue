@@ -8,6 +8,7 @@
 #include "CPedPooledDE.h"
 #include "CPlayerPedMoveAnimDE.h"
 #include "NativePlayerSpawnAccess.h"
+#include "NativePlayerIntelligenceAccess.h"
 #include <game/CLocalPlayerSpawnMotion.h>
 #include <array>
 #include <memory>
@@ -142,6 +143,8 @@ namespace mta::game_de
         void BindPedSound(std::shared_ptr<CPedSound> service);
 
     private:
+        friend class CLocalPlayerSdkFactoryDE;
+        ClockResult                    AcquireIntelligence(const bool& cancelled) noexcept;
         static NativeGameTimingAccess& RequirePoolOwner(CPoolsDE&, NativeGameTimingAccess&);
         bool                           IsSelectedLocalPlayer() const noexcept;
         class PlayerOperation;
@@ -149,6 +152,7 @@ namespace mta::game_de
         class SpawnOperation;
         NativeGameTimingAccess&        playerOwner;
         CPedIntelligenceDE*            intelligence = nullptr;
+        PlayerIntelligenceLease        ownedIntelligence;
         WeaponSlots                    weapons{};
         std::shared_ptr<CPedSound>     sound;
         std::int16_t                   defaultVoiceType{}, defaultVoiceID{};

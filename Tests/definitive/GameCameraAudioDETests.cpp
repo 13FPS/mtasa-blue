@@ -9,6 +9,7 @@
 #include "../../Client/game_de/CGameSessionProductsDE.h"
 #include "../../Client/game_de/CGameLoadedSessionDE.h"
 #include "../../Client/game_de/NativeLocalPlayerAppearanceAccess.h"
+#include "../../Client/game_de/NativePlayerIntelligenceAccess.h"
 #include "../../Client/game_de/CGamePreparedSessionDE.h"
 #include "../../Client/game_de/CStreamingSessionDE.h"
 #include "../../Client/game_de/NativeSettingsSessionAccess.h"

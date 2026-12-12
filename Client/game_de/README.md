@@ -154,6 +154,22 @@ vehicle link while the player is on foot. A nonzero link for an occupied
 vehicle must resolve twice to the same SDK wrapper and client through the
 active pool. The retail pool still lacks a native vehicle registry.
 
+Deathmatch stores the local ped's task manager during stream-in. The loaded
+adapter therefore reports `MissingPlayerInteraction` if its issuer lacks
+[`NativePlayerIntelligenceAccess`](NativePlayerIntelligenceAccess.h). When
+the player has a registered reference, the factory requests the corresponding
+intelligence and task manager together. It verifies the owner, reference,
+selected row and manager identity before returning the player. A cancelled
+or refused request withdraws the provisional row. Retirement releases the
+intelligence before its manager and releases the ped reference last.
+
+Observation alone can still use a player without that provider. The retail
+backend can check native intelligence identity but still needs concrete SDK
+objects for the two services. The controlled adapter tests supply them.
+A successful claimed spawn also requires the linear velocity reset to read
+back as zero on the original claim. An unconfirmed write fails spawn without
+repeating the operation.
+
 The timing owner reads movement and ped state for a registered local player
 and can change ped state. `IsStatic` and `SetStatic` use the independent static
 flag. They refuse nested placement and preserve the separate movement hold.
@@ -162,7 +178,8 @@ check the actor, pool allocation and sector links before and after the
 native call. These paths cover registered peds only. Other entity kinds and
 the rest of each player service still require their own native owners.
 World removal checks IPL streaming and cover cleanup readiness before
-disabling streaming.
+disabling streaming. The game checks session ownership on both sides of
+each IPL and cover operation, including the final restore.
 The retail owner must implement `NativePlayerSpawnAccess`,
 `NativePlayerMotionAccess`, `NativePlayerPoseAccess` and
 `NativePlayerInteractionAccess` for the same retained player token.

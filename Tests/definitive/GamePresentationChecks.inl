@@ -174,11 +174,13 @@
                 UnavailableModel,
                 MissingTransition,
                 MissingSoundManager,
-                MissingBoth
+                MissingCameraAndSound,
+                MissingIntelligence,
+                MissingAllAdapterSources
             };
             for (const auto reason : {SessionExit::Construction, SessionExit::Frontend, SessionExit::Callback, SessionExit::Model, SessionExit::Actor,
                                       SessionExit::UnavailableModel, SessionExit::Retired, SessionExit::MissingTransition, SessionExit::MissingSoundManager,
-                                      SessionExit::MissingBoth})
+                                      SessionExit::MissingCameraAndSound, SessionExit::MissingIntelligence, SessionExit::MissingAllAdapterSources})
             {
                 const bool replaceStock = reason == SessionExit::Construction;
                 struct Consumer
@@ -246,7 +248,7 @@
                         return ClockResult::Ok;
                     }
                 };
-                struct WithSound : PendingOwner, CAESoundManager
+                struct WithSound : CAESoundManager
                 {
                     void CancelSoundsInBankSlot(uint, uint) override { std::abort(); }
                 };
@@ -254,10 +256,25 @@
                 {
                     ClockResult ReadCameraTransition(CameraTransitionSample&) const noexcept override { std::abort(); }
                 };
-                struct CameraOwner final : PendingOwner, WithTransition
+                struct IntelligenceOwner : PendingOwner, NativePlayerIntelligenceAccess
+                {
+                    unsigned    intelligenceAcquisitions{};
+                    ClockResult AcquirePlayerIntelligence(const NativePedReferenceToken&, PlayerIntelligenceLease&) noexcept override
+                    {
+                        ++intelligenceAcquisitions;
+                        return ClockResult::NotInitialized;
+                    }
+                };
+                struct CameraOwner final : IntelligenceOwner, WithTransition
                 {
                 };
-                struct BothOwner final : WithSound, WithTransition
+                struct SoundOwner final : IntelligenceOwner, WithSound
+                {
+                };
+                struct PresentationOwner final : PendingOwner, WithSound, WithTransition
+                {
+                };
+                struct AllSourcesOwner final : IntelligenceOwner, WithSound, WithTransition
                 {
                 };
 
@@ -265,7 +282,7 @@
                 std::uint32_t                missing = 0;
                 if (reason == SessionExit::MissingTransition)
                 {
-                    native = std::make_shared<WithSound>();
+                    native = std::make_shared<SoundOwner>();
                     missing = MissingCameraSession;
                 }
                 else if (reason == SessionExit::MissingSoundManager)
@@ -273,10 +290,20 @@
                     native = std::make_shared<CameraOwner>();
                     missing = MissingAudioSession;
                 }
-                else if (reason == SessionExit::MissingBoth)
+                else if (reason == SessionExit::MissingCameraAndSound)
+                {
+                    native = std::make_shared<IntelligenceOwner>();
+                    missing = MissingCameraSession | MissingAudioSession;
+                }
+                else if (reason == SessionExit::MissingIntelligence)
+                {
+                    native = std::make_shared<PresentationOwner>();
+                    missing = MissingPlayerInteraction;
+                }
+                else if (reason == SessionExit::MissingAllAdapterSources)
                 {
                     native = std::make_shared<PendingOwner>();
-                    missing = MissingCameraSession | MissingAudioSession;
+                    missing = MissingCameraSession | MissingAudioSession | MissingPlayerInteraction;
                 }
                 else
                     native = std::make_shared<LoadedOwner>();
@@ -318,9 +345,12 @@
                 if (missing)
                 {
                     client = CGameLoadedSessionDE::CreateAdapterClient(borrow, profile, nullptr, sink);
-                    if (reason == SessionExit::MissingBoth)
-                        Check(client && !client->MissingAdditionalProviders(*std::make_unique<BothOwner>()),
-                              "an issuer with both adapter sources was reported as missing services");
+                    if (reason == SessionExit::MissingAllAdapterSources)
+                    {
+                        const auto complete = std::make_unique<AllSourcesOwner>();
+                        Check(client && !client->MissingAdditionalProviders(*complete) && !complete->intelligenceAcquisitions,
+                              "adapter preflight rejected a present interface or acquired intelligence without a player token");
+                    }
                 }
                 else
                     client = std::make_unique<LoadedClient>(borrow, profile, transition, manager, sink);
@@ -367,9 +397,10 @@
                     session.PlayerSamples().Publish(candidate);
                     native->modelIndex = 7;
                     frame();
+                    const auto* intelligence = dynamic_cast<IntelligenceOwner*>(native.get());
                     Check(session.ReadPlayerFrame(generation, observed) && observed.frame > receipt.frames && observed.nativeModel == 7 &&
                               observed.sampleSequence == candidate.sequence && !native->acquires && !consumer.calls && !session.BorrowGame() &&
-                              !borrow.lifetime->consumed,
+                              !borrow.lifetime->consumed && (!intelligence || !intelligence->intelligenceAcquisitions),
                           "a pending adapter reused a stale frame or started the presentation client");
                     session.PlayerSamples().Clear();
                     frame();

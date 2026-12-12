@@ -6,6 +6,7 @@
 #include "CPlayerPedCompositionDE.h"
 #include "CPoolsDE.h"
 #include "CPedIntelligenceDE.h"
+#include "CTaskManagerDE.h"
 #include "NativeGameTimingAccess.h"
 #include <game/CAnimManager.h>
 #include <game/CAnimBlendAssociation.h>
@@ -162,6 +163,53 @@ namespace mta::game_de
             original->SetVoiceID(defaultVoiceID);
     }
 
+    ClockResult CPlayerPedCompositionDE::AcquireIntelligence(const bool& cancelled) noexcept
+    {
+        auto* provider = dynamic_cast<NativePlayerIntelligenceAccess*>(&playerOwner);
+        if (!provider || intelligence)
+            return ClockResult::OwnerConflict;
+        PlayerIntelligenceLease lease;
+        auto                    result = provider->AcquirePlayerIntelligence(ReferenceToken(), lease);
+        if (result != ClockResult::Ok)
+            return result;
+        if (cancelled)
+            return ClockResult::Stopped;
+        if (!lease.intelligence || !lease.manager || !lease.intelligence.use_count() || !lease.manager.use_count())
+            return ClockResult::NotInitialized;
+
+        auto& service = *lease.intelligence;
+        if (!HasPedBinding(service.native, service.reference) || &service.manager != lease.manager.get() || !service.HasManagerBinding())
+            return ClockResult::OwnerConflict;
+        try
+        {
+            // Deathmatch caches this pointer across calls. Require the exact
+            // SDK manager held by the lease, including for a virtual override.
+            if (service.GetTaskManager() != lease.manager.get())
+                return ClockResult::OwnerConflict;
+            if (cancelled)
+                return ClockResult::Stopped;
+            result = service.CheckCurrentBinding();
+            if (result != ClockResult::Ok)
+                return result;
+            if (cancelled)
+                return ClockResult::Stopped;
+            // This is a provisional row. The client claim is established by
+            // the enclosing pool after the factory returns, not before.
+            auto* row = PedRegistry().GetLocalPlayerRow();
+            if (cancelled)
+                return ClockResult::Stopped;
+            if (!row || row->pEntity != this || GameSession().GetPools() != &PedRegistry() || intelligence)
+                return ClockResult::BindingChanged;
+        }
+        catch (...)
+        {
+            return ClockResult::BindingChanged;
+        }
+        ownedIntelligence = std::move(lease);
+        intelligence = ownedIntelligence.intelligence.get();
+        return ClockResult::Ok;
+    }
+
     void CPlayerPedCompositionDE::BindPedIntelligence(CPedIntelligenceDE& service)
     {
         if (!HasPedBinding(service.native, service.reference))
@@ -173,7 +221,11 @@ namespace mta::game_de
 
     CPedIntelligence* CPlayerPedCompositionDE::GetPedIntelligence() const noexcept
     {
-        return intelligence && intelligence->CheckCurrentBinding() == ClockResult::Ok ? intelligence : nullptr;
+        if (!intelligence || intelligence->CheckCurrentBinding() != ClockResult::Ok)
+            return nullptr;
+        // The native token can remain valid after selection has moved. Only
+        // the automatically acquired local pair depends on that selection.
+        return ownedIntelligence.intelligence && !IsSelectedLocalPlayer() ? nullptr : intelligence;
     }
 
     bool CPlayerPedCompositionDE::HasPedIntelligence() const noexcept

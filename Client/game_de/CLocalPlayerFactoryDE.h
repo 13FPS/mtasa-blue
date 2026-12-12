@@ -38,6 +38,15 @@ namespace mta::game_de
 
         ClockResult Create(CGame& game, CPoolsDE& pools, CPlayerPed*& output) override
         {
+            return CreatePrepared(game, pools, output, [](ConcretePlayer&, const bool&) noexcept { return ClockResult::Ok; });
+        }
+
+        // A service may need the registered token for live validation. Keep
+        // the inner factory busy throughout those calls so a nested Retire
+        // cannot destroy the player underneath the service being acquired.
+        template <class Prepare>
+        ClockResult CreatePrepared(CGame& game, CPoolsDE& pools, CPlayerPed*& output, const Prepare& prepare)
+        {
             if (busy || product)
                 return ClockResult::Busy;
             if (!readHandle)
@@ -47,10 +56,10 @@ namespace mta::game_de
             struct Attempt
             {
                 CLocalPlayerFactoryDE& session;
-                bool                   accepted = false;
+                bool                   complete = false;
                 ~Attempt()
                 {
-                    if (!accepted)
+                    if (!complete)
                         session.Withdraw();
                     session.busy = false;
                 }
@@ -69,11 +78,21 @@ namespace mta::game_de
             result = product->Read(wrapper);
             if (result != ClockResult::Ok || retireRequested)
                 return result != ClockResult::Ok ? result : ClockResult::Stopped;
-            auto* player = dynamic_cast<CPlayerPed*>(wrapper);
+            auto* player = dynamic_cast<ConcretePlayer*>(wrapper);
             if (!player)
                 return ClockResult::BindingChanged;
+            result = prepare(*player, retireRequested);
+            if (result != ClockResult::Ok || retireRequested)
+            {
+                // A failed unlink may still leave the wrapper visible. Do
+                // not retry it implicitly from the scope guard on this exit.
+                const auto failure = result != ClockResult::Ok ? result : ClockResult::Stopped;
+                const auto cleanup = Withdraw();
+                attempt.complete = true;
+                return cleanup == ClockResult::Ok ? failure : cleanup;
+            }
             output = player;
-            attempt.accepted = true;
+            attempt.complete = true;
             return ClockResult::Ok;
         }
 

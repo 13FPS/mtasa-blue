@@ -52,8 +52,6 @@ namespace mta::game_de
         {
             return WritePlayerFlag(token, PlayerFlag::Static, value);
         }
-        virtual ClockResult ReadPlayerTargetRotation(const NativePedReferenceToken&, float&) noexcept = 0;
-        virtual ClockResult WritePlayerTargetRotation(const NativePedReferenceToken&, float) noexcept = 0;
         // The player's selected entity is independent of the camera target.
         // Only a token from this same registry may be resolved for a write.
         // A null target clears the selection.

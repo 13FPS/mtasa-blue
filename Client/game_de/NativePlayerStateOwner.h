@@ -8,8 +8,11 @@
 #include "NativeImageAccess.h"
 #include "NativePedOxygenProfile.h"
 #include "NativePedPoseMutation.h"
+#include "NativePedRotationMemory.h"
 #include "NativePlayerInfoProfile.h"
 #include "NativePlayerStateProfile.h"
+#include "NativePlayerVehicleAccess.h"
+#include "NativePlayerVehicleProfile.h"
 #include "NativeStreamingCompletionContext.h"
 #include <cstring>
 
@@ -63,7 +66,7 @@ namespace mta::game_de
         }
     };
 
-    class NativePlayerStateOwner : public NativePlayerStateAccess
+    class NativePlayerStateOwner : public NativePlayerStateAccess, public NativePlayerVehicleAccess
     {
     public:
         ClockResult ReadPlayerMoveState(const NativePedReferenceToken& token, PedMoveState::Enum& state) noexcept final
@@ -116,6 +119,68 @@ namespace mta::game_de
             return Observe(BindPlayerState(), token, player, NativePlayerStateProfile::ContactOffset, contact);
         }
 
+        ClockResult ReadPlayerVehicleAddress(const NativePedReferenceToken& source, std::uintptr_t& output) noexcept final
+        {
+            namespace V = NativePlayerVehicleProfile;
+            NativePedPoseMutation pose;
+            if (!pose)
+                return ClockResult::Busy;
+            const auto     token = source;
+            const auto     binding = BindPlayerState();
+            std::uintptr_t player{}, first{};
+            bool           seated{};
+            for (unsigned pass = 0; pass < 2; ++pass)
+            {
+                const auto result = Admit(binding, token, player, V::VehicleOffset);
+                if (result != ClockResult::Ok)
+                    return result;
+                std::uint32_t  flags{};
+                std::uintptr_t current{};
+                // CPedSA::GetVehicle ignores the old pointer while on foot.
+                // Observe both conditions again after renewing the player.
+                if (!NativeStreamingCompletionContext::At(player, V::FlagsOffset, flags))
+                    return ClockResult::ReadFailure;
+                const bool occupied = (flags & V::InVehicle) != 0;
+                if (occupied && !NativeStreamingCompletionContext::At(player, V::VehicleOffset, current))
+                    return ClockResult::ReadFailure;
+                if (current % alignof(std::uintptr_t))
+                    return ClockResult::BindingChanged;
+                if (pass && (seated != occupied || first != current))
+                    return ClockResult::OwnerConflict;
+                first = current;
+                seated = occupied;
+            }
+            output = first;
+            return ClockResult::Ok;
+        }
+
+        ClockResult ReadPlayerTargetRotation(const NativePedReferenceToken& source, float& radians) noexcept final
+        {
+            NativePedPoseMutation pose;
+            if (!pose)
+                return ClockResult::Busy;
+            const auto     token = source;
+            std::uintptr_t player{};
+            std::uint32_t  bits{};
+            const auto     result = Observe(BindPlayerState(), token, player, NativePlayerStateProfile::TargetRotationOffset, bits);
+            if (result == ClockResult::Ok)
+                std::memcpy(&radians, &bits, sizeof(bits));
+            return result;
+        }
+
+        ClockResult WritePlayerTargetRotation(const NativePedReferenceToken& source, float radians) noexcept final
+        {
+            NativePedPoseMutation pose;
+            if (!pose)
+                return ClockResult::Busy;
+            // CPedSA assigns raw radians. Do not normalize the target, rotate
+            // the matrix, or move the player to the requested facing early.
+            std::uint32_t bits{};
+            static_assert(sizeof(bits) == sizeof(radians));
+            std::memcpy(&bits, &radians, sizeof(bits));
+            return Write(source, NativePlayerStateProfile::TargetRotationOffset, bits);
+        }
+
     protected:
         ~NativePlayerStateOwner() = default;
 
@@ -136,7 +201,7 @@ namespace mta::game_de
             // independent waiting bit and leave moving-list membership alone.
             if (offset == NativePlayerStateProfile::FlagsOffset)
                 desired |= original & ~NativePlayerStateProfile::StaticMask;
-            else if (original >= PedState::PED_NUM_STATES)
+            else if (offset == NativePlayerStateProfile::PedOffset && original >= PedState::PED_NUM_STATES)
                 return ClockResult::BindingChanged;
             if (original == desired)
                 return ClockResult::Ok;
@@ -193,6 +258,19 @@ namespace mta::game_de
                 case P::ContactOffset:
                     valid = Pins(binding.image, P::ContactCode);
                     break;
+                case NativePlayerVehicleProfile::VehicleOffset:
+                    valid = Pins(binding.image, NativePlayerVehicleProfile::Code);
+                    break;
+                case P::TargetRotationOffset:
+                {
+                    // Reuse the qualified current-facing and heading setter
+                    // sources. Their paired store alone cannot name the target.
+                    std::uint32_t halfPi{}, pi{};
+                    valid = NativePedRotationMemory::Revalidate({binding.image}) && Pins(binding.image, P::TargetRotationCode) &&
+                            NativeImageAccess::ReadImage(binding.image, binding.image + P::HalfPiRva, &halfPi, sizeof(halfPi)) && halfPi == P::HalfPiBits &&
+                            NativeImageAccess::ReadImage(binding.image, binding.image + P::PiRva, &pi, sizeof(pi)) && pi == P::PiBits;
+                    break;
+                }
             }
             if (!valid || !binding.Current(ped))
                 return ClockResult::BindingChanged;

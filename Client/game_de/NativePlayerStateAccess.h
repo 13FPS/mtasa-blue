@@ -24,6 +24,8 @@ namespace mta::game_de
         // A ped can have a support entity without its own SDK wrapper. This
         // opaque address permits a registry lookup and grants no target lease.
         virtual ClockResult ReadPlayerContact(const NativePedReferenceToken&, std::uintptr_t&) noexcept = 0;
+        virtual ClockResult ReadPlayerTargetRotation(const NativePedReferenceToken&, float&) noexcept = 0;
+        virtual ClockResult WritePlayerTargetRotation(const NativePedReferenceToken&, float) noexcept = 0;
 
     protected:
         ~NativePlayerStateAccess() = default;

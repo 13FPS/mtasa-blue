@@ -30,6 +30,7 @@ namespace ClockMoveAnimSetterOwnerTest
         return prior;
     }
 }
+#include "NativePlayerVehicleOwnerTests.inl"
 namespace PlayerMoveAnimSetterOwnerFixture
 {
     using namespace PlayerMoveAnimHookOwnerFixture;
@@ -156,6 +157,20 @@ namespace PlayerMoveAnimSetterOwnerFixture
         Store(ped + 0x798, original);
         Check(lost == ClockResult::OwnerConflict && probe.calls == probe.trigger && output == 0x1234,
               "losing the support in the last callback preserves the caller's prior result");
+        std::uint32_t heading{};
+        std::memcpy(&heading, reinterpret_cast<void*>(ped + 0x788), sizeof(heading));
+        Store(ped + 0x788, std::uint32_t{0x3f800000});
+        probe.calls = 0;
+        probe.field = ped + 0x788;
+        probe.size = sizeof(heading);
+        late = &probe;
+        const auto concurrent = local.WritePlayerTargetRotation(token, -1.5f);
+        late = nullptr;
+        std::uint32_t updated{};
+        std::memcpy(&updated, reinterpret_cast<void*>(ped + 0x788), sizeof(updated));
+        Store(ped + 0x788, heading);
+        Check(concurrent == ClockResult::OwnerConflict && probe.calls == probe.trigger && !updated,
+              "a late native target change cannot be overwritten by the prior observation");
     }
     void Run(ClockImageFixture& fixture, unsigned scenario)
     {
@@ -287,6 +302,12 @@ namespace PlayerMoveAnimSetterOwnerFixture
             code(NativePlayerStateProfile::Code);
             code(NativePlayerStateProfile::StaticCode);
             code(NativePlayerStateProfile::ContactCode);
+            code(NativePlayerVehicleProfile::Code);
+            code(NativePedRotationProfile::Code);
+            code(NativePlayerStateProfile::TargetRotationCode);
+            writes.Global(NativePedRotationProfile::ScriptRadiansScaleRva, NativePedRotationProfile::ScriptRadiansScaleBits, PAGE_READONLY);
+            writes.Global(NativePlayerStateProfile::HalfPiRva, NativePlayerStateProfile::HalfPiBits, PAGE_READONLY);
+            writes.Global(NativePlayerStateProfile::PiRva, NativePlayerStateProfile::PiBits, PAGE_READONLY);
             Store(ped + 0x5fc, std::uint32_t{1});
             Store(ped + 0x600, std::uint32_t{7});
         }
@@ -371,12 +392,13 @@ namespace PlayerMoveAnimSetterOwnerFixture
                             "new setter borrows genuine two-site ownership through actual peer hold");
                   });
         };
-        const auto release = [&]
+        const auto release = [&](bool published)
         {
             pulse("release",
                   [&](NativeGameTimingAccess& access)
                   {
-                      Check(access.WithdrawPlayerMoveAnimOverride(fixedToken) == ClockResult::Ok && access.ReleasePedReference(fixedToken) == ClockResult::Ok,
+                      Check((!published || access.WithdrawPlayerMoveAnimOverride(fixedToken) == ClockResult::Ok) &&
+                                access.ReleasePedReference(fixedToken) == ClockResult::Ok,
                             "healthy native scalar keeps normal explicit snapshot/reference retirement");
                   });
             bool ended = service.End();
@@ -523,8 +545,70 @@ namespace PlayerMoveAnimSetterOwnerFixture
                           Store(ped + offsets[i], saved[i]);
                   });
             std::printf("Production local player contact checks completed\n");
+            pulse("local-player-target-rotation",
+                  [&](NativeGameTimingAccess& access)
+                  {
+                      namespace Angle = NativePlayerStateProfile;
+                      auto*      states = dynamic_cast<NativePlayerStateAccess*>(&access);
+                      const auto angles = [&]
+                      {
+                          std::array<std::uint32_t, 3> raw{};
+                          std::memcpy(raw.data(), pool.objects + 0x784, sizeof(raw));
+                          return raw;
+                      };
+                      const auto before = angles();
+                      Store(ped + 0x784, 1.25f);
+                      Store(ped + 0x788, -2.5f);
+                      float value = 0.f;
+                      Check(states && states->ReadPlayerTargetRotation(fixedToken, value) == ClockResult::Ok && value == -2.5f,
+                            "the target angle differs from the current facing");
+                      Check(states->WritePlayerTargetRotation(fixedToken, -0.f) == ClockResult::Ok &&
+                                states->ReadPlayerTargetRotation(fixedToken, value) == ClockResult::Ok && value == 0 && std::signbit(value) &&
+                                angles() == std::array<std::uint32_t, 3>{0x3fa00000, 0x80000000, before[2]},
+                            "the target retains signed zero while current facing and the next scalar remain untouched");
+                      Check(states->WritePlayerTargetRotation(fixedToken, 9.5f) == ClockResult::Ok &&
+                                states->ReadPlayerTargetRotation(fixedToken, value) == ClockResult::Ok && value == 9.5f,
+                            "the SDK supplies raw radians without angle wrapping");
+                      const auto accepted = angles();
+                      auto       stale = fixedToken;
+                      ++stale.version;
+                      value = -11.f;
+                      Check(states->ReadPlayerTargetRotation(stale, value) != ClockResult::Ok && value == -11.f &&
+                                states->WritePlayerTargetRotation(stale, 0.f) != ClockResult::Ok,
+                            "a stale token cannot borrow the heading target");
+                      {
+                          NativePedPoseMutation placement;
+                          Check(placement && states->ReadPlayerTargetRotation(fixedToken, value) == ClockResult::Busy &&
+                                    states->WritePlayerTargetRotation(fixedToken, 0.f) == ClockResult::Busy && value == -11.f,
+                                "a pose mutation excludes nested target reads and writes");
+                      }
+                      for (const auto& pin : Angle::TargetRotationCode)
+                      {
+                          const auto changed = static_cast<unsigned char>(pin.bytes[0] ^ 1);
+                          apply(pin.rva, &changed, 1, PAGE_EXECUTE_READ);
+                          Check(states->WritePlayerTargetRotation(fixedToken, 0.f) == ClockResult::BindingChanged && angles() == accepted,
+                                "all independent heading sources are required for a target write");
+                          apply(pin.rva, pin.bytes, pin.size, PAGE_EXECUTE_READ);
+                      }
+                      writes.Global(Angle::HalfPiRva, std::uint32_t{}, PAGE_READONLY);
+                      Check(states->ReadPlayerTargetRotation(fixedToken, value) == ClockResult::BindingChanged && value == -11.f,
+                            "a changed angle constant leaves the reader's output untouched");
+                      writes.Global(Angle::HalfPiRva, Angle::HalfPiBits, PAGE_READONLY);
+                      Check(states->ReadPlayerTargetRotation(fixedToken, value) == ClockResult::Ok && value == 9.5f && angles() == accepted,
+                            "preflight failures preserve the accepted target");
+                      std::memcpy(pool.objects + 0x784, before.data(), sizeof(before));
+                  });
+            std::printf("Production local player target rotation checks completed\n");
+            pulse("local-player-vehicle", [&](NativeGameTimingAccess& access) { CheckPlayerVehicle(access, fixedToken, ped, apply); });
             pulse("local-player-moving-list", [&](NativeGameTimingAccess& access) { CheckMovingList(access, fixedToken, ped); });
             std::printf("Production local player moving list admission and allocation checks completed\n");
+            // Give the animation cases a complete service lifetime after the
+            // local player probes, without extending the public time limit.
+            release(false);
+            const auto previous = admitted.generation;
+            begin();
+            Check(previous != admitted.generation, "local player tests retired before movement hook installation");
+            acquire();
         }
         enable();
         pulse("unpublished",
@@ -642,7 +726,7 @@ namespace PlayerMoveAnimSetterOwnerFixture
                 // Retire everything explicitly and issue a fresh token.
                 if (selector)
                 {
-                    release();
+                    release(true);
                     const auto previous = admitted.generation;
                     begin();
                     Check(admitted.generation != previous, "a second player selection requires a new owner after End");
@@ -735,7 +819,7 @@ namespace PlayerMoveAnimSetterOwnerFixture
         }
         Hook::mode = 0;
         if (scenario == 0)
-            release();
+            release(true);
         engine.Stop();
         ClockReaderTestHost::image = previousImage;
         ClockPedReferenceOwnerTest::image = previousReferenceImage;

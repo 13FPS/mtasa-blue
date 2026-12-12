@@ -246,6 +246,7 @@ namespace mta::game_de
                                    public NativePlayerStateOwner,
                                    public NativePlayerMovingListOwner,
                                    public NativeCameraObservationAccess,
+                                   public NativeCameraShakeAccess,
                                    public CameraTransitionSource,
                                    public NativeAnimationSequenceStorageAccess,
                                    public NativeAnimationSequenceAccess,
@@ -394,6 +395,8 @@ namespace mta::game_de
             ClockResult ReadCameraTransition(CameraTransitionSample&) const noexcept override;
             ClockResult ReadCameraMatrix(std::uint64_t, CMatrix&, bool&) noexcept override;
             ClockResult ReadCameraShakeForce(std::uint64_t, std::optional<float>&) noexcept override;
+            ClockResult SetCameraShakeForce(std::uint64_t, float) noexcept override;
+            ClockResult ResetCameraShake(std::uint64_t) noexcept override;
             ClockResult ReadCameraActiveIndex(std::uint8_t&) noexcept override;
             ClockResult ReadCameraWidescreen(bool&) noexcept override;
             ClockResult WriteCameraWidescreen(bool) noexcept override;
@@ -6787,6 +6790,24 @@ namespace mta::game_de
                 return ClockResult::OwnerConflict;
             return NativeCameraDataMemory::ReadShakeForce(runtime.image, &CheckTimingOwner, output);
         }
+        ClockResult NativeAccess::SetCameraShakeForce(std::uint64_t generation, float force) noexcept
+        {
+            if (!generation || generation != runtime.generation.load() || generation != timingCallbackGeneration)
+                return ClockResult::OwnerConflict;
+            NativeCameraFovWriteCalls::Receipt receipt;
+            const auto result = runtime.cameraFovWrite.WriteShakeForce(runtime.image, force, &CheckTimingOwner, &CheckApplicationTimingOwner, &receipt);
+            // Both operations share the camera writer. Preserve the first
+            // uncertain store even when the next request targets another field.
+            if (!runtime.cameraFovWriteReceipt.debt && receipt.entered)
+                runtime.cameraFovWriteReceipt = receipt;
+            if (receipt.debt || runtime.cameraFovWrite.RecoveryPending())
+                Stop(result == ClockResult::Ok ? ClockResult::RestoreFailure : result);
+            return result;
+        }
+        ClockResult NativeAccess::ResetCameraShake(std::uint64_t generation) noexcept
+        {
+            return SetCameraShakeForce(generation, 0.0f);
+        }
         ClockResult NativeAccess::ReadCameraActiveIndex(std::uint8_t& output) noexcept
         {
             return NativeCameraDataMemory::ReadActive(runtime.image, &CheckTimingOwner, output);
@@ -6816,7 +6837,8 @@ namespace mta::game_de
         {
             NativeCameraFovWriteCalls::Receipt receipt;
             const auto result = runtime.cameraFovWrite.Write(runtime.image, logicalRow, bits, &CheckTimingOwner, &CheckApplicationTimingOwner, &receipt);
-            runtime.cameraFovWriteReceipt = receipt;
+            if (!runtime.cameraFovWriteReceipt.debt)
+                runtime.cameraFovWriteReceipt = receipt;
             // A known CAS mismatch stored nothing. Accepted/unknown effects
             // that lost their bookends keep this journal through Stop/End;
             // neither path retries, repairs or restores old engine FOV bits.

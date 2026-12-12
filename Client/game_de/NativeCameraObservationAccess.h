@@ -1,7 +1,7 @@
 /****************************************************************************
  * PROJECT: Multi Theft Auto
  * LICENSE: See LICENSE in the repository root
- * PURPOSE: Read the current DE camera without granting control or repair
+ * PURPOSE: Keep DE camera observations and shake-force writes independently available
  ****************************************************************************/
 #pragma once
 #include <game/CGameClockService.h>
@@ -22,5 +22,17 @@ namespace mta::game_de
 
     protected:
         ~NativeCameraObservationAccess() = default;
+    };
+
+    // Both Classic operations write the same scalar. Initiating a positional
+    // shake has a separate distance and time policy and needs its own owner.
+    class NativeCameraShakeAccess
+    {
+    public:
+        virtual ClockResult SetCameraShakeForce(std::uint64_t, float) noexcept = 0;
+        virtual ClockResult ResetCameraShake(std::uint64_t) noexcept = 0;
+
+    protected:
+        ~NativeCameraShakeAccess() = default;
     };
 }

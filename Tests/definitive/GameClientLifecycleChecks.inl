@@ -95,15 +95,47 @@
             Check(Refused([&] { sdk.RemoveGameWorld(); }) && owner.worldOrder.empty() && !pools.buildings.removed && !pools.dummies.removed,
                   "missing world readiness mutated the game");
             owner.maintenanceResult = ClockResult::Ok;
+            owner.iplReadiness = ClockResult::Busy;
+            Check(Refused([&] { sdk.RemoveGameWorld(); }) && owner.worldOrder == "i" && !pools.buildings.removed && !pools.dummies.removed,
+                  "unavailable IPLs reached the cover check or mutated the world");
+            owner.iplReadiness = ClockResult::Ok;
+            owner.worldOrder.clear();
+            owner.coverReadiness = ClockResult::NotInitialized;
+            const auto priorCapacity = pools.buildings.capacity;
+            Check(Refused([&] { (void)sdk.SetBuildingPoolSize(68); }) && owner.worldOrder == "ic" && !pools.buildings.removed && !pools.dummies.removed &&
+                      pools.buildings.capacity == priorCapacity && !pools.buildings.restored && !pools.dummies.restored,
+                  "unavailable covers allowed IPL disable, resize or a compensating restore");
+            owner.coverReadiness = ClockResult::Ok;
+            for (const char lost : {'i', 'c', 'I'})
+            {
+                owner.worldOrder.clear();
+                owner.maintenance.clear();
+                owner.changeWorldGenerationAt = lost;
+                const auto beforeWorldGeneration = owner.current.generation;
+                Check(Refused([&] { sdk.RemoveGameWorld(); }) &&
+                          owner.worldOrder == (lost == 'i'   ? "i"
+                                               : lost == 'c' ? "ic"
+                                                             : "icI") &&
+                          owner.current.generation != beforeWorldGeneration &&
+                          owner.maintenance == std::vector<GameMaintenance>{GameMaintenance::ValidateWorld} && !pools.buildings.removed &&
+                          !pools.dummies.removed,
+                      "world removal continued after an IPL or cover callback changed the session");
+                owner.current.generation = beforeWorldGeneration;
+            }
+            owner.changeWorldGenerationAt = 0;
+            owner.worldOrder.clear();
             owner.maintenance.clear();
             sdk.RemoveGameWorld();
-            Check(owner.worldOrder == "IC" && pools.buildings.removed == 1 && pools.dummies.removed == 1 &&
+            Check(owner.worldOrder == "icIC" && pools.buildings.removed == 1 && pools.dummies.removed == 1 &&
                       owner.maintenance == std::vector<GameMaintenance>{GameMaintenance::ValidateWorld, GameMaintenance::ClearPlants,
                                                                         GameMaintenance::ClearStencilShadows, GameMaintenance::DropBuildingCaches},
                   "world removal lost a required phase");
+            owner.coverReadiness = ClockResult::Busy;
             sdk.RestoreGameWorld();
-            Check(owner.worldOrder == "ICR" && pools.buildings.restored == 1 && pools.dummies.restored == 1, "world restore omitted a backup or IPL");
-            Check(sdk.SetBuildingPoolSize(68) && pools.buildings.capacity == 68 && owner.worldOrder == "ICRICR" && pools.buildings.restored == 2 &&
+            Check(owner.worldOrder == "icICR" && pools.buildings.restored == 1 && pools.dummies.restored == 1,
+                  "world restore must restore both backups and IPLs independently of cover cleanup");
+            owner.coverReadiness = ClockResult::Ok;
+            Check(sdk.SetBuildingPoolSize(68) && pools.buildings.capacity == 68 && owner.worldOrder == "icICRicICR" && pools.buildings.restored == 2 &&
                       pools.dummies.restored == 2,
                   "pool resize did not restore the world");
             owner.maintenance.clear();

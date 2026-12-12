@@ -248,6 +248,19 @@ namespace
         Check(foreignRead == Status::WrongThread && foreignUpdate == Status::WrongThread && update(other) == Status::Ok && read() == Status::Ok &&
                   output.modelId == other.modelId && output.sequence == other.sequence,
               "only the game owner can publish a replacement skin for the same actor");
+        auto invalid = pose;
+        invalid.localPedHandle = 0;
+        Check(adapter.value->PublishLocalObservation(invalid) == Status::InvalidArgument && read() == Status::Ok && output.sequence == other.sequence &&
+                  selected.Read(handle) == ClockResult::Ok && handle == other.localPedHandle,
+              "failed generic publication keeps the active script selection");
+        ++other.sequence;
+        other.sampleAtMs = GetTickCount64();
+        other.x += 8.0f;
+        other.velocityZ -= 2.0f;
+        Check(update(other) == Status::Ok && read() == Status::Ok && std::memcmp(&other, &output, sizeof(other)) == 0 &&
+                  selected.Read(handle) == ClockResult::Ok && handle == other.localPedHandle && adapter.value->GetLocalObservation(pose) == Status::Ok &&
+                  pose.transform.position.x == other.x && pose.rawVelocity.z == other.velocityZ && !pose.controllerKnownMask,
+              "a same-actor refresh advances both observations and preserves the selected player");
         other.localPedHandle = 74;
         other.modelId = 0;
         ++other.sequence;
@@ -262,6 +275,9 @@ namespace
         Check(update(absent) == Status::Ok && read() == Status::NotInitialized && adapter.value->GetLocalObservation(pose) == Status::NotInitialized,
               "no-player report retires both views in the same frame");
         Check(selected.Read(handle) == ClockResult::NotInitialized && handle == 74, "a no-player report cannot supply a new registration candidate");
+        Check(update(other) == Status::InvalidArgument && read() == Status::NotInitialized && selected.Read(handle) == ClockResult::NotInitialized &&
+                  handle == 74,
+              "replaying a pre-withdrawal sample cannot resurrect the player");
         player.sequence++;
         player.modelId = 285;
         player.sampleAtMs = GetTickCount64();
@@ -283,6 +299,14 @@ namespace
         Check(adapter.value->PublishLocalObservation(pose) == Status::Ok && read() == Status::NotInitialized &&
                   adapter.value->GetLocalObservation(pose) == Status::Ok && pose.localPedHandle == 92,
               "generic ABI6 publication replaces script ownership without inheriting a stale model");
+        Check(update(player) == Status::InvalidArgument && read() == Status::NotInitialized && adapter.value->GetLocalObservation(pose) == Status::Ok &&
+                  pose.localPedHandle == 92,
+              "generic takeover preserves the script sequence guard");
+        ++player.sequence;
+        player.sampleAtMs = GetTickCount64();
+        Check(update(player) == Status::Ok && read() == Status::Ok && std::memcmp(&player, &output, sizeof(player)) == 0 &&
+                  adapter.value->GetLocalObservation(pose) == Status::Ok && pose.localPedHandle == player.localPedHandle,
+              "a fresh script sample reclaims both observations after generic takeover");
         Check(adapter.value->Shutdown() == Status::Ok && read() == Status::NotInitialized, "shutdown retires player observation");
         Check(adapter.value->Initialize(owner.Get()) == Status::Ok && read() == Status::NotInitialized && adapter.value->Shutdown() == Status::Ok,
               "reinitialized backend starts without the retired actor or model");

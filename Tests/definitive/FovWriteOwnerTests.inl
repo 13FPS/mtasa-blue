@@ -268,6 +268,9 @@ namespace CameraFovWriteOwnerFixture
         const auto calls = ClockCameraFovWriteOwnerTest::calls;
         Check(runtime.cameraFovWrite.Write(fixture.image, 1, 0x428c0000u, &CheckTimingOwner, &CheckApplicationTimingOwner) == ClockResult::RestoreFailure,
               "retained FOV write debt refuses to replay or repair a previous entered operation");
+        Check(runtime.cameraFovWrite.WriteShakeForce(fixture.image, 0.0f, &CheckTimingOwner, &CheckApplicationTimingOwner) == ClockResult::RestoreFailure &&
+                  runtime.cameraFovWriteReceipt.field == NativeCameraFovWriteCalls::Field::RowFov && runtime.cameraFovWriteReceipt.debt,
+              "a shake reset cannot replace a retained row FOV journal");
         ClockCameraFovWriteOwnerTest::scenario = 0;
         Check(!service.End() && service.IsRetained(), "producer End cannot erase uncertain native FOV effects");
         fixture.invokeFrame(fixture.frameOwner.data(), 0.25f);

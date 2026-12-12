@@ -1,7 +1,7 @@
 /****************************************************************************
  * PROJECT: Multi Theft Auto
  * LICENSE: See LICENSE in the repository root
- * PURPOSE: Qualified raw model/type observations over real native pool pages
+ * PURPOSE: Qualified model, type and status observations over owned pool pages
  ****************************************************************************/
 #define main NativePedMetadataTransformFixtureMain
 #include "NativePedTransformReaderTests.cpp"
@@ -102,11 +102,12 @@ namespace
         NativePedMetadata value;
         value.modelIndex = 0xcafe;
         value.entityType = 0xab;
+        value.entityStatus = 0x5a;
         return value;
     }
     bool MetadataUntouched(const NativePedMetadata& value)
     {
-        return value.modelIndex == 0xcafe && value.entityType == 0xab;
+        return value.modelIndex == 0xcafe && value.entityType == 0xab && value.entityStatus == 0x5a;
     }
     MetadataFixture* changingMetadata = nullptr;
     unsigned         metadataChange = 0;
@@ -120,6 +121,8 @@ namespace
             changingMetadata->transform.pool.flags[0] = 2;
         if (metadataChange == 3)
             PoolTestHost::ownerResult = ClockResult::Expired;
+        if (metadataChange == 4)
+            changingMetadata->Store(0, 0x6a, static_cast<unsigned char>(0x1b));
     }
 }
 
@@ -156,9 +159,20 @@ int main(int argc, char** argv)
             fixture.Store(slot, 0x6a, static_cast<unsigned char>(slot == 0 ? 0x3b : 0xfb));
             ped = fixture.Ped(handle);
             output = MetadataSentinel();
-            Check(memory.Read(ped, output) == ClockResult::Ok && output.modelIndex == model && output.entityType == 3,
-                  "both exact known ped classes expose the complete uint16 model value and only the native type byte's lower three bits");
+            Check(memory.Read(ped, output) == ClockResult::Ok && output.modelIndex == model && output.entityType == 3 &&
+                      output.entityStatus == (slot == 0 ? 7 : 31),
+                  "both admitted ped classes expose the raw model, type and separate high status bits");
         }
+    ped = reset();
+    for (unsigned status = 0; status < 32; ++status)
+    {
+        const auto packed = static_cast<unsigned char>((status << 3) | 3);
+        fixture.Store(0, NativePedMetadataProfile::TypeOffset, packed);
+        output = MetadataSentinel();
+        Check(memory.Read(ped, output) == ClockResult::Ok && output.entityStatus == status && output.entityType == 3 && output.modelIndex == 0x1234 &&
+                  fixture.transform.pool.objects[NativePedMetadataProfile::TypeOffset] == packed,
+              "each five-bit status is observed independently of the ped type, without mutating the shared byte");
+    }
     // FFFF remains a raw model observation. No valid model bank is seeded and
     // no model-info pointer is returned or dereferenced by this prerequisite.
     ped = reset();
@@ -197,7 +211,7 @@ int main(int argc, char** argv)
         Check(memory.Read(ped, output) != ClockResult::Ok && MetadataUntouched(output),
               "native thread/GC/state, exact occupied slot, known type/class and current callback all guard output publication");
     }
-    for (metadataChange = 0; metadataChange < 4; ++metadataChange)
+    for (metadataChange = 0; metadataChange < 5; ++metadataChange)
     {
         ped = reset();
         changingMetadata = &fixture;
@@ -205,12 +219,12 @@ int main(int argc, char** argv)
         PoolTestHost::after = &ChangeMetadata;
         output = MetadataSentinel();
         Check(memory.Read(ped, output) != ClockResult::Ok && MetadataUntouched(output) && !PoolTestHost::after,
-              "model/type byte coherence, pool generation and callback authority are bookended before exposing metadata");
+              "a changed model, type, status alone, pool generation or callback authority rejects the whole snapshot");
     }
     ped = reset();
     PoolTestHost::failAt = PoolTestHost::reads + 1;
     output = MetadataSentinel();
-    Check(memory.Read(ped, output) != ClockResult::Ok && MetadataUntouched(output), "a failed actual image read preserves both metadata output fields");
+    Check(memory.Read(ped, output) != ClockResult::Ok && MetadataUntouched(output), "a failed image read preserves all metadata output fields");
     ped = reset();
     ClockResult foreignThread = ClockResult::Ok;
     bool        foreignOutputPreserved = false;

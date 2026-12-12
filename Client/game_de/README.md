@@ -107,8 +107,10 @@ The retail mission script reads the local character, skin, position, heading
 and velocity, checks the character and skin again, and publishes one sample
 for the active frontend generation. Core forwards it to its own game adapter.
 The adapter copies those values into its existing local observation and the
-versioned player sample API. A producer withdrawal clears both reads. Without
-a fresh sample, the adapter expires the observation after one second. The
+versioned player sample API. A refresh publishes one replacement so the engine
+cannot mistake an intermediate clear for a player withdrawal. A producer
+withdrawal clears both reads. Without a fresh sample, the adapter expires the
+observation after one second. The
 receipt identifies the generation and sequence Core accepted. When GTA reloads
 a save, the next mission script resumes that sequence in the same generation
 after the previous publisher thread exits.
@@ -123,7 +125,17 @@ The player can report stable contact even when the object lacks a registered
 wrapper. The native reader checks the support pointer before and after the
 lookup. Only a registered ped can be returned as an SDK entity. The standing
 transition and movement state are independent of contact. Unfreezing keeps
-friction disabled at the static mass threshold.
+friction disabled at the static mass threshold. The SDK checks the speed lock
+after the friction change and confirms landing and turn speed after releasing
+the stay-in-place flag. Respawn verifies that the goggles model is gone.
+
+The local player reads and writes target rotation in radians independently of
+current facing. The status getter can use the registered ped's type and status
+byte when the full motion service is absent. Vehicle lookup ignores the old
+vehicle link while the player is on foot. A nonzero link for an occupied
+vehicle must resolve twice to the same SDK wrapper and client through the
+active pool. The retail pool still lacks a native vehicle registry.
+
 The timing owner reads movement and ped state for a registered local player
 and can change ped state. `IsStatic` and `SetStatic` use the independent static
 flag. They refuse nested placement and preserve the separate movement hold.
@@ -131,6 +143,8 @@ The moving-list and world membership operations
 check the actor, pool allocation and sector links before and after the
 native call. These paths cover registered peds only. Other entity kinds and
 the rest of each player service still require their own native owners.
+World removal checks IPL streaming and cover cleanup readiness before
+disabling streaming.
 The retail owner must implement `NativePlayerSpawnAccess`,
 `NativePlayerMotionAccess`, `NativePlayerPoseAccess` and
 `NativePlayerInteractionAccess` for the same retained player token.
@@ -168,7 +182,9 @@ that captures state, FOV, world position, look-at target and up direction from
 the same camera update and reports unavailable samples explicitly. The enclosing
 session must keep this source alive as long as the camera. The native timing
 owner reads the transition, camera matrix and shake force during its engine
-callback. Camera mutations and world-sound playback still need full providers.
+callback. It can set and reset shake force using the same guarded writer as
+FOV. Both operations preserve any unresolved write failure. Positional shake
+and world-sound playback still require native providers.
 
 Deathmatch queries the optional `CCameraTransitionFOV` interface to read a DE
 transition's activity and field of view from one update. An inactive transition

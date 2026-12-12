@@ -5,6 +5,7 @@
  ****************************************************************************/
 #include "CPlayerPedCompositionDE.h"
 #include "CPlayerOperationDE.h"
+#include "NativePedMetadataAccess.h"
 #include "NativePedMutationAccess.h"
 #include "NativePedObservationAccess.h"
 #include "NativePedPlacementAccess.h"
@@ -36,10 +37,24 @@ namespace mta::game_de
     eEntityStatus CPlayerPedCompositionDE::GetEntityStatus()
     {
         PlayerOperation operation(*this);
-        auto&           access = operation.Access<NativePlayerMotionAccess>();
-        eEntityStatus   status{};
-        operation.Check(access.ReadReferencedPedEntityStatus(operation.token, status), "GetEntityStatus");
-        return status;
+        if (auto* access = operation.TryAccess<NativePlayerMotionAccess>())
+        {
+            eEntityStatus status{};
+            operation.Check(access->ReadReferencedPedEntityStatus(operation.token, status), "GetEntityStatus");
+            return status;
+        }
+
+        // The registered metadata owner already seals the complete type/status
+        // byte. A read of that byte grants no control over physical state.
+        NativePedMetadata observed;
+        operation.Check(operation.Access<NativePedMetadataAccess>().ReadPedMetadata(operation.token, observed), "GetEntityStatus");
+        if (observed.entityType != ENTITY_TYPE_PED)
+            operation.Check(ClockResult::BindingChanged, "GetEntityStatus");
+        if (observed.entityStatus == NativePedMetadata::UnobservedStatus)
+            operation.Check(ClockResult::NotInitialized, "GetEntityStatus");
+        if (observed.entityStatus > STATUS_SIMPLE_TRAILER)
+            operation.Check(ClockResult::ReadFailure, "GetEntityStatus");
+        return static_cast<eEntityStatus>(observed.entityStatus);
     }
 
     void CPlayerPedCompositionDE::SetEntityStatus(eEntityStatus status)

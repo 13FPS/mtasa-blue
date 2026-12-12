@@ -983,6 +983,7 @@ $sourceNames += @('Client/game_de/NativeCameraSphereVisibleAccess.h','Client/gam
         'Client/game_de/NativeCameraObservationAccess.h','Client/game_de/CameraTransitionSource.h','Client/game_de/NativeCameraUpdateProfile.h',
         'Client/game_de/NativePlayerStateOwner.h','Client/game_de/NativePlayerStateAccess.h','Client/game_de/NativePlayerStateProfile.h',
         'Client/game_de/NativePlayerMovingListOwner.h','Client/game_de/NativePlayerMovingListAccess.h',
+        'Client/game_de/NativePlayerVehicleAccess.h','Client/game_de/NativePlayerVehicleProfile.h','Tests/definitive/NativePlayerVehicleOwnerTests.inl',
         'Shared/sdk/enums/PedState.h','Shared/sdk/enums/PedMoveState.h',
         'Client/game_de/NativeWorldPedAccess.h','Client/game_de/NativeWorldPedAccess.cpp',
         'Client/game_de/NativeWorldMembershipMemory.h','Client/game_de/NativeWorldMembershipMemory.cpp','Client/game_de/NativeWorldMembershipProfile.h',
@@ -1798,7 +1799,7 @@ namespace ClockPrivateHierarchyParentWriteFixture {
     # This owner scope compiles the actual Runtime and both new memory domains.
     # Its larger translation-unit set needs a bounded compile window on slower
     # hosts; a compiler timeout must not be confused with a native-owner failure.
-    $compileDeadlineMs = if ($Scope -in @('CameraBasics','PlayerMoveAnimSetterOwner','ModelDynamicOwner','ObjectPropertiesExtendedOwner','ModelLodResetOwner','ModelTimeResetOwner','ModelWheelResetOwner','ModelObjectGroupOwner','NativeStartupEffectsOwner','WorldPoolMatrixOwner','WorldCoverOwner','WorldLodRebaseOwner','WorldRemoveOwner','WorldAddOwner','WorldMembershipOwner','PoolUsageOwner','NestedPoolReadersOwner','PreparedGameBorrow','AnimationManager')) { 600000 } else { 120000 }
+    $compileDeadlineMs = if ($Scope -in @('CameraBasics','CameraFovWrite','PlayerMoveAnimSetterOwner','ModelDynamicOwner','ObjectPropertiesExtendedOwner','ModelLodResetOwner','ModelTimeResetOwner','ModelWheelResetOwner','ModelObjectGroupOwner','NativeStartupEffectsOwner','WorldPoolMatrixOwner','WorldCoverOwner','WorldLodRebaseOwner','WorldRemoveOwner','WorldAddOwner','WorldMembershipOwner','PoolUsageOwner','NestedPoolReadersOwner','PreparedGameBorrow','AnimationManager')) { 600000 } else { 120000 }
     $record['compileDeadlineMs']=$compileDeadlineMs
     $record.compileRuns += RunBounded $compiler $arguments 'compile' $compileDeadlineMs
     if ($record.compileRuns[-1].exitCode -ne 0 -or $record.compileRuns[-1].timedOut) { throw 'Clock SDK/runtime fixture compilation failed.' }
@@ -3691,6 +3692,10 @@ namespace ClockPrivateHierarchyParentWriteFixture {
         $record['nativePlayerStateOwnerTested']=$text.Contains('Production local player ped and movement state checks completed')
         $record['nativePlayerStaticFlagTested']=$text.Contains('Production local player static flag checks completed')
         $record['nativePlayerContactTested']=$text.Contains('Production local player contact checks completed')
+        $record['nativePlayerVehicleTested']=$text.Contains('Production local player vehicle checks completed')
+        $record['nativePlayerTargetRotationTested']=$text.Contains('Production local player target rotation checks completed')
+        if (-not $record.nativePlayerVehicleTested) { throw 'Local player vehicle checks incomplete' }
+        if (-not $record.nativePlayerTargetRotationTested) { throw 'Local player target rotation checks incomplete' }
         if (-not $record.nativePlayerContactTested) { throw 'Local player contact checks incomplete' }
         if (-not $record.nativePlayerStaticFlagTested) { throw 'Local player static flag checks incomplete' }
         $record['nativePlayerMovingListTested']=$text.Contains('Production local player moving list admission and allocation checks completed')
@@ -4086,6 +4091,8 @@ namespace ClockPrivateHierarchyParentWriteFixture {
         $record.productionNativeCallbackTested=$true
     } elseif($Scope -eq 'CameraBasics'){
         $record['nativeCameraObservationsTested']=$text.Contains('Production camera transition matrix and shake observation fixture completed')
+        $record['nativeCameraShakeWriteTested']=$text.Contains('Production camera shake force and reset fixture completed')
+        if (-not $record.nativeCameraShakeWriteTested) { throw 'Camera shake force and reset checks incomplete' }
         if (-not $record.nativeCameraObservationsTested) { throw 'Camera transition, matrix and shake observation checks incomplete' }
         $record.nativeCameraBasicsActualSdkOwnerTested=$text.Contains('Production camera basics actual SDK owner fixture completed')
         $record.nativeCameraRestoreOriginalTested=$text.Contains('Production camera restore whole original reference effects fixture completed')

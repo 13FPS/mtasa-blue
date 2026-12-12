@@ -177,10 +177,13 @@ namespace mta::game_de
             return result;
         // Classic GetModelIndex returns the actual WORD, including ffff. It
         // does not make that value a safe model-bank index. Type is the actual
-        // observed low3-bit field; upper status bits never become SDK type.
+        // observed low three bits. Keep the upper five status bits from this
+        // same coherent byte, even if a future status has no SDK enum value.
+        static_assert(NativePedMetadataProfile::TypeMask == 0x07);
         NativePedMetadata next;
         next.modelIndex = second.modelIndex;
         next.entityType = static_cast<std::uint8_t>(second.rawType & NativePedMetadataProfile::TypeMask);
+        next.entityStatus = static_cast<std::uint8_t>(second.rawType >> 3);
         output = next;
         return ClockResult::Ok;
     }

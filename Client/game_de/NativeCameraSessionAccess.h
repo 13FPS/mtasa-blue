@@ -22,7 +22,7 @@
 
 namespace mta::game_de
 {
-    class NativeCameraSessionAccess : public NativeCameraObservationAccess
+    class NativeCameraSessionAccess : public NativeCameraObservationAccess, public NativeCameraShakeAccess
     {
     public:
         // The entity token came from the same registered world owner. The
@@ -54,9 +54,7 @@ namespace mta::game_de
         virtual ClockResult SetCameraPedViewMode(std::uint64_t, std::uint8_t) noexcept = 0;
         virtual ClockResult ReadCameraVehicleViewMode(std::uint64_t, std::optional<std::uint8_t>&) noexcept = 0;
         virtual ClockResult ReadCameraPedViewMode(std::uint64_t, std::optional<std::uint8_t>&) noexcept = 0;
-        virtual ClockResult SetCameraShakeForce(std::uint64_t, float) noexcept = 0;
         virtual ClockResult ShakeCamera(std::uint64_t, float, float, float, float) noexcept = 0;
-        virtual ClockResult ResetCameraShake(std::uint64_t) noexcept = 0;
 
     protected:
         ~NativeCameraSessionAccess() = default;

@@ -8,7 +8,17 @@ namespace mta::game_de
 {
     void CGameWorldIplDE::DisableWorldIplStreaming()
     {
-        RequireNativeWrite(NativeWrites().DisableWorldIplStreaming(), "disable world IPL streaming");
+        // World removal disables IPLs before removing covers. Check both
+        // owners before the first effect, while keeping each native operation's
+        // own admission checks. Restore has no cover-removal prerequisite.
+        auto& owner = NativeWrites();
+        RequirePreparedServiceBinding("world IPL preflight");
+        RequireNativeWrite(owner.CheckWorldIplStreamingReady(), "world IPL preflight");
+        RequirePreparedServiceBinding("world cover preflight");
+        RequireNativeWrite(owner.CheckWorldCoverCleanupReady(), "world cover preflight");
+        RequirePreparedServiceBinding("disable world IPL streaming");
+        RequireNativeWrite(owner.DisableWorldIplStreaming(), "disable world IPL streaming");
+        RequirePreparedServiceBinding("disable world IPL streaming");
     }
     void CGameWorldIplDE::EnableWorldIplStreaming(MtaGame::CGameWorldPolicy::IplFilter filter)
     {

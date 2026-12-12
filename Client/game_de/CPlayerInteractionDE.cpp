@@ -5,6 +5,7 @@
  ****************************************************************************/
 #include "CPlayerOperationDE.h"
 #include "NativePlayerInteractionAccess.h"
+#include "NativePlayerVehicleAccess.h"
 #include <game/CPedSound.h>
 #include <cmath>
 
@@ -193,9 +194,19 @@ namespace mta::game_de
 
     CVehicle* CPlayerPedCompositionDE::GetVehicle() const
     {
-        Interaction op(*this);
-        CVehicle*   vehicle{};
-        op.Check(op.owner.ReadPlayerVehicle(op.token, PedRegistry(), vehicle), "GetVehicle");
+        PlayerOperation op(*this);
+        CVehicle*       vehicle{};
+        if (auto* current = op.TryAccess<NativePlayerVehicleAccess>())
+        {
+            const auto lookup = [&](std::uintptr_t key)
+            {
+                op.Check(ClockResult::Ok, "GetVehicle");
+                return PedRegistry().GetVehicle(reinterpret_cast<DWORD*>(key));
+            };
+            op.Check(current->ResolvePlayerVehicle(op.token, lookup, vehicle), "GetVehicle");
+        }
+        else
+            op.Check(op.Access<NativePlayerInteractionAccess>().ReadPlayerVehicle(op.token, PedRegistry(), vehicle), "GetVehicle");
         return vehicle;
     }
 

@@ -1,7 +1,7 @@
 /****************************************************************************
  * PROJECT: Multi Theft Auto
  * LICENSE: See LICENSE in the repository root
- * PURPOSE: Actual camera SDK observations and original Restore in one owner
+ * PURPOSE: Actual camera observations, shake writes and original Restore in one owner
  ****************************************************************************/
 namespace CameraBasicsOwnerFixture
 {
@@ -124,6 +124,79 @@ namespace CameraBasicsOwnerFixture
               "an unsupported camera update refuses the new reads without affecting the independent row reader");
         fixture.Patch(last.rva, last.bytes, 1);
         std::puts("Production camera transition matrix and shake observation fixture completed");
+    }
+
+    void CheckShakeForce(ClockImageFixture& fixture, NativeGameTimingAccess& access, std::uint64_t generation)
+    {
+        namespace W = NativeCameraFovWriteCalls;
+        auto* const shake = dynamic_cast<NativeCameraShakeAccess*>(&access);
+        auto* const observations = dynamic_cast<NativeCameraObservationAccess*>(&access);
+        Check(shake && observations, "shake force and its readback come from the same clock owner");
+        constexpr std::size_t offset = 0x13c;
+        const auto            camera = reinterpret_cast<const unsigned char*>(fixture.image + P::CameraRva);
+        // Use the entire independently seeded camera as the write boundary.
+        // Changing the shake timestamp or any row is not a scalar setter.
+        auto expected = std::make_unique<std::array<unsigned char, C::CameraBytes>>();
+        fixture.Put(P::CameraRva + offset, 1.25f);
+        std::memcpy(expected->data(), camera, expected->size());
+        const auto unchanged = [&] { return !std::memcmp(expected->data(), camera, expected->size()) && !runtime.cameraFovWrite.IsRetained(); };
+        Check(shake->SetCameraShakeForce(generation + 1, 0.5f) == ClockResult::OwnerConflict && shake->ResetCameraShake(0) == ClockResult::OwnerConflict &&
+                  unchanged(),
+              "a stale wrapper cannot write or reset the current shake force");
+        const auto serial = frameCallbackSerial;
+        --frameCallbackSerial;
+        const auto stale = shake->ResetCameraShake(generation);
+        frameCallbackSerial = serial;
+        Check(stale != ClockResult::Ok && unchanged(), "a previous post-frame serial cannot reset the camera");
+        Check(NativeStreamingCompletionContext::TryEnter(), "hold the current world operation before shake writes");
+        Check(shake->SetCameraShakeForce(generation, 1.0f) == ClockResult::Busy && shake->ResetCameraShake(generation) == ClockResult::Busy && unchanged(),
+              "neither shake write can bypass an active world operation");
+        NativeStreamingCompletionContext::Leave();
+        Check(shake->SetCameraShakeForce(generation, std::numeric_limits<float>::quiet_NaN()) == ClockResult::InvalidArgument &&
+                  shake->SetCameraShakeForce(generation, -std::numeric_limits<float>::infinity()) == ClockResult::InvalidArgument && unchanged(),
+              "nonfinite camera displacement settings fail before any exchange");
+
+        const auto& pin = U::Pins[9];
+        const auto  changed = static_cast<unsigned char>(pin.bytes[0] ^ 1);
+        fixture.Patch(pin.rva, &changed, 1);
+        const auto unsupported = shake->SetCameraShakeForce(generation, 0.25f);
+        fixture.Patch(pin.rva, pin.bytes, 1);
+        Check(unsupported == ClockResult::UnsupportedBuild && unchanged(), "modified shake consumer code blocks a native force write");
+
+        // Let a competing writer win immediately before the real exchange.
+        // The rejected request must neither retry nor undo that value.
+        const auto compete =
+            [](std::uintptr_t target, std::uint32_t before, std::uint32_t replacement, std::uint32_t& observed, std::uint32_t& exception) noexcept
+        {
+            if (target != mutateAddress)
+                std::abort();
+            *reinterpret_cast<std::uint32_t*>(target) = 0x40000000u;
+            return CameraFovWriteDetail::NativeExchange(target, before, replacement, observed, exception);
+        };
+        mutateAddress = fixture.image + P::CameraRva + offset;
+        W::Receipt rejected;
+        const auto conflict = runtime.cameraFovWrite.WriteShakeForce(fixture.image, 0.75f, &CheckTimingOwner, &CheckApplicationTimingOwner, &rejected, compete);
+        std::memcpy(expected->data() + offset, &rejected.observed, sizeof(rejected.observed));
+        Check(conflict == ClockResult::Busy && rejected.field == W::Field::ShakeForce && rejected.observed == 0x40000000u && rejected.knownNoEffect &&
+                  !rejected.accepted && !rejected.debt && unchanged(),
+              "a lost shake exchange leaves the competing setting intact and the owner reusable");
+
+        const auto verify = [&](float force)
+        {
+            std::memcpy(expected->data() + offset, &force, sizeof(force));
+            const auto&          receipt = runtime.cameraFovWriteReceipt;
+            std::optional<float> observed;
+            return receipt.field == W::Field::ShakeForce && receipt.target == mutateAddress && receipt.accepted && receipt.effectsVerified &&
+                   receipt.after == WorldGroundOwnerFixture::Bits(force) && !receipt.debt && unchanged() &&
+                   observations->ReadCameraShakeForce(generation, observed) == ClockResult::Ok && observed &&
+                   WorldGroundOwnerFixture::Bits(*observed) == receipt.after;
+        };
+        for (const float force : {-4.25f, -0.0f, 0.625f})
+            Check(shake->SetCameraShakeForce(generation, force) == ClockResult::Ok && verify(force),
+                  "a native shake setter changes only the force and reads back its exact bits");
+        Check(shake->ResetCameraShake(generation) == ClockResult::Ok && verify(0.0f) && !runtime.stopping.load(),
+              "reset stores positive zero and leaves the post-frame owner usable");
+        std::puts("Production camera shake force and reset fixture completed");
     }
 
     void Run(ClockImageFixture& fixture, unsigned scenario)
@@ -283,6 +356,8 @@ namespace CameraBasicsOwnerFixture
             Check(result != ClockResult::Ok && fov == 0xdeadbeef && !runtime.stopping.load(),
                   "a foreign thread cannot borrow the retained camera owner or modify caller bits");
             callback.action = [&](NativeGameTimingAccess& access) { CheckUpdate(fixture, access, state.generation); };
+            pulse();
+            callback.action = [&](NativeGameTimingAccess& access) { CheckShakeForce(fixture, access, state.generation); };
             pulse();
             for (const std::uint8_t value : {std::uint8_t{0}, std::uint8_t{1}, std::uint8_t{2}, std::uint8_t{255}})
             {

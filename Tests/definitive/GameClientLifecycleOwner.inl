@@ -9,9 +9,27 @@
         }
 
         std::string worldOrder;
+        ClockResult iplReadiness = ClockResult::Ok, coverReadiness = ClockResult::Ok;
+        char        changeWorldGenerationAt{};
+        void        RecordWorldStep(char step)
+        {
+            worldOrder += step;
+            if (changeWorldGenerationAt == step)
+                ++current.generation;
+        }
+        ClockResult CheckWorldIplStreamingReady() noexcept override
+        {
+            RecordWorldStep('i');
+            return iplReadiness;
+        }
+        ClockResult CheckWorldCoverCleanupReady() noexcept override
+        {
+            RecordWorldStep('c');
+            return coverReadiness;
+        }
         ClockResult DisableWorldIplStreaming() noexcept override
         {
-            worldOrder += 'I';
+            RecordWorldStep('I');
             return ClockResult::Ok;
         }
         ClockResult RemoveAllWorldCovers() noexcept override

@@ -99,7 +99,7 @@ namespace
         Check(context.result == ClockResult::Ok && runtime.pedReferences.IsRetained(),
               "metadata borrows a token published only after actual reference registration");
         Check(runtime.access.ReadPedMetadata(context.token, context.output) != ClockResult::Ok && context.output.modelIndex == 0xbeef &&
-                  context.output.entityType == 0xee,
+                  context.output.entityType == 0xee && context.output.entityStatus == NativePedMetadata::UnobservedStatus,
               "a producer with a valid CPU token cannot read native metadata or replace caller output");
         context.read = true;
         const auto invoke = [&]
@@ -110,24 +110,26 @@ namespace
         std::array<unsigned char, Ped::ObjectStride> original{};
         std::memcpy(original.data(), pool.objects, original.size());
         invoke();
-        Check(context.result == ClockResult::Ok && context.output.modelIndex == 0xffff && context.output.entityType == 3 && !runtime.playerInfo.IsBound() &&
-                  !fixture.Get<std::uintptr_t>(NativePlayerInfoProfile::BankRva),
-              "the actual generic-ped callback reads raw model WORD and masked type with no ambient current player");
+        Check(context.result == ClockResult::Ok && context.output.modelIndex == 0xffff && context.output.entityType == 3 && context.output.entityStatus == 21 &&
+                  !runtime.playerInfo.IsBound() && !fixture.Get<std::uintptr_t>(NativePlayerInfoProfile::BankRva),
+              "the actual generic-ped callback separates model, type and raw status with no ambient current player");
         Check(!std::memcmp(original.data(), pool.objects, original.size()), "native metadata observation changes no native ped or neighbouring field");
         const auto token = context.token;
         ++context.token.version;
-        context.output = {0xbeef, 0xee};
+        context.output = {0xbeef, 0xee, 0x55};
         invoke();
-        Check(context.result != ClockResult::Ok && context.output.modelIndex == 0xbeef && context.output.entityType == 0xee && !runtime.stopping.load(),
+        Check(context.result != ClockResult::Ok && context.output.modelIndex == 0xbeef && context.output.entityType == 0xee &&
+                  context.output.entityStatus == 0x55 && !runtime.stopping.load(),
               "a stale registered token refuses without a fake enum, output change or unrelated owner stop");
         context.token = token;
+        pool.objects[M::TypeOffset] = 0x1b;
         const std::uint16_t next = 0x8123;
         std::memcpy(pool.objects + M::ModelOffset, &next, sizeof(next));
         std::memcpy(original.data(), pool.objects, original.size());
         invoke();
-        Check(context.result == ClockResult::Ok && context.output.modelIndex == next && context.output.entityType == 3 &&
+        Check(context.result == ClockResult::Ok && context.output.modelIndex == next && context.output.entityType == 3 && context.output.entityStatus == 3 &&
                   !std::memcmp(original.data(), pool.objects, original.size()),
-              "a later callback reads the current raw unsigned model value without caching or native writes");
+              "a later callback reads the current model and status without caching or native writes");
         const auto unlink = ClockPedReferenceOwnerTest::unregisters;
         Check(!service.End() && runtime.pedReferences.IsRetained() && ClockPedReferenceOwnerTest::unregisters == unlink,
               "producer End retains real native-visible cells until their natural cleanup callback");

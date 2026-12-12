@@ -46,13 +46,6 @@ namespace mta::game_de
                 RequireSpawnResult(ClockResult::WriteFailure, "player flag readback");
         }
 
-        float TargetRotation() const
-        {
-            float value{};
-            Check(access->ReadPlayerTargetRotation(token, value), "GetTargetRotation");
-            return value;
-        }
-
         RegisteredPedIdentity ResolveEntity(CameraTargetReader read, const char* operation) const
         {
             RegisteredPedIdentity result;
@@ -141,6 +134,10 @@ namespace mta::game_de
         if (!frozen)
             op.Check(playerOwner.ReadPedPhysicalScalar(op.token, NativePedPhysicalScalarField::Mass, mass), "read mass while unfreezing");
         op.WriteFlag(PlayerFlag::DisableFriction, frozen || mass >= staticMass);
+        // The friction callback can change the speed lock after its first
+        // readback. Refuse a partial freeze without replaying either effect.
+        if (op.ReadFlag(PlayerFlag::DontApplySpeed) != frozen)
+            RequireSpawnResult(ClockResult::WriteFailure, "speed lock after friction update");
     }
 
     void CPlayerPedCompositionDE::SetIsStanding(bool standing)
@@ -222,14 +219,20 @@ namespace mta::game_de
 
     float CPlayerPedCompositionDE::GetTargetRotation() const
     {
-        return SpawnOperation(*this).TargetRotation();
+        PlayerOperation op(*this);
+        auto&           access = op.Access<NativePlayerStateAccess>();
+        float           value{};
+        op.Check(access.ReadPlayerTargetRotation(op.token, value), "GetTargetRotation");
+        return value;
     }
 
     void CPlayerPedCompositionDE::SetTargetRotation(float radians)
     {
-        SpawnOperation op(*this);
-        op.Check(op.access->WritePlayerTargetRotation(op.token, radians), "SetTargetRotation");
-        const float applied = op.TargetRotation();
+        PlayerOperation op(*this);
+        auto&           access = op.Access<NativePlayerStateAccess>();
+        op.Check(access.WritePlayerTargetRotation(op.token, radians), "SetTargetRotation");
+        float applied{};
+        op.Check(access.ReadPlayerTargetRotation(op.token, applied), "SetTargetRotation readback");
         // The SDK exposes the stored radians, including the sign of zero.
         if (std::memcmp(&radians, &applied, sizeof(radians)) != 0)
             RequireSpawnResult(ClockResult::WriteFailure, "target rotation readback");
@@ -279,16 +282,26 @@ namespace mta::game_de
         SpawnOperation op(*this);
         op.Check(op.access->ResetPlayerTasks(op.token), "SetInitialState");
         op.WriteFlag(PlayerFlag::Landing, false);
-        op.Check(op.access->WritePlayerRotationSpeed(op.token, 7.5f), "reset rotation speed");
-        float speed{};
-        op.Check(op.access->ReadPlayerRotationSpeed(op.token, speed), "read rotation speed");
-        if (speed != 7.5f)
-            RequireSpawnResult(ClockResult::WriteFailure, "rotation speed readback");
+        constexpr float initialSpeed = 7.5f;
+        const auto      checkSpeed = [&]
+        {
+            float speed{};
+            op.Check(op.access->ReadPlayerRotationSpeed(op.token, speed), "read rotation speed");
+            if (speed != initialSpeed)
+                RequireSpawnResult(ClockResult::WriteFailure, "rotation speed readback");
+        };
+        op.Check(op.access->WritePlayerRotationSpeed(op.token, initialSpeed), "reset rotation speed");
+        checkSpeed();
         op.Check(playerOwner.SetPedStayInSamePlace(op.token, false), "reset stay-in-place");
         bool staying{};
         op.Check(playerOwner.ReadPedStayInSamePlace(op.token, staying), "read stay-in-place");
         if (staying)
             RequireSpawnResult(ClockResult::WriteFailure, "stay-in-place readback");
+        // The final release can reinstate a movement lock on the same actor
+        // even while its registration and client claim remain current.
+        if (op.ReadFlag(PlayerFlag::Landing))
+            RequireSpawnResult(ClockResult::WriteFailure, "landing after stay-in-place release");
+        checkSpeed();
     }
 
     void CPlayerPedCompositionDE::SetModelIndex(std::uint32_t model)
@@ -350,5 +363,12 @@ namespace mta::game_de
         SpawnOperation op(*this);
         op.Check(op.access->ResurrectPlayer(op.token, requested, cameraCut), "Respawn");
         op.Check(op.access->RemovePlayerGogglesModel(op.token), "remove goggles after respawn");
+        // Resurrection must retire the attached model even if Deathmatch
+        // restores a vision effect afterwards. Observe the same actor without
+        // retrying removal or changing the saved vision state.
+        bool wearing = true;
+        op.Check(playerOwner.ReadPedWearingGoggles(op.token, wearing), "read goggles after respawn");
+        if (wearing)
+            RequireSpawnResult(ClockResult::WriteFailure, "goggles still attached after respawn");
     }
 }

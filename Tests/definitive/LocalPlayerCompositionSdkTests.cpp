@@ -18,6 +18,7 @@
 #include <game/CWanted.h>
 #include "../../Client/game_de/CPlayerPedCompositionDE.h"
 #include "../../Client/game_de/NativePlayerInteractionAccess.h"
+#include "../../Client/game_de/NativePlayerVehicleAccess.h"
 #include "../../Client/game_de/NativePlayerMotionAccess.h"
 #include "../../Client/game_de/NativePlayerPoseAccess.h"
 #include "../../Client/game_de/CLocalPlayerFactoryDE.h"
@@ -986,8 +987,10 @@ namespace
     using SpawnOwner = local_player_owner_fixture::PlayerServicesAccess<Owner>;
 
 #ifdef MTA_TEST_LOCAL_PLAYER_ADAPTER
+    #include "PlayerVehicleSdkChecks.inl"
     void CheckAdapterPlayerRegistration()
     {
+        CheckPlayerVehicleRegistration();
         struct Adapter
         {
             IGameAdapter* value = CreateGameAdapter(AdapterAbiVersion);
@@ -1309,7 +1312,50 @@ namespace
 
     void CheckSpawnOperations()
     {
-        SpawnOwner                              owner;
+        struct SpawnCallbackOwner final : SpawnOwner
+        {
+            unsigned              observations{};
+            bool                  replaceDuringRead{};
+            ClockResult           removalResult = ClockResult::Ok, readResult = ClockResult::Ok;
+            std::function<void()> onFriction, onRelease;
+
+            ClockResult WritePlayerFlag(const NativePedReferenceToken& selected, PlayerFlag flag, bool state) noexcept override
+            {
+                const auto result = SpawnOwner::WritePlayerFlag(selected, flag, state);
+                if (result == ClockResult::Ok && flag == PlayerFlag::DisableFriction && onFriction)
+                    onFriction();
+                return result;
+            }
+
+            ClockResult SetPedStayInSamePlace(const NativePedReferenceToken& selected, bool state) noexcept override
+            {
+                const auto result = SpawnOwner::SetPedStayInSamePlace(selected, state);
+                if (result == ClockResult::Ok && !state && onRelease)
+                    onRelease();
+                return result;
+            }
+
+            ClockResult RemovePlayerGogglesModel(const NativePedReferenceToken& selected) noexcept override
+            {
+                const auto result = SpawnOwner::RemovePlayerGogglesModel(selected);
+                if (result != ClockResult::Ok)
+                    return result;
+                if (removalResult == ClockResult::Ok && !ignore)
+                    wearing = false;
+                return removalResult;
+            }
+
+            ClockResult ReadPedWearingGoggles(const NativePedReferenceToken& selected, bool& output) noexcept override
+            {
+                ++observations;
+                if (readResult != ClockResult::Ok)
+                    return readResult;
+                const auto result = SpawnOwner::ReadPedWearingGoggles(selected, output);
+                if (replaceDuringRead)
+                    ++localAddress;
+                return result;
+            }
+        } owner;
         Game                                    game;
         local_player_composition_fixture::Pools pools(owner);
         game.pools = &pools;
@@ -1391,6 +1437,8 @@ namespace
         Check(std::signbit(player->GetTargetRotation()), "target rotation retains signed zero");
         player->SetTargetRotation(1.25f);
         Check(player->GetTargetRotation() == 1.25f, "target rotation is expressed in radians");
+        player->SetTargetRotation(-9.5f);
+        Check(player->GetTargetRotation() == -9.5f && owner.target == -9.5f, "the SDK does not wrap the requested facing to one turn");
         owner.footprints = {false, 13};
         Check(!player->GetFootBlood(), "disabled footprint counter is not active");
         player->SetFootBlood(1234);
@@ -1416,6 +1464,35 @@ namespace
         owner.stay = true;
         Check(Refused([&] { player->SetInitialState(); }, ClockResult::WriteFailure), "ignored stay-in-place correction");
         owner.ignore = false;
+        constexpr auto speedLock = static_cast<unsigned>(PlayerFlag::DontApplySpeed);
+        constexpr auto friction = static_cast<unsigned>(PlayerFlag::DisableFriction);
+        constexpr auto landing = static_cast<unsigned>(PlayerFlag::Landing);
+        owner.mass = 99998.0f;
+        owner.order.clear();
+        owner.onFriction = [&] { owner.flags[speedLock] = false; };
+        Check(Refused([&] { player->SetFrozen(true); }, ClockResult::WriteFailure) && owner.order == "FF" && !owner.flags[speedLock] && owner.flags[friction],
+              "freeze refuses a speed lock lifted by the friction callback without repeating either write");
+        owner.flags[speedLock] = true;
+        owner.order.clear();
+        owner.onFriction = [&] { owner.flags[speedLock] = true; };
+        Check(Refused([&] { player->SetFrozen(false); }, ClockResult::WriteFailure) && owner.order == "FF" && owner.flags[speedLock] && !owner.flags[friction],
+              "unfreeze refuses a speed lock restored by the friction callback without repeating either write");
+        owner.onFriction = {};
+        owner.flags[landing] = true;
+        owner.speed = 1.0f;
+        owner.order.clear();
+        owner.onRelease = [&] { owner.flags[landing] = true; };
+        Check(Refused([&] { player->SetInitialState(); }, ClockResult::WriteFailure) && owner.order == "TFRS" && owner.flags[landing] && owner.speed == 7.5f &&
+                  !owner.stay,
+              "initial state refuses landing restored by the final release without resetting tasks twice");
+        owner.stay = true;
+        owner.speed = 1.0f;
+        owner.order.clear();
+        owner.onRelease = [&] { owner.speed = 1.0f; };
+        Check(Refused([&] { player->SetInitialState(); }, ClockResult::WriteFailure) && owner.order == "TFRS" && !owner.flags[landing] && owner.speed == 1.0f &&
+                  !owner.stay,
+              "initial state refuses rotation speed restored by the final release without reapplying corrections");
+        owner.onRelease = {};
         owner.order.clear();
         owner.onReset = [&]
         {
@@ -1468,19 +1545,41 @@ namespace
         Check(Refused([&] { player->SetModelIndex(0); }, ClockResult::BindingChanged) && owner.installs == 6, "post-install replacement is never replayed");
         Check(Refused([&] { player->Respawn(nullptr, false); }, ClockResult::InvalidArgument) && !owner.resurrections, "null respawn position");
         CVector position(12.f, 3.f, -5.f);
+        owner.wearing = true;
         owner.onResurrect = [&] { position.fX = 0; };
         player->Respawn(&position, false);
         Check(owner.motionPosition.fX == 12.f && owner.motionPosition.fY == 3.f && owner.motionPosition.fZ == -5.f && !owner.cut && owner.goggles == 1,
               "respawn snapshots borrowed position and honors camera option");
+        Check(!owner.wearing && owner.observations == 1, "respawn confirms model removal on the registered actor");
         owner.onResurrect = {};
         player->Respawn(&position, true);
-        Check(owner.cut && owner.goggles == 2, "camera cut forwarded");
+        Check(owner.cut && owner.goggles == 2 && owner.observations == 2, "camera cut forwarded and empty association confirmed");
         owner.effect = ClockResult::Busy;
         Check(Refused([&] { player->Respawn(&position, true); }, ClockResult::Busy) && owner.goggles == 2, "refused resurrection stops follow-up cleanup");
         owner.effect = ClockResult::Ok;
         owner.onResurrect = [&] { ++owner.localAddress; };
         Check(Refused([&] { player->Respawn(&position, true); }, ClockResult::BindingChanged) && owner.resurrections == 4 && owner.goggles == 2,
               "never remove goggles on the replacement actor");
+        owner.localAddress = owner.value.nativePed;
+        owner.onResurrect = {};
+        owner.wearing = true;
+        owner.removalResult = ClockResult::Busy;
+        Check(Refused([&] { player->Respawn(&position, false); }, ClockResult::Busy) && owner.goggles == 3 && owner.observations == 2,
+              "failed removal stops before the goggles observation");
+        owner.removalResult = ClockResult::Ok;
+        owner.ignore = true;
+        Check(Refused([&] { player->Respawn(&position, true); }, ClockResult::WriteFailure) && owner.wearing && owner.goggles == 4 && owner.observations == 3,
+              "acknowledged cleanup cannot leave goggles attached or retry retirement");
+        owner.ignore = false;
+        owner.readResult = ClockResult::NotInitialized;
+        Check(
+            Refused([&] { player->Respawn(&position, false); }, ClockResult::NotInitialized) && !owner.wearing && owner.goggles == 5 && owner.observations == 4,
+            "missing goggles readback refuses the operation after one accepted cleanup");
+        owner.readResult = ClockResult::Ok;
+        owner.replaceDuringRead = true;
+        Check(Refused([&] { player->Respawn(&position, true); }, ClockResult::BindingChanged) && owner.resurrections == 8 && owner.goggles == 6 &&
+                  owner.observations == 5,
+              "a new local actor cannot validate the previous actor's cleanup");
         owner.localAddress = owner.value.nativePed;
         owner.status = ClockResult::NotInitialized;
         Check(!player->GetPedInterface(), "unavailable native identity has no opaque view");

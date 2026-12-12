@@ -1,11 +1,13 @@
 /****************************************************************************
  * PROJECT: Multi Theft Auto
  * LICENSE: See LICENSE in the repository root
- * PURPOSE: Qualify distinct local ped and locomotion state DWORDs in DE
+ * PURPOSE: Qualify local player state, physical support and desired heading
  ****************************************************************************/
 #pragma once
 #include "NativePlayerStateAccess.h"
+#include "NativeCameraDirectionProfile.h"
 #include "NativePedPoolProfile.h"
+#include "NativePedRotationProfile.h"
 #include "NativePedPhysicalScalarsProfile.h"
 #include "NativePedOrientationProfile.h"
 #include "NativePedRebuildProfile.h"
@@ -96,4 +98,30 @@ namespace mta::game_de::NativePlayerStateProfile
         {0x121e98d, ControlSupport.data(), ControlSupport.size()},
         {NativePedPhysicalScalarsProfile::Code[7].rva, Restitution.data(), Restitution.size()},
     }};
+
+    // SetHeading writes both angles. FollowPed independently reads the
+    // current facing, compares the wrapped difference against its horizontal
+    // camera angle, then writes only the requested facing. A separate path
+    // stores the result of an atan2f calculation in that same target field.
+    inline constexpr std::size_t    TargetRotationOffset = 0x788;
+    inline constexpr std::uintptr_t FollowStart = 0x110a104, FollowEnd = 0x110a16d;
+    inline constexpr auto&          Follow = NativeCameraDirectionProfile::Pins[1];
+    static_assert(Follow.bytes == NativeCameraDirectionProfile::FollowPed.data() && FollowStart >= Follow.rva && FollowEnd <= Follow.rva + Follow.size);
+    static_assert(TargetRotationOffset % sizeof(float) == 0 && TargetRotationOffset + sizeof(float) <= NativePedPoolProfile::ObjectStride);
+    static_assert(Follow.bytes[FollowStart - Follow.rva + 4] == (NativePedRotationProfile::CurrentOffset & 0xff));
+    static_assert(Follow.bytes[0x110a165 - Follow.rva + 4] == (TargetRotationOffset & 0xff) &&
+                  Follow.bytes[0x110a165 - Follow.rva + 5] == (TargetRotationOffset >> 8));
+    inline constexpr std::array<unsigned char, 51> ComputedTarget = {
+        0xf3, 0x0f, 0x10, 0x87, 0x10, 0x01, 0x00, 0x00, 0x0f, 0x57, 0x05, 0xd0, 0x57, 0xac, 0x03, 0xf3, 0x0f,
+        0x10, 0x8f, 0x14, 0x01, 0x00, 0x00, 0xe8, 0x2c, 0x84, 0xd8, 0x02, 0xf3, 0x0f, 0x5c, 0x44, 0x24, 0x50,
+        0x0f, 0x2f, 0x05, 0x36, 0x21, 0xac, 0x03, 0x76, 0x08, 0xf3, 0x0f, 0x11, 0x83, 0x88, 0x07, 0x00, 0x00,
+    };
+    inline constexpr std::array<unsigned char, 6>             Atan2fThunk = {0xff, 0x25, 0x51, 0x21, 0x0b, 0x00};
+    inline constexpr std::array<NativePedPoolProfile::Pin, 3> TargetRotationCode = {{
+        {FollowStart, Follow.bytes + (FollowStart - Follow.rva), FollowEnd - FollowStart},
+        {0x11083c1, ComputedTarget.data(), ComputedTarget.size()},
+        {0x3e90809, Atan2fThunk.data(), Atan2fThunk.size()},
+    }};
+    inline constexpr std::uintptr_t                           HalfPiRva = 0x4bc8d48, PiRva = 0x4bc92f4;
+    inline constexpr std::uint32_t                            HalfPiBits = 0x3fc90fdb, PiBits = 0x40490fdb;
 }

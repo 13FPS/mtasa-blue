@@ -267,8 +267,8 @@ namespace mta::game_de
                 return ClockResult::OriginalException;
             }
         }
-        ClockResult Sample(std::uintptr_t image, std::uintptr_t target, CheckOwner owner, CheckOwner afterApplicationFrameOwner, D::Value& world,
-                           std::uint32_t& bits) noexcept
+        ClockResult Sample(std::uintptr_t image, M::Layout layout, std::uintptr_t target, CheckOwner owner, CheckOwner afterApplicationFrameOwner,
+                           D::Value& world, std::uint32_t& bits) noexcept
         {
             auto result = afterApplicationFrameOwner();
             if (result != ClockResult::Ok || (result = D::Owner(image, owner)) != ClockResult::Ok)
@@ -276,9 +276,9 @@ namespace mta::game_de
             // Reuse the very same private PE/source/constructed-storage
             // qualification as the unchanged scalar readers. No raw pointer
             // or alternate weak camera layout can authorize this write.
-            if (!M::Profile(image))
+            if (!M::Profile(image, layout))
                 return ClockResult::UnsupportedBuild;
-            if (!M::Storage(image))
+            if (!M::Storage(image, layout))
                 return ClockResult::BindingChanged;
             D::Value      nextWorld;
             std::uint32_t next = 0;
@@ -286,7 +286,7 @@ namespace mta::game_de
                 return result;
             if (!NativeImageAccess::ReadImage(image, target, &next, sizeof(next), true))
                 return ClockResult::ReadFailure;
-            if (!D::Fence(image, nextWorld) || !M::Profile(image) || !M::Storage(image))
+            if (!D::Fence(image, nextWorld) || !M::Profile(image, layout) || !M::Storage(image, layout))
                 return ClockResult::BindingChanged;
             world = nextWorld;
             bits = next;
@@ -304,10 +304,33 @@ namespace mta::game_de
     ClockResult NativeCameraFovWrite::Write(std::uintptr_t image, std::uint32_t logicalRow, std::uint32_t replacement, CheckOwner owner,
                                             CheckOwner afterApplicationFrameOwner, Receipt* output, Exchange exchange) noexcept
     {
+#if defined(MTA_DE_CAMERA_FOV_EXCHANGE)
+        if (!exchange)
+            exchange = &MTA_DE_CAMERA_FOV_EXCHANGE;
+#endif
+        return WriteScalar(NativeCameraFovWriteCalls::Field::RowFov, image, logicalRow, replacement, owner, afterApplicationFrameOwner, output, exchange);
+    }
+
+    ClockResult NativeCameraFovWrite::WriteShakeForce(std::uintptr_t image, float force, CheckOwner owner, CheckOwner afterApplicationFrameOwner,
+                                                      Receipt* output, Exchange exchange) noexcept
+    {
+        std::uint32_t replacement{};
+        static_assert(sizeof(replacement) == sizeof(force));
+        std::memcpy(&replacement, &force, sizeof(force));
+        return WriteScalar(NativeCameraFovWriteCalls::Field::ShakeForce, image, 0, replacement, owner, afterApplicationFrameOwner, output, exchange);
+    }
+
+    ClockResult NativeCameraFovWrite::WriteScalar(NativeCameraFovWriteCalls::Field field, std::uintptr_t image, std::uint32_t logicalRow,
+                                                  std::uint32_t replacement, CheckOwner owner, CheckOwner afterApplicationFrameOwner, Receipt* output,
+                                                  Exchange exchange) noexcept
+    {
         namespace C = CameraFovWriteDetail;
         namespace D = NativeStreamingCompletionContext;
+        namespace M = NativeCameraDataMemory;
         namespace P = NativeCameraDataProfile;
+        namespace U = NativeCameraUpdateProfile;
         Receipt receipt;
+        receipt.field = field;
         receipt.image = image;
         receipt.logicalRow = logicalRow;
         receipt.replacement = replacement;
@@ -335,17 +358,29 @@ namespace mta::game_de
         } busyScope{busy};
         if (debt.load())
             return finish(ClockResult::RestoreFailure);
-        // Positive IEEE754 float bits are ordered as unsigned DWORDs. This
-        // exact open interval rejects both zero signs, negatives,180,NaN and
-        // infinities without touching or normalizing the old native bits.
         static_assert(sizeof(float) == sizeof(std::uint32_t) && std::numeric_limits<float>::is_iec559);
-        if (logicalRow >= P::RowCount || !replacement || replacement >= 0x43340000u)
+        const bool shake = field == NativeCameraFovWriteCalls::Field::ShakeForce;
+        if (shake)
+        {
+            // The camera update multiplies its displacement by this value.
+            // Keep signed zero and negative settings, but never introduce a
+            // nonfinite multiplier into the active camera position.
+            if ((replacement & 0x7f800000u) == 0x7f800000u)
+                return finish(ClockResult::InvalidArgument);
+        }
+        else if (logicalRow >= P::RowCount || !replacement || replacement >= 0x43340000u)
+        {
+            // Positive IEEE754 float bits are ordered as unsigned DWORDs.
+            // Only row FOV uses the exact open interval from 0 to 180.
             return finish(ClockResult::InvalidArgument);
+        }
         if (!owner || !afterApplicationFrameOwner)
             return finish(ClockResult::NotInitialized);
         if (!image || image > (std::numeric_limits<std::uintptr_t>::max)() - P::ImageBytes)
             return finish(ClockResult::UnsupportedBuild);
-        receipt.target = image + P::CameraRva + P::ArrayOffset + logicalRow * P::RowBytes + P::FovOffset;
+        const auto layout = shake ? M::Layout::Update : M::Layout::Rows;
+        static_assert(U::ShakeForceOffset + sizeof(replacement) <= U::CameraBytes);
+        receipt.target = image + P::CameraRva + (shake ? U::ShakeForceOffset : P::ArrayOffset + logicalRow * P::RowBytes + P::FovOffset);
         if (receipt.target % alignof(std::uint32_t))
             return finish(ClockResult::BindingChanged);
         if (!D::TryEnter())
@@ -360,21 +395,19 @@ namespace mta::game_de
             return finish(ClockResult::WriteFailure);
         }
         ownsAttempt = true;
-        auto result = C::Sample(image, receipt.target, owner, afterApplicationFrameOwner, data->beforeWorld, data->before);
+        const auto sample = [&](D::Value& world, std::uint32_t& bits)
+        { return C::Sample(image, layout, receipt.target, owner, afterApplicationFrameOwner, world, bits); };
+        auto result = sample(data->beforeWorld, data->before);
         if (result != ClockResult::Ok)
             return finish(result);
-        if ((result = C::Sample(image, receipt.target, owner, afterApplicationFrameOwner, data->observedWorld, data->observed)) != ClockResult::Ok)
+        if ((result = sample(data->observedWorld, data->observed)) != ClockResult::Ok)
             return finish(result);
         if (data->before != data->observed || !D::Same(data->beforeWorld, data->observedWorld, true))
             return finish(ClockResult::BindingChanged);
         receipt.root = data->beforeWorld.root;
         receipt.world = data->beforeWorld.world;
         receipt.before = data->before;
-#if defined(MTA_DE_CAMERA_FOV_EXCHANGE)
-        const auto primitive = exchange ? exchange : &MTA_DE_CAMERA_FOV_EXCHANGE;
-#else
         const auto primitive = exchange ? exchange : &C::NativeExchange;
-#endif
         receipt.entered = true;
         result = primitive(receipt.target, receipt.before, replacement, receipt.observed, receipt.exceptionCode);
         if (result != ClockResult::Ok)
@@ -390,11 +423,11 @@ namespace mta::game_de
             return finish(ClockResult::Busy);
         }
         receipt.accepted = true;
-        if ((result = C::Sample(image, receipt.target, owner, afterApplicationFrameOwner, data->observedWorld, data->observed)) != ClockResult::Ok)
+        if ((result = sample(data->observedWorld, data->observed)) != ClockResult::Ok)
             return finish(result);
         if (data->observed != replacement || !D::Same(data->beforeWorld, data->observedWorld, true))
             return finish(ClockResult::BindingChanged);
-        if ((result = C::Sample(image, receipt.target, owner, afterApplicationFrameOwner, data->confirmedWorld, data->confirmed)) != ClockResult::Ok)
+        if ((result = sample(data->confirmedWorld, data->confirmed)) != ClockResult::Ok)
             return finish(result);
         if (data->confirmed != replacement || !D::Same(data->beforeWorld, data->confirmedWorld, true) ||
             !D::Same(data->observedWorld, data->confirmedWorld, true))

@@ -64,3 +64,5 @@
         owner.effect = ClockResult::Busy;
         Check(Refused([&] { player->SetLighting(0.25f); }, ClockResult::Busy), "physical scalar writes surface native owner refusal");
         owner.effect = ClockResult::Ok;
+
+#include "PlayerMotionMetadataChecks.inl"

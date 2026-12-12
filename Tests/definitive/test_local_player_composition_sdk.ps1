@@ -141,7 +141,7 @@ try {
         $exe=Join-Path $directory 'local_player_composition_sdk_tests.exe'
         $compileFlags=@()
         $importLibraries=@()
-        $expectedChecks=277
+        $expectedChecks=312
         if ($GameDeDll) {
             if ($architecture -ne 'x64') { throw 'The supplied Game DE module requires the x64 fixture.' }
             $module=(Resolve-Path -LiteralPath $GameDeDll).Path
@@ -151,7 +151,7 @@ try {
             $record['normalAdapter']=[ordered]@{path=$module;sha256=(Sha $copy);importLibrary=$import;importSha256=(Sha $import)}
             $compileFlags=@('/DMTA_TEST_LOCAL_PLAYER_ADAPTER')
             $importLibraries=@($import)
-            $expectedChecks+=25
+            $expectedChecks+=31
         }
         $arguments=$compileFlags+@('/nologo','/MP4','/std:c++17','/EHsc','/W4','/WX','/O2','/MD','/DWIN32','/DNOMINMAX','/DWIN32_LEAN_AND_MEAN',
             ('/I'+(Join-Path $taskRoot 'Shared/sdk')),('/I'+(Join-Path $taskRoot 'Client/sdk')),('/I'+$scratchRoot),

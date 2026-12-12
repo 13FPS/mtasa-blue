@@ -985,37 +985,14 @@ namespace mta::game_de
 
             Status PublishLocalObservation(const LocalObservation& observation) noexcept override
             {
-                const auto status = Access();
-                if (status != Status::Ok)
-                    return status;
-                if (!observation.localPedHandle || !Finite(observation.transform.position) || !std::isfinite(observation.transform.heading) ||
-                    !Finite(observation.rawVelocity) || (observation.controllerKnownMask != 0 && observation.controllerKnownMask != AdapterControllerMask) ||
-                    observation.controller.m_bChatIndicated || observation.controller.m_bPedWalk || observation.controller.m_bVehicleMouseLook ||
-                    observation.controller.m_bRadioTrackSkip)
-                    return Status::InvalidArgument;
-
-                // Stage validation before replacing either pose or controller
-                // history. No coverage means zero storage is explicitly unknown.
-                auto nextController = controller;
-                if (!nextController.Publish(observation.controller))
-                    return Status::InvalidArgument;
-                if (!observation.controllerKnownMask)
+                const auto status = StoreObservation(observation);
+                if (status == Status::Ok)
                 {
-                    for (std::uint32_t index = 0; index < deonline::ControllerSnapshot::NativeFieldCount; ++index)
-                    {
-                        if (nextController.Read(0, index) != 0)
-                            return Status::InvalidArgument;
-                    }
-                    nextController.Reset();
+                    // A generic observation carries no script selection.
+                    scriptOwnsObservation = false;
+                    preparedSession.PlayerSamples().Clear();
                 }
-                preparedSession.PlayerSamples().Clear();
-                controller = nextController;
-                scriptOwnsObservation = false;
-                latest = observation;
-                latest.controller = controller.Current();
-                latest.controllerKnownMask = controller.CurrentMask();
-                hasObservation = true;
-                return Status::Ok;
+                return status;
             }
 
             Status GetLocalObservation(LocalObservation& observation) noexcept override
@@ -1477,6 +1454,39 @@ namespace mta::game_de
                 return initialized ? Status::Ok : Status::NotInitialized;
             }
 
+            Status StoreObservation(const LocalObservation& observation) noexcept
+            {
+                const auto status = Access();
+                if (status != Status::Ok)
+                    return status;
+                if (!observation.localPedHandle || !Finite(observation.transform.position) || !std::isfinite(observation.transform.heading) ||
+                    !Finite(observation.rawVelocity) || (observation.controllerKnownMask != 0 && observation.controllerKnownMask != AdapterControllerMask) ||
+                    observation.controller.m_bChatIndicated || observation.controller.m_bPedWalk || observation.controller.m_bVehicleMouseLook ||
+                    observation.controller.m_bRadioTrackSkip)
+                    return Status::InvalidArgument;
+
+                // Stage validation before replacing either pose or controller
+                // history. No coverage means zero storage is explicitly unknown.
+                auto nextController = controller;
+                if (!nextController.Publish(observation.controller))
+                    return Status::InvalidArgument;
+                if (!observation.controllerKnownMask)
+                {
+                    for (std::uint32_t index = 0; index < deonline::ControllerSnapshot::NativeFieldCount; ++index)
+                    {
+                        if (nextController.Read(0, index) != 0)
+                            return Status::InvalidArgument;
+                    }
+                    nextController.Reset();
+                }
+                controller = nextController;
+                latest = observation;
+                latest.controller = controller.Current();
+                latest.controllerKnownMask = controller.CurrentMask();
+                hasObservation = true;
+                return Status::Ok;
+            }
+
             Status UpdatePlayerSample(const DefinitiveLocalPlayer::SampleV1& sample) noexcept
             {
                 const auto now = GetTickCount64();
@@ -1491,7 +1501,10 @@ namespace mta::game_de
                     observation.transform.position = {sample.x, sample.y, sample.z};
                     observation.transform.heading = sample.heading;
                     observation.rawVelocity = {sample.velocityX, sample.velocityY, sample.velocityZ};
-                    const auto status = PublishLocalObservation(observation);
+                    // The engine can read the sample concurrently. An
+                    // intermediate Clear would look like a real withdrawal
+                    // and revoke the retained game on a same-player refresh.
+                    const auto status = StoreObservation(observation);
                     if (status != Status::Ok)
                         return status;
                     scriptOwnsObservation = true;

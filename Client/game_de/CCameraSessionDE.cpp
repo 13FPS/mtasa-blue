@@ -417,7 +417,10 @@ namespace mta::game_de
     void CCameraSessionDE::SetShakeForce(float force)
     {
         auto  operation = BeginOperation();
-        auto& owner = operation.Owner<NativeCameraSessionAccess>();
+        auto& owner = operation.Owner<NativeCameraShakeAccess>();
+        // A partial provider must support the required readback before we
+        // let it change the force on a camera owned by the active session.
+        operation.Owner<NativeCameraObservationAccess>();
         operation.Check(owner.SetCameraShakeForce(operation.Generation(), force), "SetShakeForce");
         const auto observed = ReadCameraValue(operation, &NativeCameraObservationAccess::ReadCameraShakeForce, "SetShakeForce readback");
         if (!SameFloatBits(observed, force))
@@ -456,7 +459,7 @@ namespace mta::game_de
         try
         {
             auto  operation = BeginOperation();
-            auto& owner = operation.Owner<NativeCameraSessionAccess>();
+            auto& owner = operation.Owner<NativeCameraShakeAccess>();
             operation.Check(owner.ResetCameraShake(operation.Generation()), "ResetShakeCamera");
         }
         catch (...)

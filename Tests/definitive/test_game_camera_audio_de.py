@@ -85,6 +85,8 @@ def main():
                         "CGameSessionProductsDE.obj", "CGamePreparedSessionDE.obj",
                         "CLocalPlayerSelectionDE.obj", "CGameLoadedSessionDE.obj", "GameAdapter.obj", "NativeClockService.obj", "CPlayerPedCompositionDE.obj",
                         "NativeCameraDataMemory.obj", "NativeWorldPedAccess.obj", "NativeWorldMembershipMemory.obj", "CPlayerPedSpawnDE.obj",
+                        "CPlayerMotionDE.obj", "NativeWorldPoolMatrixMemory.obj", "NativeWorldBoundRectCalls.obj",
+                        "NativeWorldAddDomain.obj", "NativeWorldAddEntryCalls.obj", "NativeWorldAddEntryMemory.obj", "NativeWorldRemoveDomain.obj",
                         "CPoolsDE.obj", "CGameDE.obj", "CGameStockPlayerModelsDE.obj", "GameSdkStrings.obj", "CGameObjectGroupResetDE.obj",
                         "CWorldSessionDE.obj", "CWorldGroundDE.obj", "CWorldLineDE.obj", "CWorldAreaDE.obj", "CWorldJetpackHeightDE.obj",
                         "CWorldPropertiesDE.obj", "CWorldRailDE.obj", "CWorldTraceDE.obj", "CAnimSessionDE.obj",
@@ -110,6 +112,8 @@ def main():
                            "CLocalPlayerSelectionDE.cpp", "CLocalPlayerSelectionDE.h", "CLocalPlayerPoolSessionDE.h",
                            "CLocalPlayerSdkFactoryDE.h", "CPlayerPedCompositionDE.cpp", "NativePedEntityAccess.h", "NativeWorldEntityAccess.h",
                            "CPlayerPedSpawnDE.cpp", "NativePlayerSpawnAccess.h", "NativePlayerStateAccess.h", "NativePlayerStateOwner.h",
+                           "NativePlayerMotionAccess.h", "NativePlayerEntityStatusAccess.h",
+                           "NativeWorldEntryFence.h", "NativeWorldStaticMembership.h",
                            "NativePlayerMovingListAccess.h", "NativePlayerMovingListOwner.h", "NativeWorldPedAccess.h",
                            "NativePlayerVehicleAccess.h", "NativePlayerVehicleProfile.h", "NativeCameraFovWrite.h",
                            "NativeLocalPlayerAppearanceAccess.h", "CPlayerCameraObservationDE.h", "NativePlayerIntelligenceAccess.h",
@@ -131,6 +135,8 @@ def main():
                ROOT / "Client/game_de/CGameClientServicesDE.h", link_logs[0],
                *sorted((ROOT / "Client/game_de").glob("CWorld*DE.*")),
                *sorted((ROOT / "Client/game_de").glob("NativeWorld*Access.h")),
+               *(ROOT / "Client/game_de" / f"NativeWorld{stem}.{ext}" for stem in (
+                   "PoolMatrixMemory", "BoundRectCalls", "AddDomain", "AddEntryCalls", "AddEntryMemory", "RemoveDomain") for ext in ("cpp", "h")),
                *(HOST.with_name(f"World{group}{kind}.inl") for group in ("Entity", "Properties", "Rail", "Trace")
                  for kind in ("Owner", "Checks")), *(obj for obj in objects if obj.name in required_objects)]
     initial = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in watched}

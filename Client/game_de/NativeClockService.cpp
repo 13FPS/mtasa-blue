@@ -11,6 +11,7 @@
 #include "NativePresentTransitionGate.h"
 #include "NativeGameTimingAccess.h"
 #include "NativeWorldPedAccess.h"
+#include "NativeWorldStaticMembership.h"
 #include "NativePlayerStateOwner.h"
 #include "NativeLocalPlayerAppearanceAccess.h"
 #include "CPlayerCameraObservationDE.h"
@@ -245,12 +246,14 @@ namespace mta::game_de
         class NativeAccess final : public NativeClockAccess,
                                    public NativeGameTimingAccess,
                                    public NativeWorldPedAccess,
+                                   public NativeWorldStaticAccess,
                                    public NativePlayerStateOwner,
                                    public NativeLocalPlayerAppearanceAccess,
                                    public NativePlayerCameraObservationAccess,
                                    public NativePlayerMovingListOwner,
                                    public NativeCameraObservationAccess,
                                    public NativeCameraShakeAccess,
+                                   public NativeCameraMatrixAccess,
                                    public CameraTransitionSource,
                                    public NativeAnimationSequenceStorageAccess,
                                    public NativeAnimationSequenceAccess,
@@ -398,6 +401,7 @@ namespace mta::game_de
             ClockResult ReadCameraSphereVisible(const CVector&, float, bool&) noexcept override;
             ClockResult ReadCameraTransition(CameraTransitionSample&) const noexcept override;
             ClockResult ReadCameraMatrix(std::uint64_t, CMatrix&, bool&) noexcept override;
+            ClockResult WriteCameraMatrix(std::uint64_t, const CMatrix&) noexcept override;
             ClockResult ReadPlayerCameraObservation(std::uint64_t, PlayerCameraObservation&) noexcept override;
             ClockResult ReadLocalPlayerAppearance(std::uint64_t, const NativePedPoolReader::Value&, LocalPlayerAppearance&) noexcept override;
             ClockResult ReadCameraShakeForce(std::uint64_t, std::optional<float>&) noexcept override;
@@ -463,6 +467,7 @@ namespace mta::game_de
             ClockResult RestoreWorldPoolMatrix(NativeWorldPoolMatrixAccess::Kind, std::uint32_t) noexcept override;
             ClockResult RestoreAllWorldPoolMatrices() noexcept override;
             ClockResult CheckWorldEntityAddReady(NativeWorldAddAccess::Kind, std::uint32_t) noexcept override;
+            ClockResult SetStaticWorldMembership(std::uint64_t, CEntitySAInterface*, NativeWorldMembership) noexcept override;
             ClockResult AddWorldEntity(NativeWorldAddAccess::Kind, std::uint32_t) noexcept override;
             ClockResult CheckWorldEntityRemoveReady(NativeWorldRemoveAccess::Kind, std::uint32_t) noexcept override;
             ClockResult RemoveWorldEntity(NativeWorldRemoveAccess::Kind, std::uint32_t) noexcept override;
@@ -6335,6 +6340,20 @@ namespace mta::game_de
             return result;
         }
 
+        ClockResult NativeAccess::SetStaticWorldMembership(std::uint64_t generation, CEntitySAInterface* native, NativeWorldMembership target) noexcept
+        {
+            const auto result = NativeWorldStaticMembership::Set(
+                {runtime.image, runtime.generation, &CheckTimingOwner, &CheckApplicationTimingOwner, runtime.worldAdds, runtime.worldRemovals}, generation,
+                native, target);
+            // Share the original domains' cleanup obligations. A failed
+            // readback after native entry must never cause a second edit.
+            if (runtime.worldAdds.Pending() || runtime.worldRemovals.Pending())
+                runtime.restored.store(false);
+            if (result != ClockResult::Ok && (runtime.worldAdds.Uncertain() || runtime.worldRemovals.Uncertain()))
+                Stop(result);
+            return result;
+        }
+
         ClockResult NativeAccess::CheckWorldEntityAddReady(NativeWorldAddAccess::Kind kind, std::uint32_t index) noexcept
         {
             return runtime.worldAdds.Ready(runtime.image, runtime.generation.load(), kind, index, &CheckTimingOwner, &CheckApplicationTimingOwner);
@@ -6802,19 +6821,35 @@ namespace mta::game_de
                 return ClockResult::OwnerConflict;
             return NativeCameraDataMemory::ReadShakeForce(runtime.image, &CheckTimingOwner, output);
         }
+        ClockResult FinishCameraWrite(ClockResult result, const NativeCameraFovWriteCalls::Receipt& receipt) noexcept
+        {
+            // Matrix, shake and FOV share one writer. Retain the first uncertain
+            // effect even when the next operation targets a different field.
+            if (!runtime.cameraFovWriteReceipt.debt && receipt.entered)
+                runtime.cameraFovWriteReceipt = receipt;
+            if (receipt.debt || runtime.cameraFovWrite.RecoveryPending())
+            {
+                if (result == ClockResult::Ok)
+                    result = ClockResult::RestoreFailure;
+                Stop(result);
+            }
+            return result;
+        }
+        ClockResult NativeAccess::WriteCameraMatrix(std::uint64_t generation, const CMatrix& matrix) noexcept
+        {
+            if (!generation || generation != runtime.generation.load() || generation != timingCallbackGeneration)
+                return ClockResult::OwnerConflict;
+            NativeCameraFovWriteCalls::Receipt receipt;
+            const auto result = runtime.cameraFovWrite.WriteMatrix(runtime.image, matrix, &CheckTimingOwner, &CheckApplicationTimingOwner, &receipt);
+            return FinishCameraWrite(result, receipt);
+        }
         ClockResult NativeAccess::SetCameraShakeForce(std::uint64_t generation, float force) noexcept
         {
             if (!generation || generation != runtime.generation.load() || generation != timingCallbackGeneration)
                 return ClockResult::OwnerConflict;
             NativeCameraFovWriteCalls::Receipt receipt;
             const auto result = runtime.cameraFovWrite.WriteShakeForce(runtime.image, force, &CheckTimingOwner, &CheckApplicationTimingOwner, &receipt);
-            // Both operations share the camera writer. Preserve the first
-            // uncertain store even when the next request targets another field.
-            if (!runtime.cameraFovWriteReceipt.debt && receipt.entered)
-                runtime.cameraFovWriteReceipt = receipt;
-            if (receipt.debt || runtime.cameraFovWrite.RecoveryPending())
-                Stop(result == ClockResult::Ok ? ClockResult::RestoreFailure : result);
-            return result;
+            return FinishCameraWrite(result, receipt);
         }
         ClockResult NativeAccess::ResetCameraShake(std::uint64_t generation) noexcept
         {

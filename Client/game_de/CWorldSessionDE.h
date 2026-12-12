@@ -71,7 +71,8 @@ namespace mta::game_de
             void                   Validate(const NativeWorldEntity& entity) const;
             NativeWorldEntity      Resolve(CEntity* wrapper) const { return Observe(wrapper, nullptr).entity; }
             NativeWorldEntity      Resolve(CEntitySAInterface* native) const { return Observe(nullptr, native).entity; }
-            NativeWorldObservation Observe(CEntity* wrapper, CEntitySAInterface* native, NativeWorldMembershipAccess* membership = nullptr) const;
+            NativeWorldObservation Observe(CEntity* wrapper, CEntitySAInterface* native) const;
+            void                   ValidateIdentity(CEntity* wrapper, CEntitySAInterface* native, const NativeWorldEntity& entity) const;
 
             template <class T>
             T& Owner() const

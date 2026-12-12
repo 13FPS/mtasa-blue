@@ -1843,6 +1843,17 @@ namespace
         player->SetFootBlood(0);
         Check(!player->GetFootBlood() && !owner.footprints.enabled && !owner.footprints.amount, "clear both footprint properties");
         owner.ignore = true;
+        owner.omitPlayerReadback = true;
+        const auto unconfirmedWrites = owner.writes;
+        Check(Refused([&] { player->SetStaticWaitingForCollision(false); }, ClockResult::WriteFailure) && owner.writes == unconfirmedWrites + 1,
+              "an omitted readback cannot confirm releasing collision wait or trigger a retry");
+        Check(Refused([&] { player->SetStatic(false); }, ClockResult::WriteFailure) && owner.writes == unconfirmedWrites + 2,
+              "an omitted readback cannot confirm clearing explicit static state");
+        Check(Refused([&] { player->SetLanding(false); }, ClockResult::WriteFailure) && owner.writes == unconfirmedWrites + 3,
+              "landing release needs a published observation");
+        Check(Refused([&] { player->SetPedState(PedState::PED_NONE); }, ClockResult::WriteFailure), "an omitted pedestrian state cannot confirm PED_NONE");
+        Check(Refused([&] { player->SetTargetRotation(0.f); }, ClockResult::WriteFailure), "an omitted target angle cannot confirm zero radians");
+        owner.omitPlayerReadback = false;
         Check(Refused([&] { player->SetUnderwater(false); }, ClockResult::WriteFailure), "ignored underwater correction");
         const bool refusedFreezeOn = Refused([&] { player->SetFrozen(true); }, ClockResult::WriteFailure);
         owner.mass = 99999.0f;
@@ -1890,6 +1901,11 @@ namespace
                   !owner.stay,
               "initial state refuses rotation speed restored by the final release without reapplying corrections");
         owner.onRelease = {};
+        owner.omitStayReadback = true;
+        owner.order.clear();
+        Check(Refused([&] { player->SetInitialState(); }, ClockResult::WriteFailure) && owner.order == "TFRS",
+              "an omitted stay-in-place observation cannot confirm initial state or repeat the task reset");
+        owner.omitStayReadback = false;
         owner.order.clear();
         owner.onReset = [&]
         {

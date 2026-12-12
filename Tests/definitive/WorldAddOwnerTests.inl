@@ -96,6 +96,7 @@ namespace WorldAddOwnerFixture
 }
 namespace ClockWorldAddOwnerTest
 {
+    bool                      changeMovingHead = false;
     mta::game_de::ClockResult ReadBound(mta::game_de::NativeWorldBoundRectCalls::Entry original, std::uintptr_t entity,
                                         mta::game_de::NativeWorldBoundRectCalls::Rect& output, mta::game_de::NativeWorldBoundRectCalls::Rect*& returned,
                                         std::uint32_t& exception) noexcept
@@ -142,6 +143,8 @@ namespace ClockWorldAddOwnerTest
         corner(box[3], box[4], box[5]);
         corner(box[3], box[1], box[2]);
         corner(box[0], box[4], box[5]);
+        if (changeMovingHead)
+            WorldAddOwnerFixture::AddW::Put(image + NativeWorldMembershipProfile::MovingRva, 0, current->doubles.Row(1));
         returned = &output;
         return ClockResult::Ok;
     }
@@ -357,6 +360,43 @@ namespace WorldAddOwnerFixture
                         Check(raw(addition.Entity(), expectedEntity.size()) == expectedEntity,
                               "native insertion changes only the four cached entity ranges and preserves typed row, actor, model and transform bytes");
                     });
+            namespace Heads = NativeWorldMembershipProfile;
+            code(Heads::MovingCode);
+            const std::vector<std::uintptr_t> repeat(Heads::RepeatHeads);
+            apply(Heads::RepeatRva, repeat.data(), repeat.size() * sizeof(std::uintptr_t), PAGE_READWRITE);
+            writes.Global(Heads::MovingRva, std::uintptr_t{0});
+            for (unsigned kindCase = 0; kindCase != 3; ++kindCase)
+                pulse(
+                    [&](NativeGameTimingAccess& owner)
+                    {
+                        addition.Setup(kindCase ? Kind::Dummy : Kind::Building, kindCase == 2, kindCase == 2);
+                        auto*      statics = dynamic_cast<NativeWorldStaticAccess*>(&owner);
+                        auto*      key = reinterpret_cast<CEntitySAInterface*>(addition.Entity());
+                        const auto previous = ClockWorldAddOwnerTest::adds;
+                        Check(statics && !dynamic_cast<NativeWorldEntityAccess*>(&owner) &&
+                                  statics->SetStaticWorldMembership(generation + 1, key, NativeWorldMembership::Attached) == ClockResult::OwnerConflict &&
+                                  statics->SetStaticWorldMembership(generation, reinterpret_cast<CEntitySAInterface*>(addition.Entity() + 1),
+                                                                    NativeWorldMembership::Attached) != ClockResult::Ok &&
+                                  ClockWorldAddOwnerTest::adds == previous,
+                              "static insertion requires the current lifetime and a typed allocation without claiming general entity support");
+                        if (!kindCase)
+                        {
+                            // BoundRect is a callback boundary. A change to a
+                            // different bank must stop the subsequent Add.
+                            ClockWorldAddOwnerTest::changeMovingHead = true;
+                            const auto result = statics->SetStaticWorldMembership(generation, key, NativeWorldMembership::Attached);
+                            ClockWorldAddOwnerTest::changeMovingHead = false;
+                            writes.Global(Heads::MovingRva, std::uintptr_t{0});
+                            Check(result == ClockResult::BindingChanged && ClockWorldAddOwnerTest::adds == previous && runtime.worldAdds.CanDiscard(),
+                                  "lost full-graph authority during geometry lookup must refuse before insertion");
+                        }
+                        const auto reads = ClockWorldAddOwnerTest::bounds;
+                        Check(statics->SetStaticWorldMembership(generation, key, NativeWorldMembership::Attached) == ClockResult::Ok &&
+                                  statics->SetStaticWorldMembership(generation, key, NativeWorldMembership::Attached) == ClockResult::Ok &&
+                                  ClockWorldAddOwnerTest::adds == previous + 1 && ClockWorldAddOwnerTest::bounds == reads + 2 && runtime.worldAdds.CanDiscard(),
+                              "native building, dummy and LOD pointer insertions must confirm the complete graph exactly once");
+                    });
+            std::puts("Production static world insertion confirmed");
         }
         else if (refused)
         {

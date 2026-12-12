@@ -1,7 +1,7 @@
 /****************************************************************************
  * PROJECT: Multi Theft Auto
  * LICENSE: See LICENSE in the repository root
- * PURPOSE: Keep DE camera observations and shake-force writes independently available
+ * PURPOSE: Keep DE camera observations and each qualified write independently available
  ****************************************************************************/
 #pragma once
 #include <game/CGameClockService.h>
@@ -22,6 +22,17 @@ namespace mta::game_de
 
     protected:
         ~NativeCameraObservationAccess() = default;
+    };
+
+    // SetMatrix writes the four vectors in the camera update's padded matrix.
+    // This grants no authority to alter rows or recover a bad camera state.
+    class NativeCameraMatrixAccess
+    {
+    public:
+        virtual ClockResult WriteCameraMatrix(std::uint64_t, const CMatrix&) noexcept = 0;
+
+    protected:
+        ~NativeCameraMatrixAccess() = default;
     };
 
     // Both Classic operations write the same scalar. Initiating a positional

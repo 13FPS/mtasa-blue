@@ -28,7 +28,7 @@ namespace mta::game_de::NativeWorldBoundRectCalls
         }
     }
     ClockResult Read(std::uintptr_t image, std::uint64_t generation, Kind kind, std::uint32_t index, Rect& output, CheckOwner owner,
-                     CheckOwner afterApplication, Receipt* suppliedReceipt, Invoker invoke)
+                     CheckOwner afterApplication, Receipt* suppliedReceipt, Invoker invoke, const NativeWorldEntryFence* fence)
     {
         Receipt    receipt;
         const auto finish = [&](ClockResult result)
@@ -42,6 +42,8 @@ namespace mta::game_de::NativeWorldBoundRectCalls
         NativeWorldBoundRectMemory::Value value;
         auto                              result = NativeWorldBoundRectMemory::Capture(image, generation, kind, index, owner, afterApplication, value);
         if (result != ClockResult::Ok)
+            return finish(result);
+        if (fence && (result = fence->BeforeEntry()) != ClockResult::Ok)
             return finish(result);
         receipt.entity = value.entity.address;
         receipt.metadata = value.model.model.nativeModelInfo;

@@ -22,7 +22,7 @@
 
 namespace mta::game_de
 {
-    class NativeCameraSessionAccess : public NativeCameraObservationAccess, public NativeCameraShakeAccess
+    class NativeCameraSessionAccess : public NativeCameraObservationAccess, public NativeCameraMatrixAccess, public NativeCameraShakeAccess
     {
     public:
         // The entity token came from the same registered world owner. The
@@ -33,7 +33,6 @@ namespace mta::game_de
         // This is the complete Classic recovery itinerary, including its
         // active Cam state reset; a matrix-only substitute is not sufficient.
         virtual ClockResult RestoreCameraLastGoodState(std::uint64_t) noexcept = 0;
-        virtual ClockResult WriteCameraMatrix(std::uint64_t, const CMatrix&) noexcept = 0;
 
         virtual ClockResult FindCameraThirdPersonTarget(std::uint64_t, float, const CVector&, CVector&, CVector&, bool& published) noexcept = 0;
         // Zero, false and a null LTM can be genuine readings. An empty

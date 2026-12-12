@@ -325,8 +325,9 @@ namespace mta::game_de
                 return ClockResult::OriginalException;
             }
         }
+        template <class T>
         ClockResult Sample(std::uintptr_t image, M::Layout layout, std::uintptr_t target, CheckOwner owner, CheckOwner afterApplicationFrameOwner,
-                           D::Value& world, std::uint32_t& bits) noexcept
+                           D::Value& world, T& bits) noexcept
         {
             auto result = afterApplicationFrameOwner();
             if (result != ClockResult::Ok || (result = D::Owner(image, owner)) != ClockResult::Ok)
@@ -339,7 +340,7 @@ namespace mta::game_de
             if (!M::Storage(image, layout))
                 return ClockResult::BindingChanged;
             D::Value      nextWorld;
-            std::uint32_t next = 0;
+            T             next{};
             if ((result = D::Capture(image, nextWorld)) != ClockResult::Ok)
                 return result;
             if (!NativeImageAccess::ReadImage(image, target, &next, sizeof(next), true))
@@ -356,6 +357,80 @@ namespace mta::game_de
         NativeStreamingCompletionContext::Value beforeWorld, observedWorld, confirmedWorld;
         std::uint32_t                           before = 0, observed = 0, confirmed = 0;
         NativeCameraFovWriteCalls::Receipt      receipt;
+
+        static constexpr auto stride = NativeCameraUpdateProfile::MatrixStride / sizeof(std::uint32_t);
+        using MatrixWords = std::array<std::uint32_t, 3 * stride + 3>;
+        MatrixWords matrixBefore{}, matrixIntent{}, matrixObserved{};
+
+        ClockResult StoreMatrix(const CMatrix& matrix, CheckOwner owner, CheckOwner applicationOwner, Receipt& attempt, Exchange exchange) noexcept
+        {
+            namespace C = CameraFovWriteDetail;
+            namespace D = NativeStreamingCompletionContext;
+            namespace M = NativeCameraDataMemory;
+            namespace U = NativeCameraUpdateProfile;
+            static_assert(stride == 4 && sizeof(CVector) == 3 * sizeof(std::uint32_t));
+            static_assert(U::MatrixOffset + sizeof(MatrixWords) == U::CameraBytes);
+            const auto sample = [&](D::Value& world, MatrixWords& words)
+            { return C::Sample(attempt.image, M::Layout::Update, attempt.target, owner, applicationOwner, world, words); };
+            auto result = sample(beforeWorld, matrixBefore);
+            if (result != ClockResult::Ok)
+                return result;
+            if ((result = sample(observedWorld, matrixObserved)) != ClockResult::Ok)
+                return result;
+            if (matrixObserved != matrixBefore || !D::Same(beforeWorld, observedWorld, true))
+                return ClockResult::BindingChanged;
+
+            attempt.root = beforeWorld.root;
+            attempt.world = beforeWorld.world;
+            // The fourth word of each native axis is not an SDK component.
+            // These words participate in drift detection but are never stored.
+            matrixIntent = matrixBefore;
+            std::memcpy(matrixIntent.data(), &matrix.vRight, sizeof(CVector));
+            std::memcpy(matrixIntent.data() + stride, &matrix.vFront, sizeof(CVector));
+            std::memcpy(matrixIntent.data() + 2 * stride, &matrix.vUp, sizeof(CVector));
+            std::memcpy(matrixIntent.data() + 3 * stride, &matrix.vPos, sizeof(CVector));
+
+            const auto primitive = exchange ? exchange : &C::NativeExchange;
+            auto       expected = matrixBefore;
+            // CCameraSA::SetMatrix stores front, position, up, then right.
+            // Recheck the exact completed prefix before starting another
+            // vector. A lost comparison after any accepted store leaves debt.
+            for (const auto axis : {1u, 3u, 2u, 0u})
+            {
+                for (std::size_t component = 0; component != 3; ++component)
+                {
+                    const auto word = axis * stride + component;
+                    attempt.before = matrixBefore[word];
+                    attempt.replacement = matrixIntent[word];
+                    attempt.entered = true;
+                    attempt.returned = false;
+                    result =
+                        primitive(attempt.target + word * sizeof(std::uint32_t), attempt.before, attempt.replacement, attempt.observed, attempt.exceptionCode);
+                    if (result != ClockResult::Ok)
+                        return result;
+                    attempt.returned = true;
+                    if (attempt.observed != attempt.before)
+                    {
+                        attempt.knownNoEffect = !attempt.matrixComponents;
+                        return ClockResult::Busy;
+                    }
+                    expected[word] = attempt.replacement;
+                    ++attempt.matrixComponents;
+                }
+                if ((result = sample(observedWorld, matrixObserved)) != ClockResult::Ok)
+                    return result;
+                if (matrixObserved != expected || !D::Same(beforeWorld, observedWorld, true))
+                    return ClockResult::BindingChanged;
+            }
+            attempt.accepted = true;
+            if ((result = sample(confirmedWorld, matrixObserved)) != ClockResult::Ok)
+                return result;
+            if (matrixObserved != matrixIntent || !D::Same(beforeWorld, confirmedWorld, true) || !D::Same(observedWorld, confirmedWorld, true))
+                return ClockResult::BindingChanged;
+            attempt.after = matrixObserved[2];
+            attempt.effectsVerified = true;
+            return ClockResult::Ok;
+        }
     };
     NativeCameraFovWrite::NativeCameraFovWrite() noexcept = default;
     NativeCameraFovWrite::~NativeCameraFovWrite() = default;
@@ -366,7 +441,7 @@ namespace mta::game_de
         if (!exchange)
             exchange = &MTA_DE_CAMERA_FOV_EXCHANGE;
 #endif
-        return WriteScalar(NativeCameraFovWriteCalls::Field::RowFov, image, logicalRow, replacement, owner, afterApplicationFrameOwner, output, exchange);
+        return Run(NativeCameraFovWriteCalls::Field::RowFov, image, logicalRow, replacement, nullptr, owner, afterApplicationFrameOwner, output, exchange);
     }
 
     ClockResult NativeCameraFovWrite::WriteShakeForce(std::uintptr_t image, float force, CheckOwner owner, CheckOwner afterApplicationFrameOwner,
@@ -375,12 +450,19 @@ namespace mta::game_de
         std::uint32_t replacement{};
         static_assert(sizeof(replacement) == sizeof(force));
         std::memcpy(&replacement, &force, sizeof(force));
-        return WriteScalar(NativeCameraFovWriteCalls::Field::ShakeForce, image, 0, replacement, owner, afterApplicationFrameOwner, output, exchange);
+        return Run(NativeCameraFovWriteCalls::Field::ShakeForce, image, 0, replacement, nullptr, owner, afterApplicationFrameOwner, output, exchange);
     }
 
-    ClockResult NativeCameraFovWrite::WriteScalar(NativeCameraFovWriteCalls::Field field, std::uintptr_t image, std::uint32_t logicalRow,
-                                                  std::uint32_t replacement, CheckOwner owner, CheckOwner afterApplicationFrameOwner, Receipt* output,
-                                                  Exchange exchange) noexcept
+    ClockResult NativeCameraFovWrite::WriteMatrix(std::uintptr_t image, const CMatrix& matrix, CheckOwner owner, CheckOwner afterApplicationFrameOwner,
+                                                  Receipt* output, Exchange exchange) noexcept
+    {
+        const CMatrix selected = matrix;
+        return Run(NativeCameraFovWriteCalls::Field::Matrix, image, 0, 0, &selected, owner, afterApplicationFrameOwner, output, exchange);
+    }
+
+    ClockResult NativeCameraFovWrite::Run(NativeCameraFovWriteCalls::Field field, std::uintptr_t image, std::uint32_t logicalRow, std::uint32_t replacement,
+                                          const CMatrix* matrix, CheckOwner owner, CheckOwner afterApplicationFrameOwner, Receipt* output,
+                                          Exchange exchange) noexcept
     {
         namespace C = CameraFovWriteDetail;
         namespace D = NativeStreamingCompletionContext;
@@ -418,7 +500,14 @@ namespace mta::game_de
             return finish(ClockResult::RestoreFailure);
         static_assert(sizeof(float) == sizeof(std::uint32_t) && std::numeric_limits<float>::is_iec559);
         const bool shake = field == NativeCameraFovWriteCalls::Field::ShakeForce;
-        if (shake)
+        if (matrix)
+        {
+            // A matrix that would immediately require Classic recovery is
+            // outside this writer's authority. Preserve the supplied basis.
+            if (!MtaGame::CEntityPhysicsState::IsValidMatrix(*matrix) || !matrix->vUp.IsValid() || !matrix->vRight.IsValid())
+                return finish(ClockResult::InvalidArgument);
+        }
+        else if (shake)
         {
             // The camera update multiplies its displacement by this value.
             // Keep signed zero and negative settings, but never introduce a
@@ -436,9 +525,10 @@ namespace mta::game_de
             return finish(ClockResult::NotInitialized);
         if (!image || image > (std::numeric_limits<std::uintptr_t>::max)() - P::ImageBytes)
             return finish(ClockResult::UnsupportedBuild);
-        const auto layout = shake ? M::Layout::Update : M::Layout::Rows;
+        const auto layout = shake || matrix ? M::Layout::Update : M::Layout::Rows;
         static_assert(U::ShakeForceOffset + sizeof(replacement) <= U::CameraBytes);
-        receipt.target = image + P::CameraRva + (shake ? U::ShakeForceOffset : P::ArrayOffset + logicalRow * P::RowBytes + P::FovOffset);
+        const auto offset = matrix ? U::MatrixOffset : shake ? U::ShakeForceOffset : P::ArrayOffset + logicalRow * P::RowBytes + P::FovOffset;
+        receipt.target = image + P::CameraRva + offset;
         if (receipt.target % alignof(std::uint32_t))
             return finish(ClockResult::BindingChanged);
         if (!D::TryEnter())
@@ -453,6 +543,13 @@ namespace mta::game_de
             return finish(ClockResult::WriteFailure);
         }
         ownsAttempt = true;
+        if (matrix)
+        {
+            const auto result = data->StoreMatrix(*matrix, owner, afterApplicationFrameOwner, receipt, exchange);
+            if (result == ClockResult::Ok || receipt.knownNoEffect)
+                data.reset();
+            return finish(result);
+        }
         const auto sample = [&](D::Value& world, std::uint32_t& bits)
         { return C::Sample(image, layout, receipt.target, owner, afterApplicationFrameOwner, world, bits); };
         auto result = sample(data->beforeWorld, data->before);

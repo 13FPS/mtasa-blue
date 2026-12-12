@@ -71,7 +71,7 @@ namespace mta::game_de::NativeWorldAddEntryMemory
         }
     }
     ClockResult Capture(std::uintptr_t image, std::uint64_t generation, Kind kind, std::uint32_t index, CheckOwner owner, CheckOwner after, Value& output,
-                        NativeWorldBoundRectCalls::Invoker rectInvoke, NativeWorldBoundRectCalls::Receipt* rectangleReceipt)
+                        NativeWorldBoundRectCalls::Invoker rectInvoke, NativeWorldBoundRectCalls::Receipt* rectangleReceipt, const NativeWorldEntryFence* fence)
     {
         if (rectangleReceipt)
             *rectangleReceipt = {};
@@ -87,7 +87,7 @@ namespace mta::game_de::NativeWorldAddEntryMemory
         if (result != ClockResult::Ok)
             return result;
         NativeWorldAddPlan::Rect rectangle{};
-        result = NativeWorldBoundRectCalls::Read(image, generation, kind, index, rectangle, owner, after, &value.rectRead, rectInvoke);
+        result = NativeWorldBoundRectCalls::Read(image, generation, kind, index, rectangle, owner, after, &value.rectRead, rectInvoke, fence);
         if (rectangleReceipt)
             *rectangleReceipt = value.rectRead;
         if (result != ClockResult::Ok)

@@ -67,7 +67,8 @@ namespace mta::game_de
     }
 
     ClockResult NativeWorldRemoveDomain::Remove(std::uintptr_t selectedImage, std::uint64_t selectedGeneration, Kind selectedKind, std::uint32_t selectedIndex,
-                                                CheckOwner owner, CheckOwner application, NativeWorldRemoveCalls::Invoker invoker) noexcept
+                                                CheckOwner owner, CheckOwner application, NativeWorldRemoveCalls::Invoker invoker,
+                                                const NativeWorldEntryFence* fence) noexcept
     {
         if (active.exchange(true))
             return ClockResult::OwnerConflict;
@@ -92,6 +93,8 @@ namespace mta::game_de
             receipt = {};
             retained.store(true);
             result = WorldRemoveDomainDetail::Owner(owner, application);
+            if (result == ClockResult::Ok && fence)
+                result = fence->BeforeEntry();
             if (result != ClockResult::Ok)
             {
                 Clear();
@@ -110,6 +113,8 @@ namespace mta::game_de
 
             result = WorldRemoveDomainDetail::Owner(owner, application);
             if (result != ClockResult::Ok)
+                return Unknown(result);
+            if (fence && (result = fence->AfterEntry()) != ClockResult::Ok)
                 return Unknown(result);
             if (!NativeWorldRemoveMemory::Removed(selectedImage, *value))
                 return Unknown(ClockResult::BindingChanged);

@@ -6,15 +6,20 @@
 #pragma once
 #include "NativeGameTimingAccess.h"
 #include "NativeImageAccess.h"
+#include "NativePedMetadataMemory.h"
+#include "NativePedMetadataProfile.h"
 #include "NativePedOxygenProfile.h"
 #include "NativePedPoseMutation.h"
 #include "NativePedRotationMemory.h"
+#include "NativePlayerEntityStatusAccess.h"
 #include "NativePlayerInfoProfile.h"
 #include "NativePlayerStateProfile.h"
 #include "NativePlayerVehicleAccess.h"
 #include "NativePlayerVehicleProfile.h"
 #include "NativeStreamingCompletionContext.h"
+#include <cmath>
 #include <cstring>
+#include <intrin.h>
 
 namespace mta::game_de
 {
@@ -66,9 +71,61 @@ namespace mta::game_de
         }
     };
 
-    class NativePlayerStateOwner : public NativePlayerStateAccess, public NativePlayerVehicleAccess
+    class NativePlayerStateOwner : public NativePlayerStateAccess, public NativePlayerVehicleAccess, public NativePlayerEntityStatusAccess
     {
     public:
+        ClockResult ReadReferencedPedEntityStatus(const NativePedReferenceToken& source, eEntityStatus& output) noexcept final
+        {
+            NativePedPoseMutation pose;
+            if (!pose)
+                return ClockResult::Busy;
+            const auto     token = source;
+            std::uintptr_t player{};
+            std::uint8_t   raw{};
+            const auto     result = ObserveStatus(BindPlayerState(), token, player, raw);
+            if (result == ClockResult::Ok)
+                output = static_cast<eEntityStatus>(raw >> StatusShift);
+            return result;
+        }
+
+        ClockResult WriteReferencedPedEntityStatus(const NativePedReferenceToken& source, eEntityStatus status) noexcept final
+        {
+            namespace P = NativePedMetadataProfile;
+            if (static_cast<unsigned>(status) > STATUS_SIMPLE_TRAILER)
+                return ClockResult::InvalidArgument;
+            NativePedPoseMutation pose;
+            if (!pose)
+                return ClockResult::Busy;
+            const auto token = source;
+            const auto binding = BindPlayerState();
+            if (!binding.stop)
+                return ClockResult::NotInitialized;
+            std::uintptr_t player{};
+            std::uint8_t   original{};
+            auto           result = ObserveStatus(binding, token, player, original);
+            if (result != ClockResult::Ok)
+                return result;
+
+            // CEntitySA::SetEntityStatus assigns just nStatus. Compare the
+            // whole original byte so a concurrent type change wins too.
+            const auto desired = static_cast<std::uint8_t>((static_cast<unsigned>(status) << StatusShift) | (original & P::TypeMask));
+            if (desired == original)
+                return ClockResult::Ok;
+            result = ExchangeStatus(player + P::TypeOffset, original, desired);
+            if (result == ClockResult::OwnerConflict)
+                return result;
+            if (result == ClockResult::Ok)
+            {
+                std::uint8_t applied{};
+                result = ObserveStatus(binding, token, player, applied);
+                if (result == ClockResult::Ok && applied != desired)
+                    result = ClockResult::WriteFailure;
+            }
+            if (result != ClockResult::Ok)
+                binding.stop(result);
+            return result;
+        }
+
         ClockResult ReadPlayerMoveState(const NativePedReferenceToken& token, PedMoveState::Enum& state) noexcept final
         {
             return Read(token, NativePlayerStateProfile::MoveOffset, PedMoveState::PEDMOVE_SPRINT, state);
@@ -87,24 +144,19 @@ namespace mta::game_de
 
         ClockResult ReadPlayerStatic(const NativePedReferenceToken& source, bool& value) noexcept final
         {
-            // A nested SDK read during teleport would see a temporary bit.
-            NativePedPoseMutation pose;
-            if (!pose)
-                return ClockResult::Busy;
-            const auto     token = source;
-            std::uintptr_t player{};
-            std::uint32_t  flags{};
-            const auto     result = Observe(BindPlayerState(), token, player, NativePlayerStateProfile::FlagsOffset, flags);
-            if (result == ClockResult::Ok)
-                value = (flags & NativePlayerStateProfile::StaticMask) != 0;
-            return result;
+            return ReadStaticFlag(source, NativePlayerStateProfile::StaticMask, value);
         }
         ClockResult WritePlayerStatic(const NativePedReferenceToken& source, bool value) noexcept final
         {
-            NativePedPoseMutation pose;
-            if (!pose)
-                return ClockResult::Busy;
-            return Write(source, NativePlayerStateProfile::FlagsOffset, value ? NativePlayerStateProfile::StaticMask : 0u);
+            return WriteStaticFlag(source, NativePlayerStateProfile::StaticMask, value);
+        }
+        ClockResult ReadPlayerCollisionWait(const NativePedReferenceToken& source, bool& value) noexcept final
+        {
+            return ReadStaticFlag(source, NativePlayerStateProfile::CollisionWaitMask, value);
+        }
+        ClockResult WritePlayerCollisionWait(const NativePedReferenceToken& source, bool value) noexcept final
+        {
+            return WriteStaticFlag(source, NativePlayerStateProfile::CollisionWaitMask, value);
         }
 
         ClockResult ReadPlayerContact(const NativePedReferenceToken& source, std::uintptr_t& contact) noexcept final
@@ -156,29 +208,26 @@ namespace mta::game_de
 
         ClockResult ReadPlayerTargetRotation(const NativePedReferenceToken& source, float& radians) noexcept final
         {
-            NativePedPoseMutation pose;
-            if (!pose)
-                return ClockResult::Busy;
-            const auto     token = source;
-            std::uintptr_t player{};
-            std::uint32_t  bits{};
-            const auto     result = Observe(BindPlayerState(), token, player, NativePlayerStateProfile::TargetRotationOffset, bits);
-            if (result == ClockResult::Ok)
-                std::memcpy(&radians, &bits, sizeof(bits));
-            return result;
+            return ReadRotationField(source, NativePlayerStateProfile::TargetRotationOffset, radians);
         }
 
         ClockResult WritePlayerTargetRotation(const NativePedReferenceToken& source, float radians) noexcept final
         {
-            NativePedPoseMutation pose;
-            if (!pose)
-                return ClockResult::Busy;
             // CPedSA assigns raw radians. Do not normalize the target, rotate
             // the matrix, or move the player to the requested facing early.
-            std::uint32_t bits{};
-            static_assert(sizeof(bits) == sizeof(radians));
-            std::memcpy(&bits, &radians, sizeof(bits));
-            return Write(source, NativePlayerStateProfile::TargetRotationOffset, bits);
+            return WriteRotationField(source, NativePlayerStateProfile::TargetRotationOffset, radians);
+        }
+
+        ClockResult ReadPlayerRotationSpeed(const NativePedReferenceToken& source, float& speed) noexcept final
+        {
+            return ReadRotationField(source, NativePlayerStateProfile::RotationSpeedOffset, speed);
+        }
+
+        ClockResult WritePlayerRotationSpeed(const NativePedReferenceToken& source, float speed) noexcept final
+        {
+            if (!std::isfinite(speed))
+                return ClockResult::InvalidArgument;
+            return WriteRotationField(source, NativePlayerStateProfile::RotationSpeedOffset, speed);
         }
 
     protected:
@@ -187,7 +236,81 @@ namespace mta::game_de
     private:
         virtual NativePlayerStateBinding BindPlayerState() noexcept = 0;
 
-        ClockResult Write(NativePedReferenceToken token, std::size_t offset, std::uint32_t desired) noexcept
+        ClockResult ReadRotationField(NativePedReferenceToken token, std::size_t offset, float& value) noexcept
+        {
+            NativePedPoseMutation pose;
+            if (!pose)
+                return ClockResult::Busy;
+            std::uintptr_t player{};
+            std::uint32_t  bits{};
+            const auto     result = Observe(BindPlayerState(), token, player, offset, bits);
+            if (result == ClockResult::Ok)
+                std::memcpy(&value, &bits, sizeof(bits));
+            return result;
+        }
+
+        ClockResult WriteRotationField(NativePedReferenceToken token, std::size_t offset, float value) noexcept
+        {
+            NativePedPoseMutation pose;
+            if (!pose)
+                return ClockResult::Busy;
+            std::uint32_t bits{};
+            static_assert(sizeof(bits) == sizeof(value));
+            std::memcpy(&bits, &value, sizeof(bits));
+            return Write(token, offset, bits);
+        }
+
+        // Same packing as NativePedMetadataMemory::Read. Preserve unknown
+        // native statuses instead of treating them as valid SDK input.
+        static constexpr unsigned StatusShift = 3;
+        static_assert(NativePedMetadataProfile::TypeMask == (1u << StatusShift) - 1);
+        static ClockResult ObserveStatus(const NativePlayerStateBinding& binding, const NativePedReferenceToken& token, std::uintptr_t& player,
+                                         std::uint8_t& raw) noexcept
+        {
+            namespace P = NativePedMetadataProfile;
+            const auto result = Observe(binding, token, player, P::TypeOffset, raw);
+            if (result != ClockResult::Ok)
+                return result;
+            if ((raw & P::TypeMask) != P::PedType)
+                return ClockResult::BindingChanged;
+            return (raw >> StatusShift) <= STATUS_SIMPLE_TRAILER ? ClockResult::Ok : ClockResult::ReadFailure;
+        }
+        static ClockResult ExchangeStatus(std::uintptr_t address, std::uint8_t original, std::uint8_t desired) noexcept
+        {
+            __try
+            {
+                const auto before =
+                    _InterlockedCompareExchange8(reinterpret_cast<volatile char*>(address), static_cast<char>(desired), static_cast<char>(original));
+                return static_cast<std::uint8_t>(before) == original ? ClockResult::Ok : ClockResult::OwnerConflict;
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                return ClockResult::WriteFailure;
+            }
+        }
+
+        ClockResult ReadStaticFlag(NativePedReferenceToken token, std::uint32_t mask, bool& value) noexcept
+        {
+            // A nested SDK read during teleport could see temporary flags.
+            NativePedPoseMutation pose;
+            if (!pose)
+                return ClockResult::Busy;
+            std::uintptr_t player{};
+            std::uint32_t  flags{};
+            const auto     result = Observe(BindPlayerState(), token, player, NativePlayerStateProfile::FlagsOffset, flags);
+            if (result == ClockResult::Ok)
+                value = (flags & mask) != 0;
+            return result;
+        }
+        ClockResult WriteStaticFlag(NativePedReferenceToken token, std::uint32_t mask, bool value) noexcept
+        {
+            NativePedPoseMutation pose;
+            if (!pose)
+                return ClockResult::Busy;
+            return Write(token, NativePlayerStateProfile::FlagsOffset, value ? mask : 0u, mask);
+        }
+
+        ClockResult Write(NativePedReferenceToken token, std::size_t offset, std::uint32_t desired, std::uint32_t mask = UINT32_MAX) noexcept
         {
             const auto binding = BindPlayerState();
             if (!binding.stop)
@@ -197,11 +320,10 @@ namespace mta::game_de
             auto           result = Observe(binding, token, player, offset, original);
             if (result != ClockResult::Ok)
                 return result;
-            // CEntitySA::SetStatic changes only bIsStatic. Preserve the
-            // independent waiting bit and leave moving-list membership alone.
-            if (offset == NativePlayerStateProfile::FlagsOffset)
-                desired |= original & ~NativePlayerStateProfile::StaticMask;
-            else if (offset == NativePlayerStateProfile::PedOffset && original >= PedState::PED_NUM_STATES)
+            // Either static reason can change independently. Preserve the
+            // rest of the observed word and leave membership changes to World.
+            desired = (desired & mask) | (original & ~mask);
+            if (offset == NativePlayerStateProfile::PedOffset && original >= PedState::PED_NUM_STATES)
                 return ClockResult::BindingChanged;
             if (original == desired)
                 return ClockResult::Ok;
@@ -248,6 +370,9 @@ namespace mta::game_de
             bool valid{};
             switch (offset)
             {
+                case NativePedMetadataProfile::TypeOffset:
+                    valid = NativePedMetadataMemory::Revalidate({binding.image});
+                    break;
                 case P::PedOffset:
                 case P::MoveOffset:
                     valid = Pins(binding.image, P::Code);
@@ -260,6 +385,9 @@ namespace mta::game_de
                     break;
                 case NativePlayerVehicleProfile::VehicleOffset:
                     valid = Pins(binding.image, NativePlayerVehicleProfile::Code);
+                    break;
+                case P::RotationSpeedOffset:
+                    valid = Pins(binding.image, P::RotationSpeedCode);
                     break;
                 case P::TargetRotationOffset:
                 {

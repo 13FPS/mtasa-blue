@@ -5,6 +5,7 @@
  ****************************************************************************/
 #pragma once
 #include "NativeWorldBoundRectMemory.h"
+#include "NativeWorldEntryFence.h"
 
 namespace mta::game_de::NativeWorldBoundRectCalls
 {
@@ -24,5 +25,5 @@ namespace mta::game_de::NativeWorldBoundRectCalls
     // callback, never a persistent lease. Only a full source/owner/post-seal
     // acknowledgement publishes output. This is not World::Add/Remove entry.
     ClockResult Read(std::uintptr_t image, std::uint64_t generation, Kind, std::uint32_t index, Rect& output, CheckOwner, CheckOwner afterApplication,
-                     Receipt* = nullptr, Invoker = nullptr);
+                     Receipt* = nullptr, Invoker = nullptr, const NativeWorldEntryFence* = nullptr);
 }

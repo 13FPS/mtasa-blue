@@ -21,11 +21,18 @@ namespace mta::game_de
         virtual ClockResult WritePlayerPedState(const NativePedReferenceToken&, PedState::Enum) noexcept = 0;
         virtual ClockResult ReadPlayerStatic(const NativePedReferenceToken&, bool&) noexcept = 0;
         virtual ClockResult WritePlayerStatic(const NativePedReferenceToken&, bool) noexcept = 0;
+        // Waiting for collision also excludes a player from moving-list
+        // insertion, but releasing that hold must preserve an explicit freeze.
+        virtual ClockResult ReadPlayerCollisionWait(const NativePedReferenceToken&, bool&) noexcept = 0;
+        virtual ClockResult WritePlayerCollisionWait(const NativePedReferenceToken&, bool) noexcept = 0;
         // A ped can have a support entity without its own SDK wrapper. This
         // opaque address permits a registry lookup and grants no target lease.
         virtual ClockResult ReadPlayerContact(const NativePedReferenceToken&, std::uintptr_t&) noexcept = 0;
         virtual ClockResult ReadPlayerTargetRotation(const NativePedReferenceToken&, float&) noexcept = 0;
         virtual ClockResult WritePlayerTargetRotation(const NativePedReferenceToken&, float) noexcept = 0;
+        // SetInitialState resets the rate without snapping either heading.
+        virtual ClockResult ReadPlayerRotationSpeed(const NativePedReferenceToken&, float&) noexcept = 0;
+        virtual ClockResult WritePlayerRotationSpeed(const NativePedReferenceToken&, float) noexcept = 0;
 
     protected:
         ~NativePlayerStateAccess() = default;

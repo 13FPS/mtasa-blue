@@ -50,8 +50,8 @@ namespace mta::game_de
         }
     }
     ClockResult NativeWorldAddDomain::Add(std::uintptr_t selectedImage, std::uint64_t selectedGeneration, Kind selectedKind, std::uint32_t selectedIndex,
-                                          CheckOwner owner, CheckOwner after, NativeWorldAddEntryCalls::Invoker invoke,
-                                          NativeWorldBoundRectCalls::Invoker read) noexcept
+                                          CheckOwner owner, CheckOwner after, NativeWorldAddEntryCalls::Invoker invoke, NativeWorldBoundRectCalls::Invoker read,
+                                          const NativeWorldEntryFence* fence) noexcept
     {
         if (active.exchange(true))
             return ClockResult::OwnerConflict;
@@ -64,7 +64,8 @@ namespace mta::game_de
         index = selectedIndex;
         receipt = {};
         retained.store(true);
-        const auto result = NativeWorldAddEntryCalls::Add(selectedImage, selectedGeneration, selectedKind, selectedIndex, owner, after, &receipt, invoke, read);
+        const auto result =
+            NativeWorldAddEntryCalls::Add(selectedImage, selectedGeneration, selectedKind, selectedIndex, owner, after, &receipt, invoke, read, fence);
         if (!receipt.entered)
         {
             // A read-only rectangle can finish before capacity/source refusal.

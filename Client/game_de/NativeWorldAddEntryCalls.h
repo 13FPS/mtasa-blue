@@ -24,5 +24,5 @@ namespace mta::game_de::NativeWorldAddEntryCalls
     // mutating primitive. Only returned AND exact post-ACK can retire it;
     // entered exception/source/owner drift cannot be rolled back or replayed.
     ClockResult Add(std::uintptr_t, std::uint64_t, Kind, std::uint32_t, CheckOwner, CheckOwner, Receipt* = nullptr, Invoker = nullptr,
-                    NativeWorldBoundRectCalls::Invoker = nullptr) noexcept;
+                    NativeWorldBoundRectCalls::Invoker = nullptr, const NativeWorldEntryFence* = nullptr) noexcept;
 }

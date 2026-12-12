@@ -69,6 +69,18 @@ namespace mta::game_de
         ~NativeWorldMembershipAccess() = default;
     };
 
+    // An unregistered native key cannot supply an SDK wrapper or a durable
+    // identity. Resolve and verify a static pool allocation within a single
+    // callback, keeping the complete precondition local to that operation.
+    class NativeWorldStaticAccess
+    {
+    public:
+        virtual ClockResult SetStaticWorldMembership(std::uint64_t generation, CEntitySAInterface* native, NativeWorldMembership target) noexcept = 0;
+
+    protected:
+        ~NativeWorldStaticAccess() = default;
+    };
+
     // The full service supplies both identity and membership for general
     // entities. Only that service satisfies the client preparation check.
     class NativeWorldEntityAccess : public NativeWorldIdentityAccess, public NativeWorldMembershipAccess

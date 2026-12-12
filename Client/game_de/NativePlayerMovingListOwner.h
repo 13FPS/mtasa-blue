@@ -20,7 +20,7 @@ namespace mta::game_de::NativePlayerMovingList
     inline constexpr std::size_t NoInsertion = Pool::DoublePoolCapacity;
     inline ClockResult           PlanInsertion(const Graph::PedGraph& graph, std::size_t& slot) noexcept
     {
-        if (graph.movingNode || (graph.flags & 0x40000))
+        if (graph.movingNode || (graph.flags & NativePlayerStateProfile::CollisionWaitMask))
         {
             slot = NoInsertion;
             return ClockResult::Ok;

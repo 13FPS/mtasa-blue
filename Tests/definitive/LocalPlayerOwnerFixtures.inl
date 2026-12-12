@@ -271,6 +271,7 @@ namespace local_player_owner_fixture
         PlayerFootprints      footprints{};
         float                 target{}, speed{}, mass{};
         bool                  stay = true, ignore = false, female = false, cut = false, pedModel = true;
+        bool                  omitPlayerReadback{}, omitStayReadback{};
         std::uintptr_t        allocation = 99, modelRender = 101;
         std::uint64_t         serial = 1;
         std::uintptr_t        targetAddress{}, contactAddress{};
@@ -287,7 +288,8 @@ namespace local_player_owner_fixture
         ClockResult Admit(const NativePedReferenceToken& selected) const noexcept { return Same(selected, token) ? effect : ClockResult::OwnerConflict; }
         ClockResult ReadPlayerFlag(const NativePedReferenceToken& selected, PlayerFlag flag, bool& result) noexcept override
         {
-            result = flags[static_cast<unsigned>(flag)];
+            if (!omitPlayerReadback)
+                result = flags[static_cast<unsigned>(flag)];
             return Admit(selected);
         }
         ClockResult WritePlayerFlag(const NativePedReferenceToken& selected, PlayerFlag flag, bool state) noexcept override
@@ -318,7 +320,8 @@ namespace local_player_owner_fixture
         ClockResult ReadPlayerPedState(const NativePedReferenceToken& selected, PedState::Enum& state) noexcept override
         {
             ++pedStateReads;
-            state = pedState;
+            if (!omitPlayerReadback)
+                state = pedState;
             return Admit(selected);
         }
         ClockResult WritePlayerPedState(const NativePedReferenceToken& selected, PedState::Enum state) noexcept override
@@ -338,7 +341,8 @@ namespace local_player_owner_fixture
         }
         ClockResult ReadPlayerTargetRotation(const NativePedReferenceToken& selected, float& result) noexcept override
         {
-            result = target;
+            if (!omitPlayerReadback)
+                result = target;
             return Admit(selected);
         }
         ClockResult WritePlayerTargetRotation(const NativePedReferenceToken& selected, float state) noexcept override
@@ -395,7 +399,8 @@ namespace local_player_owner_fixture
         }
         ClockResult ReadPedStayInSamePlace(const NativePedReferenceToken& selected, bool& state) noexcept override
         {
-            state = stay;
+            if (!omitStayReadback)
+                state = stay;
             return Admit(selected);
         }
         ClockResult SetPedStayInSamePlace(const NativePedReferenceToken& selected, bool state) noexcept override

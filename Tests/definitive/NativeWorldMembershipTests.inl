@@ -146,6 +146,57 @@ namespace NativeWorldMembershipFixture
               "a failed entered removal keeps its actual effect and never invokes compensating insertion");
     }
 
+    template <class Check>
+    void RunStatic(State& state, std::uint64_t generation, M::CheckOwner owner, M::CheckOwner application, Check check)
+    {
+        namespace S = mta::game_de::NativeWorldStaticMembership;
+        namespace E = mta::game_de::NativeWorldPoolMatrixMemory;
+        using mta::game_de::ClockResult;
+        using Membership = mta::game_de::NativeWorldMembership;
+        mta::game_de::NativeWorldAddDomain    adds;
+        mta::game_de::NativeWorldRemoveDomain removals;
+        std::atomic<std::uint64_t>            current{generation};
+        const S::Binding                      binding{state.image, current, owner, application, adds, removals};
+        for (const auto kind : {M::Kind::Building, M::Kind::Dummy})
+        {
+            state.Reset(kind);
+            auto&      pool = kind == M::Kind::Building ? state.entities.buildings : state.entities.dummies;
+            const auto key = reinterpret_cast<CEntitySAInterface*>(state.Entity());
+            E::Entity  selected;
+            check(E::ResolveEntity(state.image, state.Entity(), selected) == ClockResult::Ok && selected.address == state.Entity() && selected.kind == kind &&
+                      selected.index == 0 && selected.generation == pool.flags[0],
+                  "native lookup selects the exact occupied building or dummy allocation");
+            check(E::ResolveEntity(state.image, state.Entity() + 1, selected) == ClockResult::NotInitialized &&
+                      E::ResolveEntity(state.image, 1, selected) == ClockResult::NotInitialized && selected.address == state.Entity(),
+                  "interior and foreign keys cannot be interpreted as native objects");
+            check(S::Set(binding, generation + 1, key, Membership::Detached) == ClockResult::OwnerConflict &&
+                      S::Set(binding, generation, nullptr, Membership::Detached) == ClockResult::InvalidArgument &&
+                      S::Set(binding, generation, key, Membership::Unknown) == ClockResult::InvalidArgument,
+                  "a missing key, stale generation or unknown target cannot authorize a membership change");
+            check(S::Set(binding, generation, key, Membership::Detached) == ClockResult::Ok && adds.CanDiscard() && removals.CanDiscard(),
+                  "a complete absence permits an idempotent unlink without any native entry");
+            M::Value before;
+            check(M::Capture(state.image, generation, kind, 0, owner, application, before) == ClockResult::Ok, "static precondition captured");
+            const S::Fence fence(binding, before, Membership::Attached);
+            check(fence.BeforeEntry() == ClockResult::Ok && fence.AfterEntry() == ClockResult::BindingChanged,
+                  "unchanged absence is an invalid acknowledgement of insertion");
+            ++current;
+            check(fence.BeforeEntry() == ClockResult::BindingChanged && fence.AfterEntry() == ClockResult::BindingChanged,
+                  "a retired generation invalidates both sides of a static operation");
+            current = generation;
+            ++pool.flags[0];
+            check(fence.BeforeEntry() == ClockResult::BindingChanged, "a recycled slot loses authority despite an unchanged native address");
+            pool.flags[0] = static_cast<unsigned char>(selected.generation | 0x80);
+            check(E::ResolveEntity(state.image, state.Entity(), selected) == ClockResult::NotInitialized, "an empty slot has no static identity");
+            pool.flags[0] = selected.generation;
+            state.EveryGroup();
+            check(fence.BeforeEntry() == ClockResult::BindingChanged && S::Set(binding, generation, key, Membership::Detached) == ClockResult::BindingChanged &&
+                      S::Set(binding, generation, key, Membership::Attached) == ClockResult::BindingChanged && !adds.Pending() && !removals.Pending(),
+                  "unexpected mixed membership must not be inserted again or partially unlinked");
+        }
+        std::puts("Production static world allocation and graph guards completed");
+    }
+
     // The existing host supplies its real current Runtime owner callbacks and
     // world/heap source graph. No final-original double or native call is used.
     // Image writes below are owned fixture setup/corruption only.
@@ -240,6 +291,7 @@ namespace NativeWorldMembershipFixture
               "missing current owner refuses without publishing a report");
         check(M::Capture(image, 0, state.kind, 0, owner, afterApplication, output) == ClockResult::InvalidArgument && output.generation == 0xfedcba,
               "an absent owner generation is not an admitted observation");
+        RunStatic(state, generation, owner, afterApplication, check);
         RunPed(state, owner, check);
     }
 }

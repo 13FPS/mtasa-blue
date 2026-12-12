@@ -40,11 +40,20 @@ namespace mta::game_de
             return value;
         }
 
+        void ConfirmFlag(PlayerFlag flag, bool expected, const char* operation) const
+        {
+            // Clearing a lock is a real effect. If a reader supplies no
+            // observation, it cannot confirm either direction of the change.
+            bool applied = !expected;
+            Check(access->ReadPlayerFlag(token, flag, applied), operation);
+            if (applied != expected)
+                RequireSpawnResult(ClockResult::WriteFailure, operation);
+        }
+
         void WriteFlag(PlayerFlag flag, bool value) const
         {
             Check(access->WritePlayerFlag(token, flag, value), "write player flag");
-            if (ReadFlag(flag) != value)
-                RequireSpawnResult(ClockResult::WriteFailure, "player flag readback");
+            ConfirmFlag(flag, value, "player flag readback");
         }
 
         RegisteredPedIdentity ResolveEntity(CameraTargetReader read, const char* operation) const
@@ -141,12 +150,22 @@ namespace mta::game_de
 
     bool CPlayerPedCompositionDE::IsStaticWaitingForCollision()
     {
-        return SpawnOperation(*this).ReadFlag(PlayerFlag::StaticWaitingForCollision);
+        PlayerOperation op(*this);
+        auto&           access = op.Access<NativePlayerStateAccess>();
+        bool            value{};
+        op.Check(access.ReadPlayerCollisionWait(op.token, value), "IsStaticWaitingForCollision");
+        return value;
     }
 
     void CPlayerPedCompositionDE::SetStaticWaitingForCollision(bool value)
     {
-        SpawnOperation(*this).WriteFlag(PlayerFlag::StaticWaitingForCollision, value);
+        PlayerOperation op(*this);
+        auto&           access = op.Access<NativePlayerStateAccess>();
+        op.Check(access.WritePlayerCollisionWait(op.token, value), "SetStaticWaitingForCollision");
+        bool applied = !value;
+        op.Check(access.ReadPlayerCollisionWait(op.token, applied), "SetStaticWaitingForCollision readback");
+        if (applied != value)
+            RequireSpawnResult(ClockResult::WriteFailure, "collision wait flag readback");
     }
 
     bool CPlayerPedCompositionDE::IsStatic()
@@ -163,7 +182,7 @@ namespace mta::game_de
         PlayerOperation op(*this);
         auto&           access = op.Access<NativePlayerStateAccess>();
         op.Check(access.WritePlayerStatic(op.token, value), "SetStatic");
-        bool applied{};
+        bool applied = !value;
         op.Check(access.ReadPlayerStatic(op.token, applied), "SetStatic readback");
         if (applied != value)
             RequireSpawnResult(ClockResult::WriteFailure, "static flag readback");
@@ -182,8 +201,7 @@ namespace mta::game_de
         op.WriteFlag(PlayerFlag::DisableFriction, frozen || mass >= staticMass);
         // The friction callback can change the speed lock after its first
         // readback. Refuse a partial freeze without replaying either effect.
-        if (op.ReadFlag(PlayerFlag::DontApplySpeed) != frozen)
-            RequireSpawnResult(ClockResult::WriteFailure, "speed lock after friction update");
+        op.ConfirmFlag(PlayerFlag::DontApplySpeed, frozen, "speed lock after friction update");
     }
 
     void CPlayerPedCompositionDE::SetIsStanding(bool standing)
@@ -247,7 +265,7 @@ namespace mta::game_de
         PlayerOperation op(*this);
         auto&           access = op.Access<NativePlayerStateAccess>();
         op.Check(access.WritePlayerPedState(op.token, state), "SetPedState");
-        PedState::Enum applied{};
+        auto applied = state == PedState::PED_NONE ? PedState::PED_IDLE : PedState::PED_NONE;
         op.Check(access.ReadPlayerPedState(op.token, applied), "SetPedState readback");
         if (applied != state)
             RequireSpawnResult(ClockResult::WriteFailure, "pedestrian state readback");
@@ -277,7 +295,7 @@ namespace mta::game_de
         PlayerOperation op(*this);
         auto&           access = op.Access<NativePlayerStateAccess>();
         op.Check(access.WritePlayerTargetRotation(op.token, radians), "SetTargetRotation");
-        float applied{};
+        float applied = radians == 0.f ? 1.f : 0.f;
         op.Check(access.ReadPlayerTargetRotation(op.token, applied), "SetTargetRotation readback");
         // The SDK exposes the stored radians, including the sign of zero.
         if (std::memcmp(&radians, &applied, sizeof(radians)) != 0)
@@ -339,14 +357,13 @@ namespace mta::game_de
         op.Check(op.access->WritePlayerRotationSpeed(op.token, initialSpeed), "reset rotation speed");
         checkSpeed();
         op.Check(playerOwner.SetPedStayInSamePlace(op.token, false), "reset stay-in-place");
-        bool staying{};
+        bool staying = true;
         op.Check(playerOwner.ReadPedStayInSamePlace(op.token, staying), "read stay-in-place");
         if (staying)
             RequireSpawnResult(ClockResult::WriteFailure, "stay-in-place readback");
         // The final release can reinstate a movement lock on the same actor
         // even while its registration and client claim remain current.
-        if (op.ReadFlag(PlayerFlag::Landing))
-            RequireSpawnResult(ClockResult::WriteFailure, "landing after stay-in-place release");
+        op.ConfirmFlag(PlayerFlag::Landing, false, "landing after stay-in-place release");
         checkSpeed();
     }
 

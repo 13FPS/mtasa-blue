@@ -21,7 +21,7 @@ namespace mta::game_de::NativeWorldAddEntryMemory
     // Values borrow the same current native callback. They are never persistent
     // leases or a claim that this entity is absent from every world list.
     ClockResult Capture(std::uintptr_t, std::uint64_t, Kind, std::uint32_t, CheckOwner, CheckOwner, Value&, NativeWorldBoundRectCalls::Invoker = nullptr,
-                        NativeWorldBoundRectCalls::Receipt* rectangleReceipt = nullptr);
+                        NativeWorldBoundRectCalls::Receipt* rectangleReceipt = nullptr, const NativeWorldEntryFence* = nullptr);
     bool        Seal(std::uintptr_t, const Value&) noexcept;
     // A pure byte-effect expectation, reusing the already qualified Budget
     // plan. It does not replace geometry, allocate nodes or publish pool roots.

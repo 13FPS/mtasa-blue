@@ -306,12 +306,13 @@ namespace mta::game_de
 
         const CMatrix intent = *matrix;
         auto          operation = BeginOperation();
-        auto&         owner = operation.Owner<NativeCameraSessionAccess>();
+        auto&         owner = operation.Owner<NativeCameraMatrixAccess>();
+        auto&         reader = operation.Owner<NativeCameraObservationAccess>();
         operation.Check(owner.WriteCameraMatrix(operation.Generation(), intent), "SetMatrix");
 
         CMatrix observed;
         bool    published = false;
-        operation.Check(owner.ReadCameraMatrix(operation.Generation(), observed, published), "SetMatrix readback");
+        operation.Check(reader.ReadCameraMatrix(operation.Generation(), observed, published), "SetMatrix readback");
         if (!published || !SameMatrixBits(observed, intent))
             throw std::runtime_error("DE camera matrix write was not confirmed by its native reader");
         operation.Validate();

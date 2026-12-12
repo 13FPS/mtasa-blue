@@ -19,6 +19,10 @@ namespace mta::game_de
 {
     namespace
     {
+        // Zero is STATUS_PLAYER. An owner that returns Ok without publishing
+        // a status must never turn a missing observation into local control.
+        constexpr auto UnpublishedEntityStatus = static_cast<eEntityStatus>(STATUS_SIMPLE_TRAILER + 1);
+
         bool SameFloatBits(float first, float second) noexcept
         {
             return std::memcmp(&first, &second, sizeof(first)) == 0;
@@ -100,10 +104,12 @@ namespace mta::game_de
     eEntityStatus CPlayerPedCompositionDE::GetEntityStatus()
     {
         PlayerOperation operation(*this);
-        if (auto* access = operation.TryAccess<NativePlayerMotionAccess>())
+        if (auto* access = operation.TryAccess<NativePlayerEntityStatusAccess>())
         {
-            eEntityStatus status{};
+            auto status = UnpublishedEntityStatus;
             operation.Check(access->ReadReferencedPedEntityStatus(operation.token, status), "GetEntityStatus");
+            if (static_cast<unsigned>(status) > STATUS_SIMPLE_TRAILER)
+                operation.Check(ClockResult::ReadFailure, "GetEntityStatus");
             return status;
         }
 
@@ -123,9 +129,11 @@ namespace mta::game_de
     void CPlayerPedCompositionDE::SetEntityStatus(eEntityStatus status)
     {
         PlayerOperation operation(*this);
-        auto&           access = operation.Access<NativePlayerMotionAccess>();
+        auto&           access = operation.Access<NativePlayerEntityStatusAccess>();
+        if (static_cast<unsigned>(status) > STATUS_SIMPLE_TRAILER)
+            operation.Check(ClockResult::InvalidArgument, "SetEntityStatus");
         operation.Check(access.WriteReferencedPedEntityStatus(operation.token, status), "SetEntityStatus");
-        eEntityStatus readback{};
+        auto readback = UnpublishedEntityStatus;
         operation.Check(access.ReadReferencedPedEntityStatus(operation.token, readback), "SetEntityStatus readback");
         if (readback != status)
             operation.Check(ClockResult::WriteFailure, "SetEntityStatus readback");

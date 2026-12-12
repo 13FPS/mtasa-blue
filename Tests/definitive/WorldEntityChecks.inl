@@ -47,4 +47,30 @@
     owner.current = saved;
     live->Remove(entity.wrapper, BuildingRemoval);
     Check(owner.worldChanges == 10 && owner.membership == NativeWorldMembership::Detached, "guard remained locked after a failed world operation");
+
+    auto* staticKey = reinterpret_cast<CEntitySAInterface*>(&owner.staticWorldKey);
+    Check(!owner.staticWorldCalls, "the native static path must never retry a refused registration or wrapper operation");
+    owner.staticLookup = ClockResult::BindingChanged;
+    Check(Refused([&] { live->Remove(staticKey, BuildingRemoval); }) && !owner.staticWorldCalls, "a changed registration must refuse before static lookup");
+    owner.staticLookup = ClockResult::NotInitialized;
+    owner.onStaticLookup = [&] { ++owner.current.generation; };
+    Check(Refused([&] { live->Remove(staticKey, BuildingRemoval); }) && !owner.staticWorldCalls,
+          "the lifetime must remain current before entering the static owner");
+    owner.current = saved;
+    owner.onWorldChange = [&] { nestedRefused = Refused([&] { live->Remove(staticKey, BuildingRemoval); }); };
+    nestedRefused = false;
+    live->Add(staticKey, Building_Restore);
+    Check(nestedRefused && owner.staticWorldCalls == 1 && owner.staticTarget == NativeWorldMembership::Attached && owner.worldChanges == 10,
+          "an unregistered native key must reach exactly one guarded static insertion");
+    owner.membershipStatus = ClockResult::Busy;
+    Check(Refused([&] { live->Remove(staticKey, BuildingRemoval); }) && owner.staticWorldCalls == 2 && owner.staticTarget == NativeWorldMembership::Attached,
+          "a static owner refusal must not be retried");
+    owner.membershipStatus = ClockResult::Ok;
+    owner.onWorldChange = [&] { ++owner.current.generation; };
+    Check(Refused([&] { live->Remove(staticKey, BuildingRemoval); }) && owner.staticWorldCalls == 3 && owner.staticTarget == NativeWorldMembership::Detached,
+          "a static removal whose owner retired must not be reported or replayed");
+    owner.current = saved;
+    live->Remove(staticKey, BuildingRemoval);
+    Check(owner.staticWorldCalls == 4 && owner.staticTarget == NativeWorldMembership::Detached && owner.worldChanges == 10,
+          "the static owner receives the exact native removal intent after recovery");
 }

@@ -5,7 +5,7 @@
  ****************************************************************************/
 #pragma once
 #include "NativePlayerMovingListAccess.h"
-#include <game/CEntity.h>
+#include "NativePlayerEntityStatusAccess.h"
 #include <SharedUtil.Defines.h>
 #include <CMatrix.h>
 #include <CVector.h>
@@ -16,12 +16,9 @@ namespace mta::game_de
     // the retained reference token around each operation, preserves partial
     // native effects after entry, and reports success only after required
     // native readback. It never gives a caller a native pointer or offset.
-    class NativePlayerMotionAccess : public NativePlayerMovingListAccess
+    class NativePlayerMotionAccess : public NativePlayerMovingListAccess, public NativePlayerEntityStatusAccess
     {
     public:
-        virtual ClockResult ReadReferencedPedEntityStatus(const NativePedReferenceToken&, eEntityStatus&) noexcept = 0;
-        virtual ClockResult WriteReferencedPedEntityStatus(const NativePedReferenceToken&, eEntityStatus) noexcept = 0;
-
         virtual ClockResult ReadReferencedPedBuoyancyConstant(const NativePedReferenceToken&, float&) noexcept = 0;
         virtual ClockResult WriteReferencedPedBuoyancyConstant(const NativePedReferenceToken&, float) noexcept = 0;
 

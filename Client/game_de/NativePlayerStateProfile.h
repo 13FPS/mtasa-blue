@@ -11,6 +11,7 @@
 #include "NativePedPhysicalScalarsProfile.h"
 #include "NativePedOrientationProfile.h"
 #include "NativePedRebuildProfile.h"
+#include "NativePlayerMoveAnimReapplyProfile.h"
 #include "NativePedTeleportProfile.h"
 
 namespace mta::game_de::NativePlayerStateProfile
@@ -44,8 +45,15 @@ namespace mta::game_de::NativePlayerStateProfile
     // just bit 2 along with the player's prior moving node.
     inline constexpr std::size_t   FlagsOffset = NativePedTeleportProfile::PhysicalFlagsOffset;
     inline constexpr std::uint32_t StaticMask = 4;
+    inline constexpr std::uint32_t CollisionWaitMask = 0x40000;
     static_assert(FlagsOffset % 4 == 0 && FlagsOffset + 4 <= NativePedPoolProfile::ObjectStride);
     static_assert(NativePedOrientationProfile::AddEntity[47] == FlagsOffset && NativePedOrientationProfile::AddEntity[48] == StaticMask);
+    // The standalone moving-list helper tests just the collision hold. The
+    // full World::Add also excludes explicitly static entities.
+    static_assert(NativePedOrientationProfile::MovingAdd[21] == FlagsOffset && NativePedOrientationProfile::MovingAdd[22] == 0 &&
+                  NativePedOrientationProfile::MovingAdd[23] == 0 && (NativePedOrientationProfile::MovingAdd[24] << 16) == CollisionWaitMask &&
+                  NativePedOrientationProfile::MovingAdd[25] == 0);
+    static_assert((NativePedOrientationProfile::AddEntity[50] << 16) == CollisionWaitMask && !(CollisionWaitMask & StaticMask));
     static_assert(NativePedRebuildProfile::Entry[0x103afde - NativePedRebuildProfile::EntryRva + 3] == StaticMask);
     static_assert(NativePedTeleportProfile::Code[10].bytes == NativePedTeleportProfile::TeleportNativeEntry.data());
     static_assert(NativePedTeleportProfile::TeleportNativeEntry[0x1224f92 - NativePedTeleportProfile::Code[10].rva] == StaticMask);
@@ -124,4 +132,26 @@ namespace mta::game_de::NativePlayerStateProfile
     }};
     inline constexpr std::uintptr_t                           HalfPiRva = 0x4bc8d48, PiRva = 0x4bc92f4;
     inline constexpr std::uint32_t                            HalfPiBits = 0x3fc90fdb, PiBits = 0x40490fdb;
+
+    // SetModelIndex selects a 0x34-byte ped stat record and copies its
+    // headingChangeRate (+0x20) into the same field that the movement group
+    // restores. Neither the constructor default nor proximity to the two
+    // heading angles is sufficient to identify the rate on its own.
+    inline constexpr std::size_t RotationSpeedOffset = 0x78c;
+    static_assert(RotationSpeedOffset % sizeof(float) == 0 && RotationSpeedOffset + sizeof(float) <= NativePedPoolProfile::ObjectStride);
+    inline constexpr auto& SpeedModel = NativePedRebuildProfile::Pins[5];
+    inline constexpr auto& SpeedMovement = NativePlayerMoveAnimReapplyProfile::Pins[6];
+    inline constexpr auto& SpeedInitial = NativePedRotationProfile::Code[1];
+    static_assert(SpeedModel.bytes == NativePedRebuildProfile::PedModel.data() && SpeedModel.bytes[101] == NativePedRebuildProfile::PedStatStride &&
+                  SpeedModel.bytes[118] == 0x20 && SpeedModel.bytes[121] == (RotationSpeedOffset & 0xff) &&
+                  SpeedModel.bytes[122] == (RotationSpeedOffset >> 8));
+    static_assert(SpeedMovement.bytes == NativePlayerMoveAnimReapplyProfile::Code6.data() && SpeedMovement.bytes[81] == 0x20 &&
+                  SpeedMovement.bytes[84] == (RotationSpeedOffset & 0xff) && SpeedMovement.bytes[85] == (RotationSpeedOffset >> 8));
+    static_assert(SpeedInitial.bytes == NativePedRotationProfile::CommonRotationInitialization.data() &&
+                  SpeedInitial.bytes[9] == (RotationSpeedOffset & 0xff) && SpeedInitial.bytes[10] == (RotationSpeedOffset >> 8));
+    inline constexpr std::array<NativePedPoolProfile::Pin, 3> RotationSpeedCode = {{
+        {SpeedInitial.rva, SpeedInitial.bytes, SpeedInitial.size},
+        {SpeedModel.rva, SpeedModel.bytes, SpeedModel.size},
+        {SpeedMovement.rva + 67, SpeedMovement.bytes + 67, 21},
+    }};
 }

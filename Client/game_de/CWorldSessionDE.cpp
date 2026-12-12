@@ -79,19 +79,21 @@ namespace mta::game_de
         Validate();
     }
 
-    NativeWorldObservation CWorldSessionDE::Operation::Observe(CEntity* wrapper, CEntitySAInterface* native, NativeWorldMembershipAccess* membership) const
+    NativeWorldObservation CWorldSessionDE::Operation::Observe(CEntity* wrapper, CEntitySAInterface* native) const
     {
         if (!!wrapper == !!native)
             throw std::runtime_error("DE world requires one entity identity");
         NativeWorldObservation observation{};
-        const auto             result = membership ? membership->ObserveWorldMembership(generation, wrapper, native, observation)
-                                                   : Owner<NativeWorldIdentityAccess>().ObserveWorldEntity(generation, wrapper, native, observation);
-        Check(result, "observe world entity");
-        const auto& entity = observation.entity;
+        Check(Owner<NativeWorldIdentityAccess>().ObserveWorldEntity(generation, wrapper, native, observation), "observe world entity");
+        ValidateIdentity(wrapper, native, observation.entity);
+        return observation;
+    }
+
+    void CWorldSessionDE::Operation::ValidateIdentity(CEntity* wrapper, CEntitySAInterface* native, const NativeWorldEntity& entity) const
+    {
         if (!entity.native || entity.generation != generation || !entity.version || (wrapper && wrapper != entity.wrapper) ||
             (native && native != entity.native))
             throw std::runtime_error("DE world lookup returned a different entity");
-        return observation;
     }
 
     void CWorldSessionDE::Operation::Validate(const NativeWorldEntity& entity) const
@@ -103,8 +105,24 @@ namespace mta::game_de
     void CWorldSessionDE::SetMembership(CEntity* wrapper, CEntitySAInterface* native, NativeWorldMembership target, eDebugCaller caller)
     {
         auto       operation = BeginOperation();
+        if (!!wrapper == !!native)
+            throw std::runtime_error("DE world requires one entity identity");
         auto&      owner = operation.Owner<NativeWorldMembershipAccess>();
-        const auto before = operation.Observe(wrapper, native, &owner);
+        NativeWorldObservation before{};
+        const auto             result = owner.ObserveWorldMembership(operation.Generation(), wrapper, native, before);
+        // Only a missing registration can select the native static path.
+        // A stale or refused registered entity must never be retried by slot.
+        if (result == ClockResult::NotInitialized && native)
+        {
+            if (auto* statics = dynamic_cast<NativeWorldStaticAccess*>(&owner))
+            {
+                operation.Validate();
+                operation.Check(statics->SetStaticWorldMembership(operation.Generation(), native, target), "change static world membership");
+                return;
+            }
+        }
+        operation.Check(result, "observe world entity");
+        operation.ValidateIdentity(wrapper, native, before.entity);
         if (before.membership == target)
             return;
         // Never insert twice, unlink an unknown entity, or replay a write
@@ -112,7 +130,8 @@ namespace mta::game_de
         if (before.membership != NativeWorldMembership::Attached && before.membership != NativeWorldMembership::Detached)
             throw std::runtime_error("DE world entity membership is unknown");
         operation.Check(owner.ChangeWorldMembership(before, target, caller), "change world membership");
-        const auto after = operation.Observe(nullptr, before.entity.native, &owner);
+        NativeWorldObservation after{};
+        operation.Check(owner.ObserveWorldMembership(operation.Generation(), nullptr, before.entity.native, after), "confirm world membership");
         if (after.entity != before.entity || after.membership != target)
             throw std::runtime_error("DE world membership was not confirmed for the same entity");
     }

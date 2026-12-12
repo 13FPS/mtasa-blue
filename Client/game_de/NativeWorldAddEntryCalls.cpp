@@ -27,7 +27,7 @@ namespace mta::game_de::NativeWorldAddEntryCalls
         }
     }
     ClockResult Add(std::uintptr_t image, std::uint64_t generation, Kind kind, std::uint32_t index, CheckOwner owner, CheckOwner after, Receipt* supplied,
-                    Invoker invoke, NativeWorldBoundRectCalls::Invoker rectInvoke) noexcept
+                    Invoker invoke, NativeWorldBoundRectCalls::Invoker rectInvoke, const NativeWorldEntryFence* fence) noexcept
     {
         Receipt    receipt;
         const auto finish = [&](ClockResult result)
@@ -50,7 +50,7 @@ namespace mta::game_de::NativeWorldAddEntryCalls
             auto  expectedStorage = std::make_unique<NativeWorldAddEntryMemory::Value>();
             auto& before = *beforeStorage;
             auto& expected = *expectedStorage;
-            auto  result = NativeWorldAddEntryMemory::Capture(image, generation, kind, index, owner, after, before, rectInvoke, &receipt.rectangle);
+            auto  result = NativeWorldAddEntryMemory::Capture(image, generation, kind, index, owner, after, before, rectInvoke, &receipt.rectangle, fence);
             if (result != ClockResult::Ok)
                 return finish(result);
             receipt.entity = before.budget.entity.address;
@@ -58,6 +58,8 @@ namespace mta::game_de::NativeWorldAddEntryCalls
             if (!NativeWorldAddEntryMemory::Expected(before, expected))
                 return finish(ClockResult::BindingChanged);
             if ((result = owner()) != ClockResult::Ok || (result = after()) != ClockResult::Ok)
+                return finish(result);
+            if (fence && (result = fence->BeforeEntry()) != ClockResult::Ok)
                 return finish(result);
             if (!NativeWorldAddEntryMemory::Seal(image, before))
                 return finish(ClockResult::BindingChanged);
@@ -71,6 +73,8 @@ namespace mta::game_de::NativeWorldAddEntryCalls
             if (result != ClockResult::Ok)
                 return finish(result);
             if ((result = owner()) != ClockResult::Ok || (result = after()) != ClockResult::Ok)
+                return finish(result);
+            if (fence && (result = fence->AfterEntry()) != ClockResult::Ok)
                 return finish(result);
             if (!NativeWorldAddEntryMemory::Seal(image, expected))
                 return finish(ClockResult::BindingChanged);

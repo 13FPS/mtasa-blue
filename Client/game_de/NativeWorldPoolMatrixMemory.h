@@ -59,6 +59,7 @@ namespace mta::game_de::NativeWorldPoolMatrixMemory
     // A matrix owner pointer alone is never an admitted native entity.
     bool        Profile(std::uintptr_t image) noexcept;
     ClockResult CaptureEntity(std::uintptr_t image, Kind, std::uint32_t index, Entity&);
+    ClockResult ResolveEntity(std::uintptr_t image, std::uintptr_t address, Entity&);
     bool        SealEntity(std::uintptr_t image, const Entity&) noexcept;
     ClockResult Capture(std::uintptr_t image, Value&);
     bool        Seal(std::uintptr_t image, const Value&) noexcept;

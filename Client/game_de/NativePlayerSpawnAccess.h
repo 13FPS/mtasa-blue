@@ -52,6 +52,14 @@ namespace mta::game_de
         {
             return WritePlayerFlag(token, PlayerFlag::Static, value);
         }
+        ClockResult ReadPlayerCollisionWait(const NativePedReferenceToken& token, bool& value) noexcept final
+        {
+            return ReadPlayerFlag(token, PlayerFlag::StaticWaitingForCollision, value);
+        }
+        ClockResult WritePlayerCollisionWait(const NativePedReferenceToken& token, bool value) noexcept final
+        {
+            return WritePlayerFlag(token, PlayerFlag::StaticWaitingForCollision, value);
+        }
         // The player's selected entity is independent of the camera target.
         // Only a token from this same registry may be resolved for a write.
         // A null target clears the selection.
@@ -60,8 +68,6 @@ namespace mta::game_de
         virtual ClockResult ReadPlayerFootprints(const NativePedReferenceToken&, PlayerFootprints&) noexcept = 0;
         virtual ClockResult WritePlayerFootprints(const NativePedReferenceToken&, PlayerFootprints) noexcept = 0;
         virtual ClockResult ResetPlayerTasks(const NativePedReferenceToken&) noexcept = 0;
-        virtual ClockResult ReadPlayerRotationSpeed(const NativePedReferenceToken&, float&) noexcept = 0;
-        virtual ClockResult WritePlayerRotationSpeed(const NativePedReferenceToken&, float) noexcept = 0;
 
         // Skin replacement retires the old render object before installing the
         // new one. The owner validates the expected model allocation and sets

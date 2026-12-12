@@ -6,6 +6,7 @@
 #pragma once
 #include "NativeWorldRemoveMemory.h"
 #include "NativeWorldRemoveCalls.h"
+#include "NativeWorldEntryFence.h"
 #include <atomic>
 #include <vector>
 
@@ -18,7 +19,7 @@ namespace mta::game_de
         using CheckOwner = NativeStreamingCompletionContext::CheckOwner;
         ClockResult Ready(std::uintptr_t image, std::uint64_t generation, Kind, std::uint32_t index, CheckOwner, CheckOwner afterApplication) noexcept;
         ClockResult Remove(std::uintptr_t image, std::uint64_t generation, Kind, std::uint32_t index, CheckOwner, CheckOwner afterApplication,
-                           NativeWorldRemoveCalls::Invoker = nullptr) noexcept;
+                           NativeWorldRemoveCalls::Invoker = nullptr, const NativeWorldEntryFence* = nullptr) noexcept;
         bool        Pending() const noexcept { return active.load() || retained.load(); }
         bool        Uncertain() const noexcept { return uncertain.load(); }
         bool        CanDiscard() const noexcept { return !Pending(); }

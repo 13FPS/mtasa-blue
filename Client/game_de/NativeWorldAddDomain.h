@@ -16,7 +16,7 @@ namespace mta::game_de
         using CheckOwner = NativeWorldAddEntryCalls::CheckOwner;
         ClockResult Ready(std::uintptr_t, std::uint64_t, Kind, std::uint32_t, CheckOwner, CheckOwner) noexcept;
         ClockResult Add(std::uintptr_t, std::uint64_t, Kind, std::uint32_t, CheckOwner, CheckOwner, NativeWorldAddEntryCalls::Invoker = nullptr,
-                        NativeWorldBoundRectCalls::Invoker = nullptr) noexcept;
+                        NativeWorldBoundRectCalls::Invoker = nullptr, const NativeWorldEntryFence* = nullptr) noexcept;
         bool        Pending() const noexcept { return active.load() || retained.load(); }
         bool        Uncertain() const noexcept { return uncertain.load(); }
         bool        CanDiscard() const noexcept { return !Pending(); }

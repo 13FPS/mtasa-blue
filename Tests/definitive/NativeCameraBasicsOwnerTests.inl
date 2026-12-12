@@ -1,7 +1,7 @@
 /****************************************************************************
  * PROJECT: Multi Theft Auto
  * LICENSE: See LICENSE in the repository root
- * PURPOSE: Actual camera observations, shake writes and original Restore in one owner
+ * PURPOSE: Actual camera observations, bounded writes and original Restore in one owner
  ****************************************************************************/
 namespace CameraBasicsOwnerFixture
 {
@@ -279,6 +279,102 @@ namespace CameraBasicsOwnerFixture
         std::puts("Production camera shake force and reset fixture completed");
     }
 
+    void CheckMatrixWrite(ClockImageFixture& fixture, NativeGameTimingAccess& access, std::uint64_t generation)
+    {
+        namespace W = NativeCameraFovWriteCalls;
+        auto* const writer = dynamic_cast<NativeCameraMatrixAccess*>(&access);
+        auto* const reader = dynamic_cast<NativeCameraObservationAccess*>(&access);
+        Check(writer && reader, "the current timing owner supplies both matrix operations");
+        const auto camera = reinterpret_cast<const unsigned char*>(fixture.image + P::CameraRva);
+        auto       expected = std::make_unique<std::array<unsigned char, C::CameraBytes>>();
+        // Distinct canaries include the word after position, outside the
+        // qualified matrix span. No SDK setter owns any of these words.
+        for (const auto offset : {0x83cu, 0x84cu, 0x85cu, 0x86cu})
+            fixture.Put(P::CameraRva + offset, 0xa5a50000u + offset);
+        std::memcpy(expected->data(), camera, expected->size());
+        const auto unchanged = [&] { return !std::memcmp(expected->data(), camera, expected->size()) && !runtime.cameraFovWrite.IsRetained(); };
+        CMatrix    intent;
+        intent.vRight = CVector(-0.0f, 0.25f, -0.75f);
+        intent.vFront = CVector(-0.5f, 0.625f, 1.0f);
+        intent.vUp = CVector(1.0f, -0.125f, -0.0f);
+        intent.vPos = CVector(421.25f, -509.5f, 13.75f);
+        Check(writer->WriteCameraMatrix(0, intent) == ClockResult::OwnerConflict &&
+                  writer->WriteCameraMatrix(generation + 1, intent) == ClockResult::OwnerConflict && unchanged(),
+              "a missing or stale matrix generation reached the camera");
+        const auto serial = frameCallbackSerial;
+        --frameCallbackSerial;
+        const auto stale = writer->WriteCameraMatrix(generation, intent);
+        frameCallbackSerial = serial;
+        Check(stale != ClockResult::Ok && unchanged(), "a stale application callback wrote a camera matrix");
+        Check(NativeStreamingCompletionContext::TryEnter(), "hold the current world operation before matrix writes");
+        const auto nested = writer->WriteCameraMatrix(generation, intent);
+        NativeStreamingCompletionContext::Leave();
+        Check(nested == ClockResult::Busy && unchanged(), "the matrix writer bypassed a nested world operation");
+        for (auto component : {&CMatrix::vRight, &CMatrix::vFront, &CMatrix::vUp, &CMatrix::vPos})
+        {
+            auto invalid = intent;
+            (invalid.*component).fZ = std::numeric_limits<float>::quiet_NaN();
+            Check(writer->WriteCameraMatrix(generation, invalid) == ClockResult::InvalidArgument && unchanged(),
+                  "a nonfinite matrix component reached a write");
+        }
+        auto invalid = intent;
+        invalid.vPos.fX = 17000.0f;
+        Check(writer->WriteCameraMatrix(generation, invalid) == ClockResult::InvalidArgument && unchanged(),
+              "a matrix that needs immediate recovery reached a write");
+
+        const auto& pin = U::Pins[9];
+        const auto  changed = static_cast<unsigned char>(pin.bytes[0] ^ 1);
+        fixture.Patch(pin.rva, &changed, 1);
+        const auto unsupported = writer->WriteCameraMatrix(generation, intent);
+        fixture.Patch(pin.rva, pin.bytes, 1);
+        Check(unsupported == ClockResult::UnsupportedBuild && unchanged(), "a changed camera update permitted a matrix write");
+
+        const auto compete =
+            [](std::uintptr_t target, std::uint32_t before, std::uint32_t replacement, std::uint32_t& observed, std::uint32_t& exception) noexcept
+        {
+            if (target == mutateAddress)
+                *reinterpret_cast<std::uint32_t*>(target) = 0x40000000u;
+            return CameraFovWriteDetail::NativeExchange(target, before, replacement, observed, exception);
+        };
+        W::Receipt rejected;
+        mutateAddress = fixture.image + P::CameraRva + 0x840;
+        const auto conflict = runtime.cameraFovWrite.WriteMatrix(fixture.image, intent, &CheckTimingOwner, &CheckApplicationTimingOwner, &rejected, compete);
+        std::memcpy(expected->data() + 0x840, &rejected.observed, sizeof(rejected.observed));
+        Check(conflict == ClockResult::Busy && rejected.field == W::Field::Matrix && !rejected.matrixComponents && rejected.observed == 0x40000000u &&
+                  rejected.knownNoEffect && !rejected.debt && unchanged(),
+              "a lost first comparison changed the matrix or prevented a later explicit request");
+
+        std::memcpy(expected->data() + 0x830, &intent.vRight, sizeof(CVector));
+        std::memcpy(expected->data() + 0x840, &intent.vFront, sizeof(CVector));
+        std::memcpy(expected->data() + 0x850, &intent.vUp, sizeof(CVector));
+        std::memcpy(expected->data() + 0x860, &intent.vPos, sizeof(CVector));
+        const auto& receipt = runtime.cameraFovWriteReceipt;
+        Check(writer->WriteCameraMatrix(generation, intent) == ClockResult::Ok && receipt.field == W::Field::Matrix && receipt.matrixComponents == 12 &&
+                  receipt.accepted && receipt.effectsVerified && !receipt.debt && unchanged(),
+              "a matrix write altered padding, an adjacent camera property, or a requested vector bit");
+        CMatrix readback;
+        bool    published = false;
+        Check(reader->ReadCameraMatrix(generation, readback, published) == ClockResult::Ok && published && readback.To4x4Array() == intent.To4x4Array() &&
+                  !runtime.stopping.load(),
+              "the qualified camera reader could not observe the accepted matrix");
+
+        // Isolate an intentionally incomplete transaction from the live
+        // owner's journal. Front must precede position, up and right.
+        NativeCameraFovWrite partial;
+        CMatrix              next(CVector(10, 20, 30));
+        mutateAddress = fixture.image + P::CameraRva + 0x860;
+        const auto interrupted = partial.WriteMatrix(fixture.image, next, &CheckTimingOwner, &CheckApplicationTimingOwner, &rejected, compete);
+        std::memcpy(expected->data() + 0x840, &next.vFront, sizeof(CVector));
+        std::memcpy(expected->data() + 0x860, &rejected.observed, sizeof(rejected.observed));
+        Check(interrupted == ClockResult::Busy && rejected.matrixComponents == 3 && rejected.observed == 0x40000000u && !rejected.knownNoEffect &&
+                  !rejected.effectsVerified && rejected.debt && partial.RecoveryPending() && unchanged(),
+              "a lost position comparison discarded or replayed the accepted front vector");
+        Check(partial.WriteMatrix(fixture.image, intent, &CheckTimingOwner, &CheckApplicationTimingOwner) == ClockResult::RestoreFailure &&
+                  partial.WriteShakeForce(fixture.image, 2.0f, &CheckTimingOwner, &CheckApplicationTimingOwner) == ClockResult::RestoreFailure && unchanged(),
+              "another camera write replaced the incomplete matrix journal");
+        std::puts("Production camera matrix write fixture completed");
+    }
+
     void Run(ClockImageFixture& fixture, unsigned scenario)
     {
         fixture.AdmitApplicationPins();
@@ -440,6 +536,8 @@ namespace CameraBasicsOwnerFixture
             callback.action = [&](NativeGameTimingAccess& access) { CheckPlayerCamera(fixture, access, state.generation); };
             pulse();
             callback.action = [&](NativeGameTimingAccess& access) { CheckShakeForce(fixture, access, state.generation); };
+            pulse();
+            callback.action = [&](NativeGameTimingAccess& access) { CheckMatrixWrite(fixture, access, state.generation); };
             pulse();
             for (const std::uint8_t value : {std::uint8_t{0}, std::uint8_t{1}, std::uint8_t{2}, std::uint8_t{255}})
             {

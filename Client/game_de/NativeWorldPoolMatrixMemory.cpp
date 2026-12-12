@@ -120,20 +120,12 @@ namespace mta::game_de::NativeWorldPoolMatrixMemory
             return false;
         }
     }
-    ClockResult CaptureEntity(std::uintptr_t image, Kind kind, std::uint32_t index, Entity& output)
+    static ClockResult CapturePool(std::uintptr_t image, Kind kind, Entity& value)
     {
-        if (kind != Kind::Building && kind != Kind::Dummy)
-            return ClockResult::InvalidArgument;
-        if (!Profile(image))
-            return ClockResult::UnsupportedBuild;
-        Entity value;
         value.kind = kind;
-        value.index = index;
         value.root = kind == Kind::Building ? E::BuildingRoot : E::DummyRoot;
         value.capacity = static_cast<std::int32_t>(kind == Kind::Building ? E::BuildingCapacity : E::DummyCapacity);
         value.stride = kind == Kind::Building ? E::BuildingBytes : E::DummyBytes;
-        if (index >= static_cast<std::uint32_t>(value.capacity))
-            return ClockResult::InvalidArgument;
         if (!Image::ReadImage(image, image + value.root, &value.pool, sizeof(value.pool), true) || !D::Writable(value.pool, value.header.size()) ||
             !At(value.pool, value.header))
             return ClockResult::ReadFailure;
@@ -142,11 +134,20 @@ namespace mta::game_de::NativeWorldPoolMatrixMemory
         const auto cursor = Field<std::int32_t>(value.header, 0x14);
         if (Field<std::int32_t>(value.header, 0x10) != value.capacity || cursor < -1 || cursor >= value.capacity || value.header[0x18] != 1 ||
             value.header[0x19] || !D::Writable(value.objects, static_cast<std::size_t>(value.capacity) * value.stride) ||
-            !D::Writable(value.flags, static_cast<std::size_t>(value.capacity)) || !At(value.flags + index, value.generation))
+            !D::Writable(value.flags, static_cast<std::size_t>(value.capacity)))
             return ClockResult::BindingChanged;
         if (!Disjoint(value.pool, value.header.size(), value.objects, static_cast<std::size_t>(value.capacity) * value.stride) ||
             !Disjoint(value.pool, value.header.size(), value.flags, static_cast<std::size_t>(value.capacity)) ||
             !Disjoint(value.objects, static_cast<std::size_t>(value.capacity) * value.stride, value.flags, static_cast<std::size_t>(value.capacity)))
+            return ClockResult::BindingChanged;
+        return ClockResult::Ok;
+    }
+
+    static ClockResult CaptureRow(std::uintptr_t image, Entity& value, std::uint32_t index, Entity& output)
+    {
+        const auto kind = value.kind;
+        value.index = index;
+        if (index >= static_cast<std::uint32_t>(value.capacity) || !At(value.flags + index, value.generation))
             return ClockResult::BindingChanged;
         if (value.generation & 0x80)
             return ClockResult::NotInitialized;
@@ -165,6 +166,54 @@ namespace mta::game_de::NativeWorldPoolMatrixMemory
         output = value;
         return ClockResult::Ok;
     }
+
+    ClockResult CaptureEntity(std::uintptr_t image, Kind kind, std::uint32_t index, Entity& output)
+    {
+        if (kind != Kind::Building && kind != Kind::Dummy)
+            return ClockResult::InvalidArgument;
+        if (!Profile(image))
+            return ClockResult::UnsupportedBuild;
+        if (index >= (kind == Kind::Building ? E::BuildingCapacity : E::DummyCapacity))
+            return ClockResult::InvalidArgument;
+        Entity     value;
+        const auto result = CapturePool(image, kind, value);
+        return result == ClockResult::Ok ? CaptureRow(image, value, index, output) : result;
+    }
+
+    ClockResult ResolveEntity(std::uintptr_t image, std::uintptr_t address, Entity& output)
+    {
+        if (!address)
+            return ClockResult::InvalidArgument;
+        if (!Profile(image))
+            return ClockResult::UnsupportedBuild;
+        // Look up an opaque address in the real pools. Never read a caller's
+        // pointer to guess its type or accept a pointer inside an allocation.
+        Entity building, dummy;
+        auto   result = CapturePool(image, Kind::Building, building);
+        if (result != ClockResult::Ok || (result = CapturePool(image, Kind::Dummy, dummy)) != ClockResult::Ok)
+            return result;
+        const auto spans = [](const Entity& pool)
+        {
+            using Span = std::pair<std::uintptr_t, std::size_t>;
+            const auto count = static_cast<std::size_t>(pool.capacity);
+            return std::array<Span, 3>{{{pool.pool, pool.header.size()}, {pool.objects, count * pool.stride}, {pool.flags, count}}};
+        };
+        for (const auto& a : spans(building))
+            for (const auto& b : spans(dummy))
+                if (!Disjoint(a.first, a.second, b.first, b.second))
+                    return ClockResult::BindingChanged;
+        for (auto* pool : {&building, &dummy})
+        {
+            if (address < pool->objects)
+                continue;
+            const auto offset = address - pool->objects;
+            const auto index = offset / pool->stride;
+            if (index < static_cast<std::size_t>(pool->capacity) && !(offset % pool->stride))
+                return CaptureRow(image, *pool, static_cast<std::uint32_t>(index), output);
+        }
+        return ClockResult::NotInitialized;
+    }
+
     bool SealEntity(std::uintptr_t image, const Entity& before) noexcept
     {
         std::uintptr_t                  pool = 0;

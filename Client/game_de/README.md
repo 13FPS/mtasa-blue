@@ -148,8 +148,11 @@ after the friction change and confirms landing and turn speed after releasing
 the stay-in-place flag. Respawn verifies that the goggles model is gone.
 
 The local player reads and writes target rotation in radians independently of
-current facing. The status getter can use the registered ped's type and status
-byte when the full motion service is absent. Vehicle lookup ignores the old
+current facing. The native owner can reset the turn rate to 7.5 without
+changing either angle. A full initial state reset still requires the engine
+task reset and landing transition. The status writer verifies the selected
+actor, preserves the entity type in the same byte and checks the result.
+Only owners without a status interface use the metadata reader. Vehicle lookup ignores the old
 vehicle link while the player is on foot. A nonzero link for an occupied
 vehicle must resolve twice to the same SDK wrapper and client through the
 active pool. The retail pool still lacks a native vehicle registry.
@@ -171,12 +174,17 @@ back as zero on the original claim. An unconfirmed write fails spawn without
 repeating the operation.
 
 The timing owner reads movement and ped state for a registered local player
-and can change ped state. `IsStatic` and `SetStatic` use the independent static
-flag. They refuse nested placement and preserve the separate movement hold.
-The moving-list and world membership operations
-check the actor, pool allocation and sector links before and after the
-native call. These paths cover registered peds only. Other entity kinds and
-the rest of each player service still require their own native owners.
+and can change ped state. The explicit static flag and the hold while waiting
+for collision can be changed independently. Both operations refuse nested
+placement and preserve the other flag and moving-list membership.
+
+The moving-list and world membership operations check the registered ped,
+pool allocation and sector links before and after the native call. The native
+pointer overloads of `CWorld::Add` and `CWorld::Remove` also accept current
+building and dummy allocations. After a registration miss the owner checks
+the exact pool slot and all sector links, then verifies membership on that
+same allocation. A refused registered operation is never retried by slot.
+Other entity kinds still require their own native owners.
 World removal checks IPL streaming and cover cleanup readiness before
 disabling streaming. The game checks session ownership on both sides of
 each IPL and cover operation, including the final restore.
@@ -217,9 +225,11 @@ that captures state, FOV, world position, look-at target and up direction from
 the same camera update and reports unavailable samples explicitly. The enclosing
 session must keep this source alive as long as the camera. The native timing
 owner reads the transition, camera matrix and shake force during its engine
-callback. It can set and reset shake force using the same guarded writer as
-FOV. Both operations preserve any unresolved write failure. Positional shake
-and world-sound playback still require native providers.
+callback. Field of view, shake force and camera matrix changes share a
+guarded writer. `SetMatrix` preserves padding, checks each vector in engine
+order and confirms all twelve components. An uncertain partial update blocks
+further writes. Positional shake and world-sound playback still require
+native providers.
 
 Deathmatch queries the optional `CCameraTransitionFOV` interface to read a DE
 transition's activity and field of view from one update. An inactive transition

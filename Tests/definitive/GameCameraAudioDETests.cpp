@@ -232,6 +232,7 @@ namespace
                    public NativeAudioSessionAccess,
                    public NativeGameEnvironmentAccess,
                    public NativeWorldEntityAccess,
+                   public NativeWorldStaticAccess,
                    public NativeWorldPropertiesAccess,
                    public NativeWorldRailAccess,
                    public NativeWorldTraceAccess,

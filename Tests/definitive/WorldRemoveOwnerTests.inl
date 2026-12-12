@@ -220,6 +220,35 @@ namespace WorldRemoveOwnerFixture
                               "Building/Dummy/LOD release only two selected slots, preserve generations/freed payload/entity and lower cursor exactly");
                     });
             }
+            namespace Heads = NativeWorldMembershipProfile;
+            code(Heads::MovingCode);
+            const std::vector<std::uintptr_t> repeat(Heads::RepeatHeads);
+            apply(Heads::RepeatRva, repeat.data(), repeat.size() * sizeof(std::uintptr_t), PAGE_READWRITE);
+            writes.Global(Heads::MovingRva, std::uintptr_t{0});
+            for (unsigned kindCase = 0; kindCase != 3; ++kindCase)
+                pulse(
+                    [&](NativeGameTimingAccess& owner)
+                    {
+                        removal.Setup(kindCase == 1 ? RemoveMem::Kind::Dummy : RemoveMem::Kind::Building, kindCase == 2);
+                        for (const auto& slot : NativeWorldAddProfile::Slots)
+                            removal.Global(slot.rva, fixture.image + slot.target, PAGE_READONLY);
+                        auto*      statics = dynamic_cast<NativeWorldStaticAccess*>(&owner);
+                        auto*      key = reinterpret_cast<CEntitySAInterface*>(removal.Entity());
+                        const auto previous = ClockWorldRemoveOwnerTest::removes;
+                        Check(statics && statics->SetStaticWorldMembership(generation, key, NativeWorldMembership::Attached) == ClockResult::Ok,
+                              "the selected typed allocation has complete cached membership");
+                        const auto head = removal.Read<std::uintptr_t>(removal.Head(3));
+                        RemoveW::Put(removal.Head(3), 0, std::uintptr_t{0});
+                        Check(statics->SetStaticWorldMembership(generation, key, NativeWorldMembership::Detached) == ClockResult::BindingChanged &&
+                                  ClockWorldRemoveOwnerTest::removes == previous && !runtime.worldRemovals.Pending(),
+                              "missing one cached cell must not permit a partial native unlink");
+                        RemoveW::Put(removal.Head(3), 0, head);
+                        Check(statics->SetStaticWorldMembership(generation, key, NativeWorldMembership::Detached) == ClockResult::Ok &&
+                                  statics->SetStaticWorldMembership(generation, key, NativeWorldMembership::Detached) == ClockResult::Ok &&
+                                  ClockWorldRemoveOwnerTest::removes == previous + 1 && runtime.worldRemovals.CanDiscard(),
+                              "native building, dummy and LOD pointer removals must confirm complete absence exactly once");
+                    });
+            std::puts("Production static world removal confirmed");
         }
         else if (refused)
         {

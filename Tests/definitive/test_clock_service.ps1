@@ -985,9 +985,11 @@ $sourceNames += @('Client/game_de/NativeCameraSphereVisibleAccess.h','Client/gam
         'Client/game_de/NativeCameraObservationAccess.h','Client/game_de/CameraTransitionSource.h','Client/game_de/NativeCameraUpdateProfile.h',
         'Client/game_de/NativePlayerStateOwner.h','Client/game_de/NativePlayerStateAccess.h','Client/game_de/NativePlayerStateProfile.h',
         'Client/game_de/NativePlayerMovingListOwner.h','Client/game_de/NativePlayerMovingListAccess.h',
+        'Client/game_de/NativePlayerEntityStatusAccess.h',
         'Client/game_de/NativePlayerVehicleAccess.h','Client/game_de/NativePlayerVehicleProfile.h','Tests/definitive/NativePlayerVehicleOwnerTests.inl',
         'Shared/sdk/enums/PedState.h','Shared/sdk/enums/PedMoveState.h',
         'Client/game_de/NativeWorldPedAccess.h','Client/game_de/NativeWorldPedAccess.cpp',
+        'Client/game_de/NativeWorldStaticMembership.h','Client/game_de/NativeWorldEntryFence.h',
         'Client/game_de/NativeWorldMembershipMemory.h','Client/game_de/NativeWorldMembershipMemory.cpp','Client/game_de/NativeWorldMembershipProfile.h',
         'Client/game_de/NativeClientServiceProviders.h','Client/game_de/CGameServiceBindingDE.h','Client/game_de/NativeWorldEntityAccess.h',
         'Client/game_de/NativeAudioSessionAccess.h','Client/game_de/NativeCameraSessionAccess.h',
@@ -3504,6 +3506,8 @@ namespace ClockPrivateHierarchyParentWriteFixture {
         if(-not $record.nativePoolUsageOwnerTested){throw 'Actual native pool usage owner scope incomplete'}
     } elseif($Scope -eq 'WorldMembershipOwner'){
         $completed=$text.Contains('Production world membership owner completed') -and $text.Contains('World membership owner case completed')
+        $record['nativeStaticWorldGuardsTested']=$text.Contains('Production static world allocation and graph guards completed')
+        if (-not $record.nativeStaticWorldGuardsTested) { throw 'Static world allocation and graph checks incomplete' }
         $record.nativeWorldMembershipOwnerTested=$completed -and $record.testRuns.Count -eq 1
         $record.nativeWorldMembershipActualMemoryTested=$completed
         $record.nativeWorldMembershipCompleteHeadsTested=$completed
@@ -3524,6 +3528,8 @@ namespace ClockPrivateHierarchyParentWriteFixture {
         if(-not $record.nativeWorldMembershipOwnerTested){throw 'Actual read-only WorldMembership owner scope incomplete'}
     } elseif($Scope -eq 'WorldAddOwner'){
         $healthy=$text.Contains('Production world add healthy completed')
+        $record['nativeStaticWorldInsertionTested']=$text.Contains('Production static world insertion confirmed')
+        if (-not $record.nativeStaticWorldInsertionTested) { throw 'Static world insertion checks incomplete' }
         $refused=$text.Contains('Production world add refused completed')
         $unknown=$text.Contains('Production world add unknown completed')
         $record.nativeWorldAddHealthyInsertionTested=$healthy
@@ -3546,6 +3552,8 @@ namespace ClockPrivateHierarchyParentWriteFixture {
         if(-not $record.nativeWorldAddOwnerTested){throw 'Actual WorldAdd resource/Runtime scope incomplete'}
     } elseif($Scope -eq 'WorldRemoveOwner'){
         $healthy=$text.Contains('Production world remove healthy completed')
+        $record['nativeStaticWorldRemovalTested']=$text.Contains('Production static world removal confirmed')
+        if (-not $record.nativeStaticWorldRemovalTested) { throw 'Static world removal checks incomplete' }
         $refused=$text.Contains('Production world remove refused completed')
         $unknown=$text.Contains('Production world remove unknown completed')
         $record.nativeWorldRemoveHealthyUnlinkTested=$healthy
@@ -3693,9 +3701,15 @@ namespace ClockPrivateHierarchyParentWriteFixture {
     } elseif($Scope -eq 'PlayerMoveAnimSetterOwner'){
         $record['nativePlayerStateOwnerTested']=$text.Contains('Production local player ped and movement state checks completed')
         $record['nativePlayerStaticFlagTested']=$text.Contains('Production local player static flag checks completed')
+        $record['nativePlayerCollisionWaitTested']=$text.Contains('Production local player collision wait checks completed')
+        if (-not $record.nativePlayerCollisionWaitTested) { throw 'Local player collision wait checks incomplete' }
         $record['nativePlayerContactTested']=$text.Contains('Production local player contact checks completed')
         $record['nativePlayerVehicleTested']=$text.Contains('Production local player vehicle checks completed')
+        $record['nativePlayerEntityStatusTested']=$text.Contains('Production local player entity status checks completed')
+        if (-not $record.nativePlayerEntityStatusTested) { throw 'Local player entity status checks incomplete' }
         $record['nativePlayerTargetRotationTested']=$text.Contains('Production local player target rotation checks completed')
+        $record['nativePlayerRotationSpeedTested']=$text.Contains('Production local player rotation speed checks completed')
+        if (-not $record.nativePlayerRotationSpeedTested) { throw 'Local player rotation speed checks incomplete' }
         if (-not $record.nativePlayerVehicleTested) { throw 'Local player vehicle checks incomplete' }
         if (-not $record.nativePlayerTargetRotationTested) { throw 'Local player target rotation checks incomplete' }
         if (-not $record.nativePlayerContactTested) { throw 'Local player contact checks incomplete' }
@@ -4096,6 +4110,8 @@ namespace ClockPrivateHierarchyParentWriteFixture {
     } elseif($Scope -eq 'CameraBasics'){
         $record['nativeCameraObservationsTested']=$text.Contains('Production camera transition matrix and shake observation fixture completed')
         $record['nativeCameraShakeWriteTested']=$text.Contains('Production camera shake force and reset fixture completed')
+        $record['nativeCameraMatrixWriteTested']=$text.Contains('Production camera matrix write fixture completed')
+        if (-not $record.nativeCameraMatrixWriteTested) { throw 'Camera matrix write checks incomplete' }
         $record['nativePlayerCameraObservationTested']=$text.Contains('Production player camera observation fixture completed')
         if (-not $record.nativePlayerCameraObservationTested) { throw 'Player camera observations missing' }
         if (-not $record.nativeCameraShakeWriteTested) { throw 'Camera shake force and reset checks incomplete' }

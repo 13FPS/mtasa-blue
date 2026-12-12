@@ -86,6 +86,8 @@ namespace PlayerMoveAnimSetterOwnerFixture
     struct LateProbe
     {
         unsigned                         calls = 0, trigger = 0;
+        unsigned                         stops = 0;
+        ClockResult                      stopped = ClockResult::Ok;
         WorldGroundOwnerFixture::Writes* writes = nullptr;
         std::uintptr_t                   rva = 0;
         std::uintptr_t                   field = 0;
@@ -106,6 +108,52 @@ namespace PlayerMoveAnimSetterOwnerFixture
         }
         return result;
     }
+    void CheckStatusBookends(const NativePedReferenceToken& token, std::uintptr_t ped)
+    {
+        namespace Metadata = NativePedMetadataProfile;
+        struct Local final : NativePlayerStateOwner
+        {
+            NativePlayerStateBinding BindPlayerState() noexcept override
+            {
+                auto binding = runtime.access.BindPlayerState();
+                binding.check = &LateAfterApplication;
+                binding.stop = [](ClockResult result) noexcept
+                {
+                    ++late->stops;
+                    late->stopped = result;
+                };
+                return binding;
+            }
+        } local;
+
+        LateProbe probe;
+        late = &probe;
+        eEntityStatus status = STATUS_SIMPLE;
+        const auto    initial = local.ReadReferencedPedEntityStatus(token, status);
+        late = nullptr;
+        Check(initial == ClockResult::Ok && status == STATUS_PLAYER && probe.calls, "observe the final native status check");
+        const auto calls = probe.calls;
+        auto&      raw = *reinterpret_cast<unsigned char*>(ped + Metadata::TypeOffset);
+        for (const bool after : {false, true})
+        {
+            probe.calls = 0;
+            probe.trigger = calls + (after ? 1u : 0u);
+            probe.field = ped + Metadata::TypeOffset;
+            probe.size = 1;
+            probe.bytes[0] = (STATUS_SIMPLE << 3) | Metadata::PedType;
+            late = &probe;
+            const auto result = local.WriteReferencedPedEntityStatus(token, STATUS_PHYSICS);
+            late = nullptr;
+            Check(raw == probe.bytes[0], "a concurrent status change is neither overwritten nor rolled back");
+            if (after)
+                Check(result == ClockResult::WriteFailure && probe.stops == 1 && probe.stopped == result,
+                      "a lost status write must stop its owner after entry");
+            else
+                Check(result == ClockResult::OwnerConflict && !probe.stops, "a status change before entry must not stop the owner");
+            raw = Metadata::PedType;
+        }
+    }
+
     void CheckStateBookends(const NativePedReferenceToken& token, std::uintptr_t ped)
     {
         struct Local final : NativePlayerStateOwner
@@ -302,9 +350,11 @@ namespace PlayerMoveAnimSetterOwnerFixture
             code(NativePlayerStateProfile::Code);
             code(NativePlayerStateProfile::StaticCode);
             code(NativePlayerStateProfile::ContactCode);
+            code(NativePedMetadataProfile::Code);
             code(NativePlayerVehicleProfile::Code);
             code(NativePedRotationProfile::Code);
             code(NativePlayerStateProfile::TargetRotationCode);
+            code(NativePlayerStateProfile::RotationSpeedCode);
             writes.Global(NativePedRotationProfile::ScriptRadiansScaleRva, NativePedRotationProfile::ScriptRadiansScaleBits, PAGE_READONLY);
             writes.Global(NativePlayerStateProfile::HalfPiRva, NativePlayerStateProfile::HalfPiBits, PAGE_READONLY);
             writes.Global(NativePlayerStateProfile::PiRva, NativePlayerStateProfile::PiBits, PAGE_READONLY);
@@ -464,6 +514,84 @@ namespace PlayerMoveAnimSetterOwnerFixture
                       Store(ped + 0x5fc, std::uint32_t{1});
                   });
             std::printf("Production local player ped and movement state checks completed\n");
+            eEntityStatus observedStatus = STATUS_SIMPLE;
+            Check(runtime.access.ReadReferencedPedEntityStatus(fixedToken, observedStatus) != ClockResult::Ok && observedStatus == STATUS_SIMPLE &&
+                      runtime.access.WriteReferencedPedEntityStatus(fixedToken, STATUS_PHYSICS) != ClockResult::Ok,
+                  "the producer thread cannot borrow a registered player's entity status");
+            pulse("local-player-entity-status",
+                  [&](NativeGameTimingAccess& access)
+                  {
+                      namespace Metadata = NativePedMetadataProfile;
+                      auto*      status = dynamic_cast<NativePlayerEntityStatusAccess*>(&access);
+                      auto&      raw = pool.objects[Metadata::TypeOffset];
+                      const auto before = pool.objects[Metadata::TypeOffset - 1], after = pool.objects[Metadata::TypeOffset + 1];
+                      Check(status && status->ReadReferencedPedEntityStatus(fixedToken, observedStatus) == ClockResult::Ok && observedStatus == STATUS_PLAYER,
+                            "the selected actor exposes the actual status bits");
+                      CheckStatusBookends(fixedToken, ped);
+                      for (const auto next : {STATUS_PHYSICS, STATUS_PLAYER_DISABLED, STATUS_SIMPLE_TRAILER, STATUS_PLAYER})
+                      {
+                          Check(status->WriteReferencedPedEntityStatus(fixedToken, next) == ClockResult::Ok && raw == ((next << 3) | Metadata::PedType) &&
+                                    pool.objects[Metadata::TypeOffset - 1] == before && pool.objects[Metadata::TypeOffset + 1] == after &&
+                                    status->ReadReferencedPedEntityStatus(fixedToken, observedStatus) == ClockResult::Ok && observedStatus == next,
+                                "only the upper five status bits may change");
+                      }
+                      Check(status->WriteReferencedPedEntityStatus(fixedToken, static_cast<eEntityStatus>(14)) == ClockResult::InvalidArgument &&
+                                raw == Metadata::PedType,
+                            "an unknown status cannot enter the native owner");
+                      auto stale = fixedToken;
+                      ++stale.version;
+                      Check(status->WriteReferencedPedEntityStatus(stale, STATUS_SIMPLE) != ClockResult::Ok && raw == Metadata::PedType,
+                            "a stale token cannot change entity status");
+                      {
+                          NativePedPoseMutation placement;
+                          Check(placement && status->ReadReferencedPedEntityStatus(fixedToken, observedStatus) == ClockResult::Busy &&
+                                    status->WriteReferencedPedEntityStatus(fixedToken, STATUS_PHYSICS) == ClockResult::Busy,
+                                "status cannot overlap placement or teleport");
+                      }
+                      publish(1);
+                      Check(status->WriteReferencedPedEntityStatus(fixedToken, STATUS_SIMPLE) != ClockResult::Ok && raw == Metadata::PedType,
+                            "an occupied but deselected actor cannot receive the status");
+                      publish(0);
+                      // Losing the reference relation unpublishes this token even
+                      // after its image bytes or entity type have been restored.
+                      const auto renew = [&]
+                      {
+                          const auto expired = fixedToken;
+                          Check(access.ReleasePedReference(expired) == ClockResult::Ok && access.AcquirePedReference(1, fixedToken) == ClockResult::Ok &&
+                                    status->WriteReferencedPedEntityStatus(expired, STATUS_SIMPLE) != ClockResult::Ok && raw == Metadata::PedType,
+                                "retire the invalidated borrow and acquire a fresh token without reviving the old one");
+                      };
+                      for (const auto& pin : Metadata::Code)
+                      {
+                          Check(status->ReadReferencedPedEntityStatus(fixedToken, observedStatus) == ClockResult::Ok && observedStatus == STATUS_PLAYER,
+                                "each metadata pin is tested with a live registration");
+                          const auto changed = static_cast<unsigned char>(pin.bytes[0] ^ 1);
+                          apply(pin.rva, &changed, 1, PAGE_EXECUTE_READ);
+                          Check(status->WriteReferencedPedEntityStatus(fixedToken, STATUS_PHYSICS) != ClockResult::Ok && raw == Metadata::PedType,
+                                "a shifted metadata consumer cannot authorize the status write");
+                          apply(pin.rva, pin.bytes, pin.size, PAGE_EXECUTE_READ);
+                          if (pin.bytes == Metadata::NativeEntityTypeMaskConsumer.data() || pin.bytes == Metadata::PlayerInheritsCommonPedMetadata.data())
+                              renew();  // Shared with the register and pool profiles.
+                      }
+                      raw = 0xfb;
+                      Check(status->ReadReferencedPedEntityStatus(fixedToken, observedStatus) == ClockResult::ReadFailure && observedStatus == STATUS_PLAYER &&
+                                status->WriteReferencedPedEntityStatus(fixedToken, STATUS_SIMPLE) == ClockResult::ReadFailure && raw == 0xfb,
+                            "an unknown stored status is never exposed or silently repaired");
+                      raw = ENTITY_TYPE_VEHICLE;
+                      Check(status->WriteReferencedPedEntityStatus(fixedToken, STATUS_SIMPLE) != ClockResult::Ok && raw == ENTITY_TYPE_VEHICLE,
+                            "status writes may not convert a foreign entity into a ped");
+                      raw = Metadata::PedType;
+                      Check(status->WriteReferencedPedEntityStatus(fixedToken, STATUS_SIMPLE) == ClockResult::NotInitialized && raw == Metadata::PedType,
+                            "restoring the entity type alone cannot republish a withdrawn reference");
+                      renew();
+                      Check(status->WriteReferencedPedEntityStatus(fixedToken, STATUS_PLAYER) == ClockResult::Ok && !runtime.stopping.load(),
+                            "pre-entry refusals leave current status and its native owner available");
+                  });
+            std::puts("Production local player entity status checks completed");
+            bool waiting = true;
+            Check(runtime.access.ReadPlayerCollisionWait(fixedToken, waiting) != ClockResult::Ok && waiting &&
+                      runtime.access.WritePlayerCollisionWait(fixedToken, false) != ClockResult::Ok,
+                  "the producer thread cannot borrow collision state through the retained reference");
             pulse("local-player-static",
                   [&](NativeGameTimingAccess& access)
                   {
@@ -482,27 +610,50 @@ namespace PlayerMoveAnimSetterOwnerFixture
                       Check(states->WritePlayerStatic(fixedToken, true) == ClockResult::Ok && flags() == 0x80040005 &&
                                 states->ReadPlayerStatic(fixedToken, value) == ClockResult::Ok && value,
                             "only the static bit changes when the registered player becomes static");
+                      Check(states->ReadPlayerCollisionWait(fixedToken, waiting) == ClockResult::Ok && waiting &&
+                                states->WritePlayerCollisionWait(fixedToken, false) == ClockResult::Ok && flags() == 0x80000005 &&
+                                states->ReadPlayerCollisionWait(fixedToken, waiting) == ClockResult::Ok && !waiting,
+                            "releasing the script hold preserves a separately static player and unrelated flags");
+                      Check(states->WritePlayerCollisionWait(fixedToken, true) == ClockResult::Ok &&
+                                states->WritePlayerCollisionWait(fixedToken, true) == ClockResult::Ok && flags() == 0x80040005,
+                            "repeated collision waits leave the same native state");
                       {
                           NativePedPoseMutation placement;
                           Check(placement && states->ReadPlayerStatic(fixedToken, value) == ClockResult::Busy && value &&
                                     states->WritePlayerStatic(fixedToken, false) == ClockResult::Busy,
                                 "teleport's temporary static bit is neither exposed nor changed");
+                          Check(states->ReadPlayerCollisionWait(fixedToken, waiting) == ClockResult::Busy && !waiting &&
+                                    states->WritePlayerCollisionWait(fixedToken, false) == ClockResult::Busy,
+                                "a nested placement cannot publish or change the player's collision hold");
                       }
                       auto stale = fixedToken;
                       ++stale.version;
                       Check(states->WritePlayerStatic(stale, false) != ClockResult::Ok && flags() == 0x80040005, "stale player cannot clear the bit");
+                      Check(states->ReadPlayerCollisionWait(stale, waiting) != ClockResult::Ok && !waiting &&
+                                states->WritePlayerCollisionWait(stale, false) != ClockResult::Ok && flags() == 0x80040005,
+                            "an expired registration cannot publish or clear collision wait");
+                      publish(1);
+                      Check(states->WritePlayerCollisionWait(fixedToken, false) != ClockResult::Ok && flags() == 0x80040005,
+                            "a retained player cannot release a hold after another player becomes current");
+                      publish(0);
                       for (const auto& pin : NativePlayerStateProfile::StaticCode)
                       {
                           const auto changed = static_cast<unsigned char>(pin.bytes[0] ^ 1);
                           apply(pin.rva, &changed, 1, PAGE_EXECUTE_READ);
                           Check(states->WritePlayerStatic(fixedToken, false) == ClockResult::BindingChanged && flags() == 0x80040005,
                                 "drift in placement, rebuild, enrollment or collision dispatch blocks the write");
+                          Check(states->WritePlayerCollisionWait(fixedToken, false) == ClockResult::BindingChanged && flags() == 0x80040005,
+                                "an unrecognised static-state consumer blocks changes to collision wait");
                           apply(pin.rva, pin.bytes, pin.size, PAGE_EXECUTE_READ);
                       }
                       Check(states->WritePlayerStatic(fixedToken, false) == ClockResult::Ok && flags() == 0x80040001,
                             "clearing static preserves collision, script-created hold and the high bit");
+                      Check(states->WritePlayerCollisionWait(fixedToken, false) == ClockResult::Ok && flags() == 0x80000001 &&
+                                states->WritePlayerCollisionWait(fixedToken, true) == ClockResult::Ok && flags() == 0x80040001,
+                            "the collision hold can be released and restored on a non-static player");
                       Store(ped + 0x30, previous);
                   });
+            std::puts("Production local player collision wait checks completed");
             std::printf("Production local player static flag checks completed\n");
             pulse("local-player-contact",
                   [&](NativeGameTimingAccess& access)
@@ -599,6 +750,57 @@ namespace PlayerMoveAnimSetterOwnerFixture
                       std::memcpy(pool.objects + 0x784, before.data(), sizeof(before));
                   });
             std::printf("Production local player target rotation checks completed\n");
+            pulse("local-player-rotation-speed",
+                  [&](NativeGameTimingAccess& access)
+                  {
+                      auto*      states = dynamic_cast<NativePlayerStateAccess*>(&access);
+                      const auto rotation = [&]
+                      {
+                          std::array<float, 4> raw{};
+                          std::memcpy(raw.data(), pool.objects + 0x784, sizeof(raw));
+                          return raw;
+                      };
+                      const auto                 original = rotation();
+                      const std::array<float, 4> start{1.25f, -2.5f, 15.f, 0.125f};
+                      std::memcpy(pool.objects + 0x784, start.data(), sizeof(start));
+                      float speed = -1.f;
+                      Check(states && states->ReadPlayerRotationSpeed(fixedToken, speed) == ClockResult::Ok && speed == start[2],
+                            "the heading change rate is independent of both headings and the movement scalar");
+                      auto expected = start;
+                      expected[2] = 7.5f;
+                      Check(states->WritePlayerRotationSpeed(fixedToken, 7.5f) == ClockResult::Ok && rotation() == expected &&
+                                states->ReadPlayerRotationSpeed(fixedToken, speed) == ClockResult::Ok && speed == 7.5f &&
+                                states->WritePlayerRotationSpeed(fixedToken, 7.5f) == ClockResult::Ok,
+                            "the initial-state rate is confirmed without snapping heading or changing movement");
+                      auto stale = fixedToken;
+                      ++stale.version;
+                      speed = -1.f;
+                      Check(states->ReadPlayerRotationSpeed(stale, speed) != ClockResult::Ok && speed == -1.f &&
+                                states->WritePlayerRotationSpeed(stale, 0.f) != ClockResult::Ok && rotation() == expected,
+                            "the previous registration cannot reset the new player's rotation speed");
+                      {
+                          NativePedPoseMutation placement;
+                          Check(placement && states->ReadPlayerRotationSpeed(fixedToken, speed) == ClockResult::Busy && speed == -1.f &&
+                                    states->WritePlayerRotationSpeed(fixedToken, 0.f) == ClockResult::Busy,
+                                "the turn rate remains private during a placement callback");
+                      }
+                      Check(states->WritePlayerRotationSpeed(fixedToken, std::numeric_limits<float>::infinity()) == ClockResult::InvalidArgument &&
+                                rotation() == expected,
+                            "non-finite rate cannot be stored");
+                      for (const auto& pin : NativePlayerStateProfile::RotationSpeedCode)
+                      {
+                          const auto changed = static_cast<unsigned char>(pin.bytes[0] ^ 1);
+                          apply(pin.rva, &changed, 1, PAGE_EXECUTE_READ);
+                          Check(states->ReadPlayerRotationSpeed(fixedToken, speed) == ClockResult::BindingChanged && speed == -1.f &&
+                                    states->WritePlayerRotationSpeed(fixedToken, 0.f) == ClockResult::BindingChanged && rotation() == expected,
+                                "constructor, model and movement producers must agree before reading or writing a turn rate");
+                          apply(pin.rva, pin.bytes, pin.size, PAGE_EXECUTE_READ);
+                      }
+                      Check(states->ReadPlayerRotationSpeed(fixedToken, speed) == ClockResult::Ok && speed == 7.5f && !runtime.stopping.load(),
+                            "pre-entry failures leave the original turn-rate owner available");
+                      std::memcpy(pool.objects + 0x784, original.data(), sizeof(original));
+                  });
+            std::puts("Production local player rotation speed checks completed");
             pulse("local-player-vehicle", [&](NativeGameTimingAccess& access) { CheckPlayerVehicle(access, fixedToken, ped, apply); });
             pulse("local-player-moving-list", [&](NativeGameTimingAccess& access) { CheckMovingList(access, fixedToken, ped); });
             std::printf("Production local player moving list admission and allocation checks completed\n");

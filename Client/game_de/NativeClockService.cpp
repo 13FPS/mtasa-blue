@@ -10,6 +10,7 @@
 #include "NativeClockMemory.h"
 #include "NativePresentTransitionGate.h"
 #include "NativeGameTimingAccess.h"
+#include "NativePedEntityAccess.h"
 #include "NativePreparedGameBorrow.h"
 #include "NativeGameStateMemory.h"
 #include "NativeCheatFlagAccess.h"
@@ -237,6 +238,7 @@ namespace mta::game_de
 
         class NativeAccess final : public NativeClockAccess,
                                    public NativeGameTimingAccess,
+                                   public NativePedEntityAccess,
                                    public NativeAnimationSequenceStorageAccess,
                                    public NativeAnimationSequenceAccess,
                                    public NativeAnimationHierarchyAccess,
@@ -5130,12 +5132,26 @@ namespace mta::game_de
             return result;
         }
 
+        void DispatchSessionFrame(NativeGameTimingAccess& owner, void* context) noexcept
+        {
+            static_cast<GameSessionFrameSink*>(context)->OnSessionFrame(owner, runtime.clock, runtime.generation.load());
+        }
+
         bool RestorePedReferences() noexcept
         {
             if (!runtime.pedReferences.IsRetained())
                 return true;
             if (CheckPedReferenceRecoveryOwner() != ClockResult::Ok)
                 return false;
+            if (runtime.timingHandler == &DispatchSessionFrame)
+            {
+                if (!static_cast<GameSessionFrameSink*>(runtime.timingContext)->OnSessionStopping(runtime.generation.load()))
+                    return false;
+                if (!runtime.pedReferences.IsRetained())
+                    return true;
+                if (CheckPedReferenceRecoveryOwner() != ClockResult::Ok)
+                    return false;
+            }
             // Withdrawal is CPU-only and precedes every native cell cleanup,
             // including stopped-generation bulk retirement.
             if (runtime.playerMoveAnimHookGeneration.load() && runtime.playerMoveAnimHooks.WithdrawAll() != ClockResult::Ok)
@@ -11547,9 +11563,7 @@ namespace mta::game_de
     {
         // Use the ordinary timing gate after the original frame. The startup
         // writer is never admitted through this route, even while waiting.
-        return BeginOwner(
-            request, state, true, [](NativeGameTimingAccess& owner, void* context) noexcept
-            { static_cast<GameSessionFrameSink*>(context)->OnSessionFrame(owner, runtime.clock, runtime.generation.load()); }, &sink, true);
+        return BeginOwner(request, state, true, &DispatchSessionFrame, &sink, true);
     }
 
     bool NativeClockService::BeginApplicationFrames(const ClockServiceRequestV1& request, ClockServiceStateV1& state, ApplicationFrameHandler handler,
@@ -11942,6 +11956,12 @@ namespace mta::game_de
         ReadState(finalState);
         hasFinalState = true;
         return clean && ReleaseAdmission(generation);
+    }
+
+    bool NativeClockService::IsSessionActive(std::uint64_t expected) const noexcept
+    {
+        return expected && expected == generation && expected == runtime.generation.load() && runtime.producerThread == GetCurrentThreadId() &&
+               runtime.active.load() && !runtime.stopping.load() && runtime.timingHandler == &DispatchSessionFrame && Fresh();
     }
 
     bool NativeClockService::IsRetained() const noexcept

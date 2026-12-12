@@ -24,6 +24,7 @@ class CPlayerPed;
 namespace mta::game_de
 {
     class CPedVitalsDE;
+    class NativePedEntityAccess;
     class NativeGameTimingAccess;
     template <class ConcretePed>
     class CPedBorrowedFactoryDE;
@@ -134,6 +135,7 @@ namespace mta::game_de
         // an owned wrapper while any mutable canonical row still names it.
         template <class ConcretePed>
         friend class CPedBorrowedFactoryDE;
+        friend class NativePedEntityAccess;
         bool HasExactBorrowedPedBinding(const CPedVitalsDE&, const NativePedReferenceToken&) const noexcept;
         bool HasBorrowedPedLink(const CPed&) const noexcept;
         struct Control
@@ -154,6 +156,7 @@ namespace mta::game_de
         static bool                                  Same(const NativePedPoolReader::Value&, const NativePedPoolReader::Value&) noexcept;
         bool                                         Matches(std::size_t) const noexcept;
         NativeGameTimingAccess&                      pedRegistryOwner;
+        NativePedEntityAccess*                       entityOwner = nullptr;
         std::array<SClientEntity<CPed>, PedCapacity> pedLinks{};
         std::array<Control, PedCapacity>             pedControls{};
         unsigned long                                pedRegistrationCount = 0;

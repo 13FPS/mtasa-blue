@@ -2,7 +2,7 @@
         // controlled fixture. Production owners still resolve a native token
         // and perform the real callbacks and readback themselves.
         CMatrix                 motionMatrix{};
-        CVector                 motionPosition{}, motionLinear{}, motionAngular{}, motionCollisionVelocity{}, motionCollisionPosition{};
+        CVector                 motionLinear{}, motionAngular{}, motionCollisionVelocity{}, motionCollisionPosition{};
         CVector                 motionEuler{0.25f, -0.5f, 1.0f};
         eEntityStatus           motionEntityStatus = STATUS_PLAYER;
         float                   motionBuoyancy = 4.5f, motionDamageImpulse = 9.25f, motionLighting = 0.75f;

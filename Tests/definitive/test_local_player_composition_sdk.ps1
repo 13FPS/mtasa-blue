@@ -151,7 +151,7 @@ try {
             $record['normalAdapter']=[ordered]@{path=$module;sha256=(Sha $copy);importLibrary=$import;importSha256=(Sha $import)}
             $compileFlags=@('/DMTA_TEST_LOCAL_PLAYER_ADAPTER')
             $importLibraries=@($import)
-            $expectedChecks+=20
+            $expectedChecks+=25
         }
         $arguments=$compileFlags+@('/nologo','/MP4','/std:c++17','/EHsc','/W4','/WX','/O2','/MD','/DWIN32','/DNOMINMAX','/DWIN32_LEAN_AND_MEAN',
             ('/I'+(Join-Path $taskRoot 'Shared/sdk')),('/I'+(Join-Path $taskRoot 'Client/sdk')),('/I'+$scratchRoot),

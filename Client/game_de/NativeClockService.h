@@ -23,6 +23,9 @@ namespace mta::game_de
     {
     public:
         virtual void OnSessionFrame(NativeGameTimingAccess&, CClockDE&, std::uint64_t) noexcept = 0;
+        // Native reference withdrawal must run on the last admitted engine
+        // callback before the clock controller sweeps its retained cells.
+        virtual bool OnSessionStopping(std::uint64_t) noexcept { return true; }
 
     protected:
         ~GameSessionFrameSink() = default;
@@ -97,6 +100,7 @@ namespace mta::game_de
         bool End(std::uint64_t generation) noexcept;
         bool End() noexcept;
         bool IsRetained() const noexcept;
+        bool IsSessionActive(std::uint64_t expected) const noexcept;
 
         static bool ValidateRequest(const ClockServiceRequestV1& request) noexcept;
         static bool ValidateCommand(const ClockCommandV1& command) noexcept;

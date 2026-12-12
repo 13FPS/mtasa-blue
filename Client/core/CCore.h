@@ -24,6 +24,7 @@ class CSettings;
 #include "CModuleLoader.h"
 #ifdef MTA_WITH_DEFINITIVE_ADAPTER
     #include "CGameAdapterModule.h"
+    #include "CGameAdapterPublication.h"
 #endif
 #if defined(_WIN64) && defined(MTA_WITH_DEFINITIVE_ADAPTER)
     #include "DefinitiveFrontend.h"
@@ -401,6 +402,9 @@ private:
     void ApplyCoreInitSettings();
 
 private:
+#ifdef MTA_WITH_DEFINITIVE_ADAPTER
+    bool TryPublishAdapterGameInterface();
+#endif
     // Core devices.
     CXML*               m_pXML = nullptr;
     CLocalGUI*          m_pLocalGUI;
@@ -433,7 +437,9 @@ private:
 
     // Module loader objects.
 #ifdef MTA_WITH_DEFINITIVE_ADAPTER
-    CGameAdapterModule m_DefinitiveAdapter;
+    CGameAdapterModule             m_DefinitiveAdapter;
+    CGameAdapterPublication<CGame> m_gameAdapterPublication;
+    const DWORD                    m_gameAdapterOwnerThread = GetCurrentThreadId();
 #endif
     CModuleLoader m_GameModule;
     CModuleLoader m_MultiplayerModule;

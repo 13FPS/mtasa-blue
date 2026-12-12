@@ -84,7 +84,7 @@ namespace mta::game_de
         if (!!wrapper == !!native)
             throw std::runtime_error("DE world requires one entity identity");
         NativeWorldObservation observation{};
-        Check(Owner<NativeWorldEntityAccess>().ObserveWorldEntity(generation, wrapper, native, observation), "observe world entity");
+        Check(Owner<NativeWorldIdentityAccess>().ObserveWorldEntity(generation, wrapper, native, observation), "observe world entity");
         const auto& entity = observation.entity;
         if (!entity.native || entity.generation != generation || !entity.version || (wrapper && wrapper != entity.wrapper) ||
             (native && native != entity.native))

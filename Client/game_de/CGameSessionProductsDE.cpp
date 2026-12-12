@@ -41,6 +41,14 @@ namespace mta::game_de
         camera.CloseCamPublication();
     }
 
+    ClockResult CGameSessionProductsDE::RetireOnProducer() noexcept
+    {
+        const auto result = DrainOnProducer();
+        if (result == ClockResult::Ok)
+            session.Retire();
+        return result;
+    }
+
     ClockResult CGameSessionProductsDE::DrainOnProducer() noexcept
     {
         const auto status = retained.CheckProducerDrain();

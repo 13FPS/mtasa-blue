@@ -54,6 +54,7 @@ namespace spawn_fixture
 namespace
 {
     using namespace mta::game_de;
+#include "LocalPlayerOwnerFixtures.inl"
     using Player = local_player_composition_fixture::Player;
     unsigned checks = 0;
     void     Check(bool value, const char* reason)
@@ -117,9 +118,10 @@ namespace
             return std::make_unique<AnimationAssociation>();
         }
     };
-    struct Owner : NativeGameTimingAccess
+    struct Owner : NativeGameTimingAccess, NativePedEntityAccess
     {
         NativePedReferenceToken       token{19, 77, 37}, observed;
+        CVector                       motionPosition{};
         NativePedPoolReader::Value    value;
         std::array<unsigned char, 64> nativeBytes{};
         ClockResult                   status = ClockResult::Ok;
@@ -980,209 +982,8 @@ namespace
         return false;
     }
 
-    // Keep engine state separate from the SDK wrapper. A successful return
-    // from a writer need not mean the requested state was actually installed.
-    struct SpawnOwner final : Owner, NativePlayerSpawnAccess, NativePlayerInteractionAccess, NativePlayerMotionAccess, NativePlayerPoseAccess
-    {
-#include "PlayerInteractionOwner.inl"
-#include "PlayerMotionOwner.inl"
-#include "PlayerPoseOwner.inl"
-        std::array<bool, 9>   flags{};
-        PlayerFootprints      footprints{};
-        float                 target{}, speed{}, mass{};
-        bool                  stay = true, ignore = false, female = false, cut = false, pedModel = true;
-        std::uintptr_t        allocation = 99, modelRender = 101;
-        std::uint64_t         serial = 1;
-        std::uintptr_t        targetAddress{}, contactAddress{};
-        PedMoveState::Enum    moveState = PedMoveState::PEDMOVE_STILL;
-        PedState::Enum        pedState = PedState::PED_IDLE;
-        bool                  changeTarget{};
-        unsigned              targetWrites{}, contactReads{}, moveStateReads{}, pedStateReads{}, pedStateWrites{}, massReads{};
-        std::uint32_t         skinType = 5, requestedModel{};
-        unsigned              writes{}, installs{}, resurrections{}, goggles{};
-        CVector               position{};
-        std::string           order;
-        std::function<void()> onReset, onSkinType, onInstall, onResurrect, onContactRead;
-        ClockResult           effect = ClockResult::Ok;
-
-        ClockResult Admit(const NativePedReferenceToken& selected) const noexcept { return Same(selected, token) ? effect : ClockResult::OwnerConflict; }
-        ClockResult ReadPlayerFlag(const NativePedReferenceToken& selected, PlayerFlag flag, bool& result) noexcept override
-        {
-            result = flags[static_cast<unsigned>(flag)];
-            return Admit(selected);
-        }
-        ClockResult WritePlayerFlag(const NativePedReferenceToken& selected, PlayerFlag flag, bool state) noexcept override
-        {
-            ++writes;
-            order += 'F';
-            if (!ignore && Admit(selected) == ClockResult::Ok)
-                flags[static_cast<unsigned>(flag)] = state;
-            return Admit(selected);
-        }
-        ClockResult ReadPlayerContact(const NativePedReferenceToken& selected, std::uintptr_t& address) noexcept override
-        {
-            ++contactReads;
-            address = contactAddress;
-            if (onContactRead)
-            {
-                auto callback = std::move(onContactRead);
-                callback();
-            }
-            return Admit(selected);
-        }
-        ClockResult ReadPlayerMoveState(const NativePedReferenceToken& selected, PedMoveState::Enum& state) noexcept override
-        {
-            ++moveStateReads;
-            state = moveState;
-            return Admit(selected);
-        }
-        ClockResult ReadPlayerPedState(const NativePedReferenceToken& selected, PedState::Enum& state) noexcept override
-        {
-            ++pedStateReads;
-            state = pedState;
-            return Admit(selected);
-        }
-        ClockResult WritePlayerPedState(const NativePedReferenceToken& selected, PedState::Enum state) noexcept override
-        {
-            ++pedStateWrites;
-            if (!ignore && Admit(selected) == ClockResult::Ok)
-                pedState = state;
-            return Admit(selected);
-        }
-        ClockResult ReadPedPhysicalScalar(const NativePedReferenceToken& selected, NativePedPhysicalScalarField field, float& output) noexcept override
-        {
-            ++massReads;
-            if (field != NativePedPhysicalScalarField::Mass)
-                return ClockResult::InvalidArgument;
-            output = mass;
-            return Admit(selected);
-        }
-        ClockResult ReadPlayerTargetRotation(const NativePedReferenceToken& selected, float& result) noexcept override
-        {
-            result = target;
-            return Admit(selected);
-        }
-        ClockResult WritePlayerTargetRotation(const NativePedReferenceToken& selected, float state) noexcept override
-        {
-            if (!ignore)
-                target = state;
-            return Admit(selected);
-        }
-        ClockResult ReadPlayerTarget(const NativePedReferenceToken& selected, std::uintptr_t& address) noexcept override
-        {
-            address = targetAddress;
-            if (changeTarget)
-                targetAddress = 0;
-            return Admit(selected);
-        }
-        ClockResult WritePlayerTarget(const NativePedReferenceToken& selected, const NativePedReferenceToken* wanted) noexcept override
-        {
-            ++targetWrites;
-            if (wanted && !Same(*wanted, token))
-                return ClockResult::OwnerConflict;
-            if (!ignore)
-                targetAddress = wanted ? value.nativePed : 0;
-            return Admit(selected);
-        }
-        ClockResult ReadPlayerFootprints(const NativePedReferenceToken& selected, PlayerFootprints& result) noexcept override
-        {
-            result = footprints;
-            return Admit(selected);
-        }
-        ClockResult WritePlayerFootprints(const NativePedReferenceToken& selected, PlayerFootprints state) noexcept override
-        {
-            if (!ignore)
-                footprints = state;
-            return Admit(selected);
-        }
-        ClockResult ResetPlayerTasks(const NativePedReferenceToken& selected) noexcept override
-        {
-            order += 'T';
-            if (onReset)
-                onReset();
-            return Admit(selected);
-        }
-        ClockResult ReadPlayerRotationSpeed(const NativePedReferenceToken& selected, float& state) noexcept override
-        {
-            state = speed;
-            return Admit(selected);
-        }
-        ClockResult WritePlayerRotationSpeed(const NativePedReferenceToken& selected, float state) noexcept override
-        {
-            order += 'R';
-            if (!ignore)
-                speed = state;
-            return Admit(selected);
-        }
-        ClockResult ReadPedStayInSamePlace(const NativePedReferenceToken& selected, bool& state) noexcept override
-        {
-            state = stay;
-            return Admit(selected);
-        }
-        ClockResult SetPedStayInSamePlace(const NativePedReferenceToken& selected, bool state) noexcept override
-        {
-            order += 'S';
-            if (!ignore)
-                stay = state;
-            return Admit(selected);
-        }
-        ClockResult ReadModelInterface(std::uint32_t model, std::uintptr_t& result) noexcept override
-        {
-            requestedModel = model;
-            result = allocation;
-            return status;
-        }
-        ClockResult ReadModelType(std::uint32_t model, NativeModelTypeObservation& result) noexcept override
-        {
-            result.hasModel = true;
-            result.nativeType = pedModel ? static_cast<unsigned char>(eModelInfoType::PED) : 0;
-            return model == requestedModel ? status : ClockResult::InvalidArgument;
-        }
-        ClockResult ReadModelRender(std::uint32_t model, std::uintptr_t& result) noexcept override
-        {
-            result = modelRender;
-            return model == requestedModel ? status : ClockResult::InvalidArgument;
-        }
-        ClockResult ReadPlayerSkinType(std::uint32_t model, NativeModelAllocationIdentity& identity, std::uint32_t& result) noexcept override
-        {
-            if (model != requestedModel)
-                return ClockResult::BindingChanged;
-            identity = {token.ownerGeneration, serial, allocation};
-            result = skinType;
-            if (onSkinType)
-                onSkinType();
-            return status;
-        }
-        ClockResult ReplacePlayerSkin(const NativePedReferenceToken& selected, std::uint32_t model, const NativeModelAllocationIdentity& expected,
-                                      bool voice) noexcept override
-        {
-            ++installs;
-            if (!SameModelAllocation(expected, {token.ownerGeneration, serial, allocation}) || model != requestedModel)
-                return ClockResult::BindingChanged;
-            if (!ignore && Admit(selected) == ClockResult::Ok)
-            {
-                female = voice;
-                modelIndex = static_cast<std::uint16_t>(model);
-            }
-            if (onInstall)
-                onInstall();
-            return Admit(selected);
-        }
-        ClockResult ResurrectPlayer(const NativePedReferenceToken& selected, const CVector& requested, bool cameraCut) noexcept override
-        {
-            ++resurrections;
-            if (onResurrect)
-                onResurrect();
-            position = requested;
-            cut = cameraCut;
-            return Admit(selected);
-        }
-        ClockResult RemovePlayerGogglesModel(const NativePedReferenceToken& selected) noexcept override
-        {
-            ++goggles;
-            return Admit(selected);
-        }
-    };
+    // Share the controlled player service callbacks with the integrated owner fixture.
+    using SpawnOwner = local_player_owner_fixture::PlayerServicesAccess<Owner>;
 
 #ifdef MTA_TEST_LOCAL_PLAYER_ADAPTER
     void CheckAdapterPlayerRegistration()
@@ -1355,6 +1156,36 @@ namespace
         auto* row = pools.GetLocalPlayerRow();
         client.m_pPlayerPed = row ? dynamic_cast<CPlayerPed*>(row->pEntity) : nullptr;
         Check(client.m_pPlayerPed && row->pClientEntity == &client, "spawn received an unrelated SDK actor");
+#if defined(MTA_TEST_LOCAL_PLAYER_ADAPTER)
+        const auto             generation = owner.token.ownerGeneration;
+        auto* const            entity = static_cast<CEntity*>(row->pEntity);
+        auto* const            physical = static_cast<CPhysical*>(row->pEntity);
+        auto* const            native = reinterpret_cast<CEntitySAInterface*>(owner.value.nativePed);
+        NativeWorldObservation world{}, byAddress{};
+        NativeWorldEntity      found{};
+        Check(owner.ObserveWorldEntity(generation, entity, nullptr, world) == ClockResult::Ok &&
+                  owner.ObserveWorldEntity(generation, nullptr, native, byAddress) == ClockResult::Ok &&
+                  owner.ObservePhysicalEntity(generation, physical, found) == ClockResult::Ok && world.entity == found && byAddress.entity == found &&
+                  found.version && found.generation == generation && found.slot == owner.value.slot && found.wrapper == entity && found.native == native &&
+                  world.membership == NativeWorldMembership::Unknown,
+              "world and audio did not resolve the same registered Deathmatch player");
+        const auto snapshot = found;
+        Check(owner.ObservePhysicalEntity(generation + 1, physical, found) == ClockResult::OwnerConflict &&
+                  owner.ObserveWorldEntity(generation, entity, native, world) == ClockResult::InvalidArgument &&
+                  owner.ObservePhysicalEntity(generation, reinterpret_cast<CPhysical*>(1), found) == ClockResult::NotInitialized &&
+                  owner.ObserveWorldEntity(generation, reinterpret_cast<CEntity*>(1), nullptr, world) == ClockResult::NotInitialized && found == snapshot &&
+                  world.entity == snapshot,
+              "foreign or ambiguous keys replaced a confirmed actor");
+        auto* const registered = row->pEntity;
+        row->pEntity = reinterpret_cast<CPed*>(1);
+        Check(owner.ObservePhysicalEntity(generation, physical, found) == ClockResult::BindingChanged && found == snapshot,
+              "a corrupt SDK row became a physical lookup key");
+        row->pEntity = registered;
+        owner.status = ClockResult::WrongThread;
+        Check(owner.ObserveWorldEntity(generation, nullptr, native, world) == ClockResult::WrongThread && world.entity == snapshot,
+              "entity resolution ignored the native callback thread");
+        owner.status = ClockResult::Ok;
+#endif
 
         packet::CPacketHandler handler;
         auto&                  events = packet::scenario;
@@ -1442,6 +1273,10 @@ namespace
               "a replacement claim inherited the packet after spawn");
         pools.InvalidateLocalPlayerClientEntity();
         Check(factory.Retire() == ClockResult::Ok && owner.releases == 1 && !pools.GetPedCount(), "packet fixture leaked the registered player");
+#if defined(MTA_TEST_LOCAL_PLAYER_ADAPTER)
+        Check(owner.ObserveWorldEntity(generation, nullptr, native, world) == ClockResult::NotInitialized && world.entity == snapshot,
+              "the retired native address still selected a wrapper");
+#endif
         packet::elementPlayer = packet::playerManager.localPlayer = nullptr;
         packet::g_pClientGame = nullptr;
         std::puts("Deathmatch spawn packet exercised the registered DE player");
@@ -1629,7 +1464,7 @@ namespace
         CVector position(12.f, 3.f, -5.f);
         owner.onResurrect = [&] { position.fX = 0; };
         player->Respawn(&position, false);
-        Check(owner.position.fX == 12.f && owner.position.fY == 3.f && owner.position.fZ == -5.f && !owner.cut && owner.goggles == 1,
+        Check(owner.motionPosition.fX == 12.f && owner.motionPosition.fY == 3.f && owner.motionPosition.fZ == -5.f && !owner.cut && owner.goggles == 1,
               "respawn snapshots borrowed position and honors camera option");
         owner.onResurrect = {};
         player->Respawn(&position, true);

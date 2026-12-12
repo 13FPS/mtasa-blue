@@ -8,6 +8,7 @@
 
 namespace mta::game_de
 {
+    struct NativePresentationPolicyBorrow;
     inline constexpr std::uint32_t SessionPreparationVersionV1 = 1;
     enum class SessionPreparationPhase : std::uint32_t
     {
@@ -64,5 +65,10 @@ namespace mta::game_de
                                                                                    const ClockServiceRequestV1* request, ClockServiceStateV1* output) noexcept;
     extern "C" MTA_SESSION_PREPARATION_EXPORT Status ReadGameSessionPreparationV1(std::uint32_t version, IGameAdapter* adapter, std::uint64_t generation,
                                                                                   SessionPreparationStateV1* output) noexcept;
+    // Only the loaded client route may consume Core's presentation borrow.
+    // Observation-only callers retain the original preparation behavior.
+    extern "C" MTA_SESSION_PREPARATION_EXPORT Status BeginGameClientSessionV1(std::uint32_t version, IGameAdapter* adapter,
+                                                                              const ClockServiceRequestV1* request, ClockServiceStateV1* output,
+                                                                              const NativePresentationPolicyBorrow* presentation) noexcept;
 #undef MTA_SESSION_PREPARATION_EXPORT
 }

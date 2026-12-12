@@ -72,11 +72,18 @@ def main():
 
     if not all(obj.is_file() for obj in objects) or not any(project_objects(command) == expected_paths for command in link_commands):
         parser.error("the normal Game DE link did not include the current object set")
+    # Constructing the real local-player factory also links the adapter's
+    # script-sample reader. Use its normal link dependency from the same build.
+    detours = next((path for command in reversed(link_commands) if project_objects(command) == expected_paths
+                    for path in map(Path, command[1:].split("|")) if path.name.lower() == "detours.lib" and path.is_file()), None)
+    if detours is None:
+        parser.error("the Game DE link trace must identify its Detours library")
     required_objects = {"CGameClientServicesDE.obj", "CGameCameraAudioDE.obj", "CCameraCamsDE.obj", "CCameraTransitionDE.obj",
                         "CGameClientManagersDE.obj", "CGameClientLifecycleDE.obj", "CGameEnvironmentDE.obj",
                         "CGameServiceBindingDE.obj", "CGamePreparedBorrowDE.obj", "CSettingsSessionDE.obj", "CCameraSessionDE.obj",
                         "CAudioSessionDE.obj", "CStreamingSessionDE.obj", "CStreamingDE.obj",
                         "CGameSessionProductsDE.obj", "CGamePreparedSessionDE.obj",
+                        "CLocalPlayerSelectionDE.obj", "CGameLoadedSessionDE.obj", "GameAdapter.obj", "NativeClockService.obj", "CPlayerPedCompositionDE.obj",
                         "CPoolsDE.obj", "CGameDE.obj", "CGameStockPlayerModelsDE.obj", "GameSdkStrings.obj", "CGameObjectGroupResetDE.obj",
                         "CWorldSessionDE.obj", "CWorldGroundDE.obj", "CWorldLineDE.obj", "CWorldAreaDE.obj", "CWorldJetpackHeightDE.obj",
                         "CWorldPropertiesDE.obj", "CWorldRailDE.obj", "CWorldTraceDE.obj", "CAnimSessionDE.obj",
@@ -95,11 +102,17 @@ def main():
                        *(ROOT / "Client/game_de" / f"{stem}.{ext}" for stem in ("CGameDE", "CGameServiceBindingDE", "CGamePreparedBorrowDE",
                            "CGameClientServicesDE", "CGameClientLifecycleDE", "CSettingsSessionDE", "CCameraSessionDE", "CAudioSessionDE",
                            "CStreamingSessionDE", "CStreamingDE") for ext in ("cpp", "h") if stem != "CGameClientLifecycleDE" or ext == "cpp"),
+                       HOST.with_name("LocalPlayerOwnerFixtures.inl"), HOST.with_name("PlayerInteractionOwner.inl"),
+                       HOST.with_name("PlayerMotionOwner.inl"), HOST.with_name("PlayerPoseOwner.inl"),
+                       *(ROOT / "Client/game_de" / name for name in (
+                           "CGameLoadedSessionDE.cpp", "CGameLoadedSessionDE.h", "CGameSessionClientDE.h", "CGamePreparedSessionDE.h",
+                           "CLocalPlayerSelectionDE.cpp", "CLocalPlayerSelectionDE.h", "CLocalPlayerPoolSessionDE.h",
+                           "CLocalPlayerSdkFactoryDE.h", "CPlayerPedCompositionDE.cpp", "NativePedEntityAccess.h", "NativeWorldEntityAccess.h")),
                        ROOT / "Client/game_de/CGameSessionProductsDE.h",
                        ROOT / "Client/game_de/CGameSessionProductsDE.cpp", ROOT / "Client/game_de/NativeClientServiceProviders.h",
                        ROOT / "Client/game_de/CGamePreparedSessionDE.cpp", ROOT / "Client/sdk/game/CGameSessionPreparation.h",
                        *sorted((ROOT / "Client/game_de").glob("Native*SessionAccess.h"))]
-    watched = [*session_sources, HOST, Path(__file__), HOST.with_name("LuaWorldFixture.h"), HOST.with_name("GamePresentationChecks.inl"),
+    watched = [detours, *session_sources, HOST, Path(__file__), HOST.with_name("LuaWorldFixture.h"), HOST.with_name("GamePresentationChecks.inl"),
                ROOT / "Client/sdk/game/CWorld.h", ROOT / "Client/sdk/game/CColPoint.h",
                ROOT / "Client/mods/deathmatch/logic/luadefs/CLuaEngineDefs.cpp",
                ROOT / "Client/mods/deathmatch/logic/CStaticFunctionDefinitions.cpp",
@@ -282,7 +295,7 @@ def main():
                          '#include "StreamingClientFixture.h"\n#include "LuaObjectGroupFixture.h"\n#include "LuaWorldFixture.h"\n#pragma pop_macro("ADD_ENUM")\n')
         run("client-dll", ["cl", *options, "/I" + str(ROOT / "vendor/lua/src"), "/I" + str(HOST.parent), "/LD", probe, "/Fe:camera_client.dll",
                            "/link", lua_lib])
-        run("compile", ["cl", *options, HOST, "/Fe:host.exe", "/link", "game.lib", "camera_client.lib", "bcrypt.lib", "dxgi.lib",
+        run("compile", ["cl", *options, HOST, "/Fe:host.exe", "/link", "game.lib", "camera_client.lib", detours, "bcrypt.lib", "dxgi.lib",
                         "d3d12.lib", "user32.lib", "/OPT:REF"])
         if args.cooked_root:
             env["MTA_DE_AUDIO_ROOT"] = str(args.cooked_root.resolve(strict=True))
@@ -333,6 +346,7 @@ def main():
         record = {"success": True, "checks": checks, "abstractMethods": outstanding, "normalObjects": str(object_dir), "normalObjectCount": len(objects),
                   "retailAudioRoot": env["MTA_DE_AUDIO_ROOT"] if args.cooked_root else None,
                   "linkTraceSha256": hashlib.sha256(link_logs[0].read_bytes()).hexdigest(),
+                  "detours": {"path": str(detours), "sha256": initial[detours]},
                   "sources": {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources},
                   "linkedObjects": {obj.name: hashlib.sha256(obj.read_bytes()).hexdigest() for obj in objects if obj.name in required_objects}}
         for path, digest in initial.items():

@@ -158,3 +158,130 @@
                           Refused([&] { preferences.IsWideScreenEnabled(); }) && Refused([&] { sound.PauseAllSound(false); }),
                       "closed publication was silently renewed by a matching owner");
             }
+            {
+                // Use the real session consumer and product lifetime. The test
+                // supplies only the host-owned profile, presentation, sound and
+                // transition sources that a retail process would have to bind.
+                struct LoadedClient final : CGameLoadedSessionDE
+                {
+                    Profile&      profile;
+                    Transition&   transition;
+                    SoundManager& sounds;
+                    LoadedClient(const NativePresentationPolicyBorrow& source, Profile& settingsSource, Transition& viewSource, SoundManager& soundSource)
+                        : CGameLoadedSessionDE(source), profile(settingsSource), transition(viewSource), sounds(soundSource)
+                    {
+                    }
+                    ClockResult Start(CGamePreparedBorrowDE& graph, CClockDE& activeClock, const CLocalPlayerSelectionDE& samples,
+                                      const CLocalPlayerSelectionDE::Observation& observation) noexcept override
+                    {
+                        return Assemble(graph, activeClock, samples, observation, profile, nullptr, transition, sounds);
+                    }
+                };
+                auto     native = std::make_unique<CompleteAccess>();
+                CClockDE activeClock(*native);
+                native->current = services;
+                native->current.generation = native->token.ownerGeneration;
+                native->current.clock = &activeClock;
+                native->clientRenderer = std::make_shared<RenderService>();
+                const auto generation = native->current.generation;
+                borrow.lifetime = PresentationPolicyBorrowLifetime::Create();
+                borrow.ownerClient = &borrow.lifetime->client;
+                CGamePreparedSessionDE session;
+                // A failed assertion must unwind the registration before the
+                // graph's destructor checks for outstanding native obligations.
+                struct SessionCleanup
+                {
+                    CGamePreparedSessionDE& session;
+                    CompleteAccess&         native;
+                    std::uint64_t           generation;
+                    ~SessionCleanup()
+                    {
+                        if (native.retained.IsRetained())
+                        {
+                            session.OnSessionStopping(generation);
+                            native.retained.CloseIssuance();
+                            session.End([this] { return !native.retained.IsRetained(); });
+                        }
+                    }
+                } cleanup{session, *native, generation};
+                Check(session.CanBegin() && !session.BorrowGame() && session.Install(std::make_unique<LoadedClient>(borrow, profile, transition, manager)) &&
+                          !session.CanBegin() && native->retained.Open(native->BindingIdentity()) == ClockResult::Ok,
+                      "the producer could not install a single unclaimed client");
+                SessionPreparationStateV1 receipt;
+                session.OnSessionFrame(*native, activeClock, generation);
+                Check(session.Read(generation, receipt) && receipt.phase == SessionPreparationPhase::Retained && !receipt.missingProviders &&
+                          !session.BorrowGame() && !borrow.lifetime->consumed,
+                      "an empty local selection consumed the client lease");
+                // Match the native reader's Win32 monotonic millisecond clock.
+                // The test host also imports classic Core's legacy XP macros.
+#pragma push_macro("GetTickCount64")
+#undef GetTickCount64
+                DefinitiveLocalPlayer::SampleV1 candidate;
+                candidate.generation = 23;
+                candidate.sequence = 1;
+                candidate.sampleAtMs = GetTickCount64();
+                candidate.localPedHandle = native->value.handle;
+                session.PlayerSamples().Publish(candidate);
+                session.OnSessionFrame(*native, activeClock, generation);
+                auto* publishedGame = session.BorrowGame();
+                Check(publishedGame && session.Read(generation, receipt) && receipt.playerResult == ClockResult::Ok && receipt.sampleSequence == 1 &&
+                          publishedGame->GetClock() == &activeClock && publishedGame->GetPools() && publishedGame->GetCamera() &&
+                          publishedGame->GetAESoundManager() == &manager && publishedGame->GetWorld() && publishedGame->GetAnimManager() &&
+                          producer.activeClient.clientIdentity == reinterpret_cast<std::uintptr_t>(publishedGame),
+                      "the selected native owner did not publish its actual retained game");
+                CGame*      foreignGame = publishedGame;
+                std::thread other([&] { foreignGame = session.BorrowGame(); });
+                other.join();
+                Check(!foreignGame && session.BorrowGame() == publishedGame, "a foreign query borrowed or revoked the producer game");
+                const auto originalPed = native->value;
+                ++native->value.generation;
+                Check(!session.BorrowGame() && !publishedGame->InitLocalPlayer(reinterpret_cast<CClientEntity*>(native.get())) && !native->acquires,
+                      "a replacement ped acquired the pending Deathmatch claim between two frames");
+                native->value = originalPed;
+                auto* registry = dynamic_cast<CPoolsDE*>(publishedGame->GetPools());
+                auto* localClient = reinterpret_cast<CClientEntity*>(native.get());
+                Check(registry && publishedGame->InitLocalPlayer(localClient) && registry->GetLocalPlayerRow() &&
+                          registry->GetLocalPlayerRow()->pClientEntity == localClient && registry->GetPedCount() == 1 && native->acquires == 1,
+                      "the published game failed to register the selected player in its own pool");
+                auto* actor = dynamic_cast<CPlayerPed*>(registry->GetLocalPlayerRow()->pEntity);
+                Check(actor && actor == registry->GetPedFromRef(candidate.localPedHandle), "the game's player differs from its registered actor");
+                native->modelIndex = 7;
+                actor->SetModelIndex(0);
+                CVector spawnPoint(12.f, 3.f, -5.f);
+                actor->Respawn(&spawnPoint, false);
+                Check(native->installs == 1 && !native->modelIndex && native->resurrections == 1 && native->motionPosition == spawnPoint && !native->cut &&
+                          native->goggles == 1,
+                      "CJ installation and respawn did not reach the published game's selected player");
+                Check(actor->GetModelIndex() == 0 && actor->GetRpClump() && *actor->GetPosition() == spawnPoint,
+                      "the SDK did not return the installed CJ model and respawn position");
+                CVector moved(45.f, 18.f, 7.f);
+                actor->SetPosition(&moved);
+                CLocalPlayerSelectionDE::Observation observed{};
+                Check(*actor->GetPosition() == moved &&
+                          CLocalPlayerSelectionDE::Reader(session.PlayerSamples(), *native).Observe(observed) == ClockResult::Ok &&
+                          observed.position == moved && observed.ped.handle == candidate.localPedHandle,
+                      "player placement and the native callback observed different actors or positions");
+                actor->SetHealth(91.0f);
+                Check(actor->GetHealth() == 91.0f && native->vitalWrites == 1, "the published game's player lost native vital dispatch");
+                ++candidate.sequence;
+                candidate.sampleAtMs = GetTickCount64();
+                session.PlayerSamples().Publish(candidate);
+                session.OnSessionFrame(*native, activeClock, generation);
+                Check(session.BorrowGame() == publishedGame && native->acquires == 1, "another sample rebuilt the retained game or actor");
+#pragma pop_macro("GetTickCount64")
+                ++candidate.generation;
+                session.PlayerSamples().Publish(candidate);
+                session.OnSessionFrame(*native, activeClock, generation);
+                Check(!session.BorrowGame() && !publishedGame->GetPools() && session.Read(generation, receipt) &&
+                          receipt.phase == SessionPreparationPhase::Revoked && receipt.result == ClockResult::BindingChanged,
+                      "a frontend restart inherited a published game");
+                Check(!session.OnSessionStopping(generation + 1) && !native->releases && session.OnSessionStopping(generation) && native->releases == 1 &&
+                          !registry->GetPedCount(),
+                      "the engine did not retire the matching player exactly once");
+                Check(!session.End([] { return false; }) && native->retained.IsRetained() && !session.BorrowGame(),
+                      "a refused producer drain dropped the closed game");
+                native->retained.CloseIssuance();
+                Check(session.End([&] { return !native->retained.IsRetained(); }) && !native->retained.IsRetained() && !session.CanBegin() &&
+                          !publishedGame->GetPools() && native->releases == 1,
+                      "the game was rebound or destroyed before adapter shutdown");
+            }

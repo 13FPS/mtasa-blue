@@ -7,6 +7,8 @@
 #include <game/CWeapon.h>
 #include "../../Client/game_de/CGameSettingsDE.h"
 #include "../../Client/game_de/CGameSessionProductsDE.h"
+#include "../../Client/game_de/CGameLoadedSessionDE.h"
+#include "../../Client/game_de/CGamePreparedSessionDE.h"
 #include "../../Client/game_de/CStreamingSessionDE.h"
 #include "../../Client/game_de/NativeSettingsSessionAccess.h"
 #include "../../Client/game_de/NativeCameraSessionAccess.h"
@@ -64,6 +66,7 @@ extern "C" __declspec(dllimport) bool                       ProbeImageRecovery(C
 
 namespace
 {
+#include "LocalPlayerOwnerFixtures.inl"
     unsigned checks = 0;
 
     std::uint32_t ObjectGroupFloatBits(float value)
@@ -218,24 +221,24 @@ namespace
 #include "Item.generated.inl"
     };
 
-    class Access final : public NativeGameTimingAccess,
-                         public NativePhysicalEntityAccess,
-                         public NativeCameraSessionAccess,
-                         public NativeSettingsSessionAccess,
-                         public NativeStreamingSessionAccess,
-                         public NativeAudioSessionAccess,
-                         public NativeGameEnvironmentAccess,
-                         public NativeWorldEntityAccess,
-                         public NativeWorldPropertiesAccess,
-                         public NativeWorldRailAccess,
-                         public NativeWorldTraceAccess,
-                         public NativeCustomAnimationCleanupAccess,
-                         public NativeCustomAnimationSequenceOperationAccess,
-                         public NativeGameLifecycleAccess,
-                         public NativeClockAccess,
-                         public NativeModelTextureDictionaryAccess,
-                         public NativeCollisionStoreAccess,
-                         public NativeObjectGroupResourceAccess
+    class Access : public NativeGameTimingAccess,
+                   public NativePhysicalEntityAccess,
+                   public NativeCameraSessionAccess,
+                   public NativeSettingsSessionAccess,
+                   public NativeStreamingSessionAccess,
+                   public NativeAudioSessionAccess,
+                   public NativeGameEnvironmentAccess,
+                   public NativeWorldEntityAccess,
+                   public NativeWorldPropertiesAccess,
+                   public NativeWorldRailAccess,
+                   public NativeWorldTraceAccess,
+                   public NativeCustomAnimationCleanupAccess,
+                   public NativeCustomAnimationSequenceOperationAccess,
+                   public NativeGameLifecycleAccess,
+                   public NativeClockAccess,
+                   public NativeModelTextureDictionaryAccess,
+                   public NativeCollisionStoreAccess,
+                   public NativeObjectGroupResourceAccess
     {
     public:
 #include "GameEnvironmentOwner.inl"
@@ -700,18 +703,18 @@ namespace
             return ClockResult::Ok;
         }
 
-        NativeGameConstructorServices current;
-        NativeAnimationManagerCounts  animationCounts{11, 27};
-        unsigned                      animationManagerReads{};
-        std::function<void()>         onManagerRead;
-        CStreaming*                   skinStreaming{};
-        bool                          replaceOnBounds{};
-        std::array<bool, 8>           loaded{};
-        std::array<DWORD, 2>          requested{};
-        unsigned                      requests{};
-        unsigned                      assignmentResets = 0, propertyResets = 0;
-        bool                          retireDuringPropertyReset = false;
-        ClockResult                   propertyResetStatus = ClockResult::Ok;
+        NativeGameConstructorServices                         current;
+        NativeAnimationManagerCounts                          animationCounts{11, 27};
+        unsigned                                              animationManagerReads{};
+        std::function<void()>                                 onManagerRead;
+        CStreaming*                                           skinStreaming{};
+        bool                                                  replaceOnBounds{};
+        std::array<bool, 8>                                   loaded{};
+        std::array<DWORD, 2>                                  requested{};
+        unsigned                                              requests{};
+        unsigned                                              assignmentResets = 0, propertyResets = 0;
+        bool                                                  retireDuringPropertyReset = false;
+        ClockResult                                           propertyResetStatus = ClockResult::Ok;
         std::array<ObjectGroupRow, ObjectGroupCount>          objectGroupRows{};
         std::array<ObjectGroupRow, ObjectGroupCount>          objectGroupOriginalRows{};
         std::array<bool, ObjectGroupCount>                    objectGroupOriginalPresent{};
@@ -725,26 +728,28 @@ namespace
         bool        objectGroupConstructionBusyOnce{}, objectGroupBulkInProgress{}, objectGroupRetireDuringRead{};
         unsigned    objectGroupRefuseBulkAfterGroups{};
         ClockResult objectGroupReadStatus = ClockResult::Ok;
-        std::function<void()>         onObjectGroupRead, onObjectGroupTag;
-        unsigned                      localPedLookups = 0;
-        bool                          retireDuringLookup = false;
-        bool                          retireDuringModelRead = false;
-        unsigned                      modelReads = 0;
-        unsigned                      playerModelReads = 0;
-        DWORD                         secondPlayer = 0;
-        bool                          retireDuringPlayerModelRead = false;
-        eModelInfoType                modelType = eModelInfoType::PED;
-        ClockResult                   modelStatus = ClockResult::Ok;
-        ClockResult                   archiveStatus = ClockResult::Ok;
-        bool                          allocated = true, typePresent = true, replaceOnTypeRead = false, retireDuringArchiveRead = false;
-        unsigned                      archiveReads = 0, typeReads = 0;
-        std::uintptr_t                modelIdentity = 1;
-        NativeModelTimeObservation    visibleTime{};
-        ClockResult                   timeStatus = ClockResult::Ok;
-        unsigned                      timeReads = 0;
-        bool                          replaceOnTimeRead = false, retireDuringTimeRead = false;
-        std::function<void()>         duringTimeRead;
+        std::function<void()>      onObjectGroupRead, onObjectGroupTag;
+        unsigned                   localPedLookups = 0;
+        bool                       retireDuringLookup = false;
+        bool                       retireDuringModelRead = false;
+        unsigned                   modelReads = 0;
+        unsigned                   playerModelReads = 0;
+        DWORD                      secondPlayer = 0;
+        bool                       retireDuringPlayerModelRead = false;
+        eModelInfoType             modelType = eModelInfoType::PED;
+        ClockResult                modelStatus = ClockResult::Ok;
+        ClockResult                archiveStatus = ClockResult::Ok;
+        bool                       allocated = true, typePresent = true, replaceOnTypeRead = false, retireDuringArchiveRead = false;
+        unsigned                   archiveReads = 0, typeReads = 0;
+        std::uintptr_t             modelIdentity = 1;
+        NativeModelTimeObservation visibleTime{};
+        ClockResult                timeStatus = ClockResult::Ok;
+        unsigned                   timeReads = 0;
+        bool                       replaceOnTimeRead = false, retireDuringTimeRead = false;
+        std::function<void()>      duringTimeRead;
     };
+
+    using CompleteAccess = local_player_owner_fixture::PlayerServicesAccess<local_player_owner_fixture::PlayerRegistryAccess<Access>>;
 
     class Profile final : public CCVarsInterface
     {
@@ -1740,7 +1745,7 @@ int main(int argc, char** argv)
         Check(Refused([&] { animSession.BindAnimationManager(staleAnimation); }), "CGame bound an animation manager from a different native generation");
         CAnimSessionDE animations(owner, owner, animSession, services.generation);
         CAnimSessionDE alternate(owner, owner, animSession, services.generation);
-        bool        reentryRejected{};
+        bool           reentryRejected{};
         owner.onManagerRead = [&] { reentryRejected = Refused([&] { animSession.BindAnimationManager(alternate); }); };
         const auto managerReads = owner.animationManagerReads;
         animSession.BindAnimationManager(animations);

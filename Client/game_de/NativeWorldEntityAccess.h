@@ -7,6 +7,8 @@
 #include "CWorldGroundDE.h"
 #include <cstdint>
 
+class CPhysical;
+
 namespace mta::game_de
 {
     // Both addresses are opaque lookup keys. An engine owner must resolve them
@@ -40,18 +42,37 @@ namespace mta::game_de
         NativeWorldMembership membership = NativeWorldMembership::Unknown;
     };
 
-    class NativeWorldEntityAccess
+    class NativeWorldIdentityAccess
     {
     public:
         // Exactly one lookup key is supplied. The engine is the sole source of
         // membership. A trace can resolve identities even when linkage is unknown.
         virtual ClockResult ObserveWorldEntity(std::uint64_t generation, CEntity* wrapper, CEntitySAInterface* native,
                                                NativeWorldObservation& output) noexcept = 0;
+
+    protected:
+        ~NativeWorldIdentityAccess() = default;
+    };
+
+    // Identity alone does not grant permission to mutate world linkage.
+    class NativeWorldEntityAccess : public NativeWorldIdentityAccess
+    {
+    public:
         // Recheck identity AND old membership at the point of mutation. A bare
         // building/dummy slot number cannot authorize general entity writes.
         virtual ClockResult ChangeWorldMembership(const NativeWorldObservation& expected, NativeWorldMembership target, eDebugCaller caller) noexcept = 0;
 
     protected:
         ~NativeWorldEntityAccess() = default;
+    };
+
+    // Only the registry may convert an opaque physical key to a virtual entity base.
+    class NativePhysicalEntityAccess
+    {
+    public:
+        virtual ClockResult ObservePhysicalEntity(std::uint64_t generation, CPhysical* key, NativeWorldEntity& entity) noexcept = 0;
+
+    protected:
+        ~NativePhysicalEntityAccess() = default;
     };
 }

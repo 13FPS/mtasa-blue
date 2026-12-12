@@ -5,6 +5,7 @@
  ****************************************************************************/
 #pragma once
 #include "CGamePreparedBorrowDE.h"
+#include "CGameSessionClientDE.h"
 #include "CLocalPlayerSelectionDE.h"
 #include "NativeClockService.h"
 #include <game/CGameSessionPreparation.h>
@@ -18,6 +19,10 @@ namespace mta::game_de
         void                     OnSessionFrame(NativeGameTimingAccess&, CClockDE&, std::uint64_t) noexcept override;
         bool                     Read(std::uint64_t generation, SessionPreparationStateV1& output) noexcept;
         CLocalPlayerSelectionDE& PlayerSamples() noexcept { return samples; }
+        bool                     OnSessionStopping(std::uint64_t generation) noexcept override;
+        bool                     Install(std::unique_ptr<CGameSessionClientDE> next) noexcept;
+        CGame*                   BorrowGame() const noexcept;
+        bool                     CanBegin() const noexcept { return !client && !graph && !closing.load(); }
 
         // Only the adapter's producer can retire a session. Stop before
         // releasing the borrow so even a racing first frame must quiesce.
@@ -33,18 +38,29 @@ namespace mta::game_de
             if (graph)
             {
                 graph->ClosePublication();
-                if (graph->ReleaseOnProducer() != ClockResult::Ok)
+                if ((client && client->DrainOnProducer() != ClockResult::Ok) || graph->ReleaseOnProducer() != ClockResult::Ok)
                 {
                     ReleaseSRWLockExclusive(&lock);
                     return false;
                 }
-                graph.reset();
+                // ABI6 lends a published address through Shutdown. Keep the
+                // closed SDK objects and their inert graph at that same address
+                // until adapter destruction, even if End or Reset ran earlier.
+                if (!published)
+                {
+                    client.reset();
+                    graph.reset();
+                }
             }
+            else
+                client.reset();
             ReleaseSRWLockExclusive(&lock);
             // The token itself blocks native retirement. Retry once when
             // that specific debt cleared, leaving other debts to later End.
             if (!stopped && (!hadGraph || !stop()))
                 return false;
+            if (published)
+                return true;
             receipt = {};
             issuer = nullptr;
             clock = nullptr;
@@ -54,12 +70,16 @@ namespace mta::game_de
 
     private:
         ClockResult                          Update(NativeGameTimingAccess&, CClockDE&, std::uint64_t) noexcept;
-        SRWLOCK                              lock = SRWLOCK_INIT;
+        void                                  UpdateClient(CClockDE&) noexcept;
+        mutable SRWLOCK                       lock = SRWLOCK_INIT;
         std::atomic<bool>                    closing{false};
         std::optional<CGamePreparedBorrowDE> graph;
         CLocalPlayerSelectionDE              samples;
         NativeGameTimingAccess*              issuer = nullptr;
         CClockDE*                            clock = nullptr;
         SessionPreparationStateV1            receipt;
+        std::unique_ptr<CGameSessionClientDE> client;
+        CGame*                                published = nullptr;
+        CLocalPlayerSelectionDE::Observation  selected{};
     };
 }

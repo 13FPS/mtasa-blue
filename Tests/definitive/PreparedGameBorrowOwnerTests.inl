@@ -46,11 +46,74 @@ namespace PreparedGameBorrowOwnerFixture
         [[noreturn]] static void Refuse() { throw std::runtime_error("unqualified native lifecycle hook"); }
     };
     static_assert(!std::is_abstract_v<Product> && std::is_abstract_v<CGameBuildingPoolDefaultDE>);
+
+    struct SessionFrameObserver final : GameSessionFrameSink
+    {
+        using Observer = void (*)(void*, NativeGameTimingAccess&) noexcept;
+        explicit SessionFrameObserver(CGamePreparedSessionDE& session) noexcept : session(session) {}
+        void OnSessionFrame(NativeGameTimingAccess& owner, CClockDE& clock, std::uint64_t generation) noexcept override
+        {
+            session.OnSessionFrame(owner, clock, generation);
+            if (observer)
+                observer(context, owner);
+        }
+
+        CGamePreparedSessionDE& session;
+        Observer                observer{};
+        void*                   context{};
+    };
+
+    struct ObservationProbe
+    {
+        ObservationProbe(const CLocalPlayerSelectionDE& samples, NativeGameTimingAccess& owner) noexcept : reader(samples, owner) {}
+        CLocalPlayerSelectionDE::Reader      reader;
+        CLocalPlayerSelectionDE::Observation observation{};
+        ClockResult                          result = ClockResult::NotInitialized;
+    };
+
+    struct PinnedHandleProbe
+    {
+        PinnedHandleProbe(const CLocalPlayerSelectionDE& samples, NativeGameTimingAccess& owner, const CLocalPlayerSelectionDE::Observation& expected) noexcept
+            : pinned(expected), reader(samples, owner, expected.frontendGeneration, &pinned)
+        {
+        }
+        CLocalPlayerSelectionDE::Observation pinned{};
+        CLocalPlayerSelectionDE::Reader      reader;
+        std::uint32_t                        handle = 0xbeef;
+        ClockResult                          result = ClockResult::NotInitialized;
+    };
+
+    struct StockModelProbe
+    {
+        StockModelProbe(const CLocalPlayerSelectionDE& samples, NativeGameTimingAccess& owner) noexcept : reader(samples, owner) {}
+        CLocalPlayerSelectionDE::Reader reader;
+        ClockResult                     result = ClockResult::NotInitialized;
+    };
+
+    void ReadObservation(void* context, NativeGameTimingAccess&) noexcept
+    {
+        auto& probe = *static_cast<ObservationProbe*>(context);
+        probe.result = probe.reader.Observe(probe.observation);
+    }
+
+    void ReadPinnedHandle(void* context, NativeGameTimingAccess&) noexcept
+    {
+        auto& probe = *static_cast<PinnedHandleProbe*>(context);
+        probe.result = probe.reader.Read(probe.handle);
+    }
+
+    void CheckStockModels(void* context, NativeGameTimingAccess&) noexcept
+    {
+        auto& probe = *static_cast<StockModelProbe*>(context);
+        probe.result = probe.reader.CheckStockModels();
+    }
+
     void Run(ClockImageFixture& fixture)
     {
         // Reuse the genuine completed constructor prerequisite. The graph
         // holder itself performs none of these native initialization writes.
-        alignas(std::uintptr_t) std::array<unsigned char, 8> model{};
+        alignas(std::uintptr_t) std::array<unsigned char, 8>  model{};
+        alignas(std::uintptr_t) std::array<unsigned char, 24> stockModelInfos{};
         ConstructorWeaponFixture::Seed(fixture, model);
         ApplicationFrameContext         observer;
         NativeClockService              preparation;
@@ -324,6 +387,23 @@ namespace PreparedGameBorrowOwnerFixture
         namespace Pool = NativePedPoolProfile;
         for (const auto& pin : Pool::Code)
             WorldGroundOwnerFixture::Writes::Apply(&writes, pin.rva, pin.bytes, pin.size, PAGE_EXECUTE_READ);
+        for (const auto& pin : NativeModelBankProfile::Code)
+            WorldGroundOwnerFixture::Writes::Apply(&writes, pin.rva, pin.bytes, pin.size, PAGE_EXECUTE_READ);
+        // Observe needs the real transform reader's independently qualified
+        // code, script scales and polymorphic teleport table, not a test-only
+        // position fabricated from the selection handle.
+        namespace Transform = NativePedTransformProfile;
+        for (const auto& pin : Transform::Code)
+            WorldGroundOwnerFixture::Writes::Apply(&writes, pin.rva, pin.bytes, pin.size, PAGE_EXECUTE_READ);
+        const auto firstPedMethod = fixture.image + Pool::Code[1].rva;
+        const auto nativeTeleport = fixture.image + Transform::NativeTeleportRva;
+        for (const auto table : {Transform::PedVtableRva, Transform::PlayerVtableRva})
+        {
+            WorldGroundOwnerFixture::Writes::Apply(&writes, table, &firstPedMethod, sizeof(firstPedMethod), PAGE_READONLY);
+            WorldGroundOwnerFixture::Writes::Apply(&writes, table + Transform::TeleportSlotOffset, &nativeTeleport, sizeof(nativeTeleport), PAGE_READONLY);
+        }
+        writes.Global(Transform::ScriptVelocityInScaleRva, Transform::ScriptVelocityInScaleBits, PAGE_READONLY);
+        writes.Global(Transform::ScriptVelocityOutScaleRva, Transform::ScriptVelocityOutScaleBits, PAGE_READONLY);
         writes.Global(NativePlayerInfoProfile::PlayerVtableRva, fixture.image + Pool::Code[1].rva, PAGE_READONLY);
         std::vector<std::uint8_t> slots(Pool::NativeCapacity * Pool::ObjectStride);
         std::vector<std::uint8_t> flags(Pool::NativeCapacity, Pool::EmptyBit);
@@ -340,8 +420,14 @@ namespace PreparedGameBorrowOwnerFixture
         static_assert(offsetof(PoolHeader, owns) == Pool::OwnsOffset);
         writes.Global(Pool::RootRva, reinterpret_cast<std::uintptr_t>(&header));
         writes.Global(NativePlayerInfoProfile::BankRva, reinterpret_cast<std::uintptr_t>(slots.data()));
+        const auto stockModelInfoZero = reinterpret_cast<std::uintptr_t>(stockModelInfos.data());
+        const auto stockModelInfoSeven = reinterpret_cast<std::uintptr_t>(stockModelInfos.data() + 8);
+        const auto stockModelInfoReplacement = reinterpret_cast<std::uintptr_t>(stockModelInfos.data() + 16);
+        writes.Global(NativeModelBankProfile::BankRva, stockModelInfoZero);
+        writes.Global(NativeModelBankProfile::BankRva + 7 * NativeModelBankProfile::SlotBytes, stockModelInfoSeven);
 
         CGamePreparedSessionDE session;
+        SessionFrameObserver   sessionObserver(session);
         std::uint64_t          retired = 0;
         for (unsigned attempt = 0; attempt < 2; ++attempt)
         {
@@ -352,7 +438,7 @@ namespace PreparedGameBorrowOwnerFixture
             Check(!loaded.BeginGameSessionFrames(invalid, state, session) && !state.generation,
                   "loaded session refuses producer-supplied internal timing options");
             ClockNumericAssociationIssuedTest::admittedImage = fixture.image;
-            const bool began = loaded.BeginGameSessionFrames({}, state, session);
+            const bool began = loaded.BeginGameSessionFrames({}, state, sessionObserver);
             ClockNumericAssociationIssuedTest::admittedImage = 0;
             const auto selected = state.generation;
             Check(began && selected && selected != retired && state.bound && runtime.frameHooked.load(),
@@ -364,8 +450,8 @@ namespace PreparedGameBorrowOwnerFixture
             engine.Pulse(loaded, selected);
             Check(session.Read(selected, receipt) && receipt.frames == 1 && receipt.generation == selected &&
                       receipt.phase == SessionPreparationPhase::Retained && receipt.result == ClockResult::Ok &&
-                      receipt.playerResult == ClockResult::NotInitialized && !receipt.sampleSequence && receipt.missingProviders == SessionProviderMask &&
-                      runtime.preparedGameBorrow.IsRetained(),
+                      receipt.playerResult == ClockResult::NotInitialized && !receipt.sampleSequence &&
+                      receipt.missingProviders == (SessionProviderMask & ~MissingPhysicalEntities) && runtime.preparedGameBorrow.IsRetained(),
                   "engine retains the prepared bank and reports missing provider facets without advertising gameplay");
             receipt.frames = 99;
             Check(!session.Read(selected + 1, receipt) && receipt.frames == 99 && !loaded.End(selected + 1) && !runtime.stopping.load(),
@@ -385,18 +471,110 @@ namespace PreparedGameBorrowOwnerFixture
                 std::uint32_t                   handle = 123;
                 CLocalPlayerSelectionDE::Reader playerReader(session.PlayerSamples(), runtime.access);
                 Check(playerReader.Read(handle) != ClockResult::Ok && handle == 123, "script producer cannot substitute for the engine callback");
+                ObservationProbe probe(session.PlayerSamples(), runtime.access);
+                sessionObserver.observer = &ReadObservation;
+                sessionObserver.context = &probe;
                 engine.Pulse(loaded, selected);
                 Check(session.Read(selected, receipt) && receipt.playerResult == ClockResult::Ok && receipt.frontendGeneration == 71 &&
-                          receipt.sampleSequence == 8,
+                          receipt.sampleSequence == 8 && probe.result == ClockResult::Ok && probe.observation.ped.handle == 1 &&
+                          probe.observation.ped.generation == 1 && probe.observation.ped.nativePed == reinterpret_cast<std::uintptr_t>(slots.data()) &&
+                          !probe.observation.position.fX && !probe.observation.position.fY && !probe.observation.position.fZ &&
+                          probe.observation.frontendGeneration == 71 && probe.observation.sampleSequence == 8 && !runtime.pedReferences.IsRetained(),
                       "qualified ped slot and native player-info owner match the same fresh script handle");
+
+                const auto firstObservation = probe.observation;
+
+                // This gate reads the two stock model-bank rows only as opaque
+                // associations. It must not acquire either a ped or model hold.
+                StockModelProbe stockModels(session.PlayerSamples(), runtime.access);
+                sessionObserver.observer = &CheckStockModels;
+                sessionObserver.context = &stockModels;
+                engine.Pulse(loaded, selected);
+                Check(stockModels.result == ClockResult::Ok && !runtime.pedReferences.IsRetained() && !runtime.modelBackingReferences.IsRetained(),
+                      "stock model preflight accepts two present distinct native model rows without acquiring lifetime holds");
+
+                writes.Global(NativeModelBankProfile::BankRva, std::uintptr_t{0});
+                engine.Pulse(loaded, selected);
+                Check(stockModels.result == ClockResult::NotInitialized, "stock model preflight refuses a missing required stock row");
+                writes.Global(NativeModelBankProfile::BankRva, stockModelInfoZero);
+
+                writes.Global(NativeModelBankProfile::BankRva + 7 * NativeModelBankProfile::SlotBytes, stockModelInfoZero);
+                engine.Pulse(loaded, selected);
+                Check(stockModels.result == ClockResult::BindingChanged, "stock model preflight refuses distinct indices aliased to one opaque model info");
+                writes.Global(NativeModelBankProfile::BankRva + 7 * NativeModelBankProfile::SlotBytes, stockModelInfoSeven);
+
+                writes.Global(NativeModelBankProfile::BankRva, stockModelInfoReplacement);
+                engine.Pulse(loaded, selected);
+                Check(stockModels.result == ClockResult::Ok, "stock model preflight re-reads and accepts the current qualified replacement entry");
+                writes.Global(NativeModelBankProfile::BankRva, stockModelInfoZero);
+
+                // The four independent bank checks span multiple real frames.
+                // Publish a fresh sample of the same actor for each later
+                // observation, as the script does in a running game.
+                const auto refreshPlayer = [&]
+                {
+                    ++sample.sequence;
+                    sample.sampleAtMs = GetTickCount64();
+                    session.PlayerSamples().Publish(sample);
+                };
+                refreshPlayer();
+                PinnedHandleProbe pinnedHandle(session.PlayerSamples(), runtime.access, firstObservation);
+                sessionObserver.observer = &ReadPinnedHandle;
+                sessionObserver.context = &pinnedHandle;
+                engine.Pulse(loaded, selected);
+                Check(pinnedHandle.result == ClockResult::Ok && pinnedHandle.handle == firstObservation.ped.handle,
+                      "a pinned actor observation can be converted to its handle on a later current callback");
+
+                sessionObserver.observer = &ReadObservation;
+                sessionObserver.context = &probe;
+                probe.result = ClockResult::NotInitialized;
+                refreshPlayer();
+                engine.Pulse(loaded, selected);
+                Check(probe.result == ClockResult::Ok && CLocalPlayerSelectionDE::SameActor(firstObservation, probe.observation),
+                      "a repeated prepared-frame observation retains the exact pool allocation identity");
+
+                // Reuse the same native slot under its next pool generation.
+                // The raw address still matches player-info, but the old
+                // observation must not be accepted as the same actor.
+                flags[0] = 2;
+                ++sample.sequence;
+                sample.localPedHandle = 2;
+                sample.sampleAtMs = GetTickCount64();
+                session.PlayerSamples().Publish(sample);
+                probe.result = ClockResult::NotInitialized;
+                engine.Pulse(loaded, selected);
+                Check(probe.result == ClockResult::Ok && probe.observation.ped.handle == 2 && probe.observation.ped.generation == 2 &&
+                          !CLocalPlayerSelectionDE::SameActor(firstObservation, probe.observation) && !runtime.pedReferences.IsRetained(),
+                      "a recycled pool handle generation is a different actor without acquiring a new native hold");
+
+                refreshPlayer();
+                pinnedHandle.handle = 0xbeef;
+                pinnedHandle.result = ClockResult::NotInitialized;
+                sessionObserver.observer = &ReadPinnedHandle;
+                sessionObserver.context = &pinnedHandle;
+                engine.Pulse(loaded, selected);
+                Check(pinnedHandle.result == ClockResult::BindingChanged && pinnedHandle.handle == 0xbeef,
+                      "a pinned actor reader preserves output when the current local actor changes");
+                sessionObserver.observer = &ReadObservation;
+                sessionObserver.context = &probe;
+                flags[0] = 1;
+
                 ++sample.sequence;
                 sample.localPedHandle = 257;
                 sample.sampleAtMs = GetTickCount64();
                 session.PlayerSamples().Publish(sample);
+                probe.observation = {};
+                probe.observation.ped.handle = 0xbeef;
+                probe.observation.position = CVector(3, 4, 5);
+                probe.result = ClockResult::NotInitialized;
                 engine.Pulse(loaded, selected);
                 Check(session.Read(selected, receipt) && receipt.playerResult == ClockResult::BindingChanged && !receipt.frontendGeneration &&
-                          !receipt.sampleSequence && receipt.phase == SessionPreparationPhase::Retained,
+                          !receipt.sampleSequence && receipt.phase == SessionPreparationPhase::Retained && probe.result == ClockResult::BindingChanged &&
+                          probe.observation.ped.handle == 0xbeef && probe.observation.position.fX == 3 && probe.observation.position.fY == 4 &&
+                          probe.observation.position.fZ == 5,
                       "a live pool slot for another ped cannot borrow the current local player identity");
+                sessionObserver.observer = nullptr;
+                sessionObserver.context = nullptr;
                 sample.localPedHandle = 1;
                 sample.sampleAtMs = GetTickCount64() - DefinitiveLocalPlayer::MaxAgeMs - 1;
                 session.PlayerSamples().Publish(sample);

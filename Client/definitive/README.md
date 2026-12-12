@@ -15,8 +15,9 @@ The real Deathmatch client, Core and DE backend build as x64. Native startup
 work includes model preparation, streaming, garage mapping, world membership,
 pool queries, and model/object default restoration. The DE game and player SDK
 classes have concrete implementations. Several engine services needed to
-construct them in a running game remain unavailable. The adapter still returns
-a null game pointer and keeps gameplay disabled.
+construct them in a running game remain unavailable. The adapter can publish
+an SDK game only during a qualified client session. The current retail backend
+still lacks the services needed to reach that point.
 
 Restoring a stock DE model checks its current residency and asks the streaming
 service to remove it if loaded, as classic MTA does. Restoring stock collision
@@ -43,6 +44,9 @@ The menu does not start either operation automatically.
    new generation. The engine callback acquires the service graph after the
    original frame. `ReadNativeSessionPreparation` reports the last evaluated
    frame. A waiting graph can retry. A revoked graph must retire.
+   When Core owns an installed presenter and the full DLL exports
+   `BeginGameClientSessionV1`, Core passes its unused presentation lease to
+   the adapter. Preparation without a presenter only observes the loaded game.
 3. Call `EndNativeClockService` with that exact generation. A failed Begin can
    still return a cleanup token. Keep the module and adapter alive until
    retirement succeeds. An in-flight callback can require a later retry.
@@ -53,8 +57,12 @@ entity lookup interfaces on the captured owner. Build Core and Game DE
 together when updating this mask. Older readers reject unrecognized bits.
 An empty mask only establishes that each interface exists. The backend must
 still qualify its operations on the current frame. A successful `playerResult` means
-that a fresh script handle matched the native local player and pool identity
-during that frame. It says nothing about whether Deathmatch spawned the player.
+that a fresh script handle matched the native local player, pool identity and
+transform during that frame. No player reference is acquired for this check.
+The current native owner implements physical entity lookup through the
+registered ped pool. It leaves world membership unknown. Eleven provider
+groups in the mask remain unavailable. The loaded client also needs a camera
+transition source and a sound manager from the same owner.
 
 `CLocalPlayerPoolSessionDE` connects the script sample reader to the concrete
 player factory and pool. The reader rejects another frontend generation,
@@ -62,13 +70,20 @@ expired observations and replacement actors. Call `Retire` on the engine thread
 before releasing the pool. The controlled spawn test uses this path with the
 production SDK wrappers and a test owner.
 
-The loaded SDK assembly in `CGameSessionProductsDE` uses one retained graph
-and the presentation provider's Core instance. It binds the stock model
-factories lazily and keeps camera, audio, settings and streaming available
-for the lifetime of the game. Stop new calls with `ClosePublication`, quiesce
-consumers and stop native issuance. Call `DrainOnProducer` before destroying
-the group, then release the graph. A failed drain keeps the products alive
-for a retry. The shipping adapter still returns a null game interface.
+The client must construct the game on the admitted Core producer inside the
+native frame. It checks both stock model slots before consuming Core's lease
+and resolves the CJ and skin 7 wrappers before publication. The camera and
+Deathmatch share one pool. The adapter checks the current actor and retained
+services before returning the borrowed game. A frontend restart or a different
+actor on a subsequent frame revokes the game. Core still requires native input
+writes and remote player context before exposing it to Deathmatch.
+
+Quiesce consumers before ending the session. The last admitted engine
+callback retires registered player references. Producer cleanup drains camera
+leases before releasing the service graph. A failed drain retains the products
+for a retry. After publication the adapter keeps the closed SDK objects until
+destruction so cached pointers cannot silently refer to a replacement game.
+Use a fresh adapter for a subsequent client session.
 
 The focused checks in `Tests/definitive` cover different parts of this path.
 `test_game_camera_audio_de.py` links the Game DE Release x64 objects to a

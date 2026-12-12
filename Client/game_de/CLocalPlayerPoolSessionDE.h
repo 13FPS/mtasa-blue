@@ -7,6 +7,7 @@
 #include "CLocalPlayerSelectionDE.h"
 #include "CLocalPlayerSdkFactoryDE.h"
 #include "CPoolsNativeServicesDE.h"
+#include "NativePedEntityAccess.h"
 #include <stdexcept>
 
 namespace mta::game_de
@@ -18,11 +19,14 @@ namespace mta::game_de
     {
     public:
         CLocalPlayerPoolSessionDE(NativeGameTimingAccess& owner, const CLocalPlayerSelectionDE& samples, std::uint32_t frontendGeneration, CWanted* wanted,
-                                  std::uint32_t wrapperType)
-            : reader(samples, owner, frontendGeneration), factory(owner, reader, wanted, wrapperType), pools(owner, &factory)
+                                  std::uint32_t wrapperType, const CLocalPlayerSelectionDE::Observation* actor = nullptr)
+            : reader(samples, owner, frontendGeneration, actor), factory(owner, reader, wanted, wrapperType), pools(owner, &factory)
         {
             if (!frontendGeneration)
                 throw std::invalid_argument("Local player pool requires a frontend generation");
+            auto* entities = dynamic_cast<NativePedEntityAccess*>(&owner);
+            if (entities && !entities->Bind(pools))
+                throw std::invalid_argument("Local player owner already has a registered pool");
         }
 
         CPoolsNativeServicesDE& Pools() noexcept { return pools; }

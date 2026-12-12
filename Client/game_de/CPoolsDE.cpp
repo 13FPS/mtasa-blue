@@ -8,12 +8,86 @@
 #include <game/CGame.h>
 #include <game/CPlayerPed.h>
 #include "NativeGameTimingAccess.h"
+#include "NativePedEntityAccess.h"
 #include <exception>
 #include <limits>
 #include <stdexcept>
 
 namespace mta::game_de
 {
+    bool NativePedEntityAccess::Bind(CPoolsDE& pools) noexcept
+    {
+        if (registry || pools.entityOwner || pools.pedRegistrationCount || dynamic_cast<NativePedEntityAccess*>(&pools.pedRegistryOwner) != this)
+            return false;
+        registry = &pools;
+        pools.entityOwner = this;
+        return true;
+    }
+
+    ClockResult NativePedEntityAccess::ObserveWorldEntity(std::uint64_t generation, CEntity* key, CEntitySAInterface* native,
+                                                          NativeWorldObservation& output) noexcept
+    {
+        if (!!key == !!native)
+            return ClockResult::InvalidArgument;
+        NativeWorldObservation observed{};
+        const auto             result = Resolve(generation, key, native, nullptr, observed.entity);
+        // Being registered in a pool doesn't establish linkage to the world.
+        if (result == ClockResult::Ok)
+            output = observed;
+        return result;
+    }
+
+    ClockResult NativePedEntityAccess::ObservePhysicalEntity(std::uint64_t generation, CPhysical* key, NativeWorldEntity& output) noexcept
+    {
+        return key ? Resolve(generation, nullptr, nullptr, key, output) : ClockResult::InvalidArgument;
+    }
+
+    ClockResult NativePedEntityAccess::Resolve(std::uint64_t generation, CEntity* key, CEntitySAInterface* native, CPhysical* physical,
+                                               NativeWorldEntity& output) noexcept
+    {
+        if (!generation)
+            return ClockResult::InvalidArgument;
+        auto* owner = dynamic_cast<NativeGameTimingAccess*>(this);
+        if (!owner)
+            return ClockResult::NotInitialized;
+        const auto admitted = owner->CheckPedPoolAccess();
+        if (admitted != ClockResult::Ok)
+            return admitted;
+        auto* pools = registry;
+        if (!pools)
+            return ClockResult::NotInitialized;
+        for (std::size_t index = 0; index < CPoolsDE::PedCapacity; ++index)
+        {
+            const auto& control = pools->pedControls[index];
+            if (!control.registration)
+                continue;
+            if (!pools->Matches(index))
+                return ClockResult::BindingChanged;
+            // Never upcast the caller's opaque address. The controlled row
+            // owns a live C++ object whose virtual bases can safely be used.
+            auto* ped = control.expectedPed;
+            auto* entity = static_cast<CEntity*>(ped);
+            if ((key && key != entity) || (physical && physical != static_cast<CPhysical*>(ped)) ||
+                (native && reinterpret_cast<std::uintptr_t>(native) != control.expectedAddress))
+                continue;
+            const auto version = control.version;
+            if (control.reference.ownerGeneration != generation)
+                return ClockResult::OwnerConflict;
+            CClientEntity*             client{};
+            NativePedPoolReader::Value value{};
+            NativePedReferenceToken    token{};
+            const auto                 result = pools->ReadPedClientBinding(ped, client, value, token);
+            if (result != ClockResult::Ok)
+                return result;
+            if (registry != pools || !pools->Matches(index) || control.version != version || token.ownerGeneration != generation || value.slot != index ||
+                !value.nativePed || value.nativePed != control.expectedAddress || control.expectedPed != ped)
+                return ClockResult::BindingChanged;
+            output = {entity, reinterpret_cast<CEntitySAInterface*>(value.nativePed), generation, version, value.slot};
+            return ClockResult::Ok;
+        }
+        return ClockResult::NotInitialized;
+    }
+
     bool CPoolsDE::HasNativeOwner(NativeGameTimingAccess& owner) const noexcept
     {
         return &pedRegistryOwner == &owner;
@@ -28,6 +102,8 @@ namespace mta::game_de
     }
     CPoolsDE::~CPoolsDE()
     {
+        if (entityOwner)
+            entityOwner->registry = nullptr;
         // A pool cannot disappear while caller-owned guards still name its
         // rows. Failing the explicit borrow contract must not leave a dangling
         // registry pointer that a later guard destructor would dereference.
@@ -122,9 +198,11 @@ namespace mta::game_de
         if (registration.registry || control.registration || link.pEntity || link.pClientEntity ||
             !MtaGame::CPedRegistryPolicy::MayCreate(pedRegistrationCount, PedCapacity) || control.version == (std::numeric_limits<std::uint64_t>::max)())
             return ClockResult::BindingChanged;
+        if (entityOwner && entityOwner->registrationSerial == (std::numeric_limits<std::uint64_t>::max)())
+            return ClockResult::Busy;
         if (!MtaGame::CPedRegistryPolicy::Register<CPed>(pedLinks, pedRegistrationCount, index, &wrapper, client))
             return ClockResult::InvalidArgument;
-        ++control.version;
+        control.version = entityOwner ? ++entityOwner->registrationSerial : control.version + 1;
         control.reference = wrapper.reference;
         control.expectedPed = &wrapper;
         control.expectedAddress = after.nativePed;

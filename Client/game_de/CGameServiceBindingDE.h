@@ -10,21 +10,8 @@
 #include <array>
 #include <atomic>
 
-class CPhysical;
-
 namespace mta::game_de
 {
-    // A physical key may have a different address from its virtual CEntity
-    // base. Only its registry can perform that conversion safely.
-    class NativePhysicalEntityAccess
-    {
-    public:
-        virtual ClockResult ObservePhysicalEntity(std::uint64_t generation, CPhysical* key, NativeWorldEntity& entity) noexcept = 0;
-
-    protected:
-        ~NativePhysicalEntityAccess() = default;
-    };
-
     class CGameServiceBindingDE;
     class CGameClientServicesDE;
 
@@ -43,6 +30,7 @@ namespace mta::game_de
     private:
         friend class CGameServiceBindingDE;
         friend class CGameClientServicesDE;
+        friend class CGameSessionProductsDE;
         ClockResult Status() const noexcept;
         void        Validate() const;
         using Receivers = std::array<const CGameServiceBindingDE*, 4>;

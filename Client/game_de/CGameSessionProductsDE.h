@@ -28,6 +28,9 @@ namespace mta::game_de
         // leaves this whole group alive so the host can retry after Stop.
         void        ClosePublication() noexcept;
         ClockResult DrainOnProducer() noexcept;
+        // After drain, keep the SDK address alive until adapter destruction
+        // without retaining any right to use the native services.
+        ClockResult RetireOnProducer() noexcept;
 
     private:
         CGamePreparedBorrowDE&    retained;

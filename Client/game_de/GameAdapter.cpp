@@ -453,7 +453,8 @@ namespace mta::game_de
                 return result;
             }
             static Status ClockService(IGameAdapter* adapter, ClockAction action, const ClockServiceRequestV1* request, const ClockCommandV1* command,
-                                       std::uint64_t generation, ClockServiceStateV1* output, SessionPreparationStateV1* session = nullptr) noexcept
+                                       std::uint64_t generation, ClockServiceStateV1* output, SessionPreparationStateV1* session = nullptr,
+                                       CCoreInterface* clientOwner = nullptr, std::unique_ptr<CGameSessionClientDE> client = {}) noexcept
             {
                 // The same retained-adapter registry prevents optional service
                 // calls from borrowing an arbitrary or already released object.
@@ -508,7 +509,14 @@ namespace mta::game_de
                             if (action == ClockAction::BeginConstructorPreparation)
                                 completed = current->nativeClock.BeginGameConstructorFrames(*request, next, &ConstructorPrepared, current);
                             else if (action == ClockAction::BeginSessionPreparation)
+                            {
+                                if (!current->preparedSession.CanBegin() || (client && current->owner != clientOwner) ||
+                                    !current->preparedSession.Install(std::move(client)))
+                                    break;
                                 completed = current->nativeClock.BeginGameSessionFrames(*request, next, current->preparedSession);
+                                if (!next.generation)
+                                    current->preparedSession.Install(nullptr);
+                            }
                             else
                                 completed = current->nativeClock.BeginApplicationFrames(*request, next, &ObserveApplicationFrame, current);
                             if (next.generation)
@@ -934,10 +942,16 @@ namespace mta::game_de
             {
                 // A successful address read remains a diagnostic capability;
                 // the live trial did not establish an engine controller layout.
-                return capabilities.load();
+                const auto base = capabilities.load();
+                return GetGameInterface() ? base | static_cast<std::uint64_t>(AdapterCapability::GameInterface) : base;
             }
 
-            CGame* GetGameInterface() const noexcept override { return nullptr; }
+            CGame* GetGameInterface() const noexcept override
+            {
+                if (Access() != Status::Ok || !nativeClock.IsSessionActive(sessionGeneration))
+                    return nullptr;
+                return preparedSession.BorrowGame();
+            }
 
             static Status LocalPlayerSample(IGameAdapter* adapter, const DefinitiveLocalPlayer::SampleV1* input,
                                             DefinitiveLocalPlayer::SampleV1* output) noexcept
@@ -2330,6 +2344,15 @@ namespace mta::game_de
         if (version != ConstructorPreparationVersionV1 || !adapter || !generation || !output)
             return Status::InvalidArgument;
         return GameAdapter::ReadConstructorPreparation(adapter, generation, output);
+    }
+
+    Status StartGameClientSession(IGameAdapter* adapter, CCoreInterface* owner, const ClockServiceRequestV1& request, ClockServiceStateV1& output,
+                                  std::unique_ptr<CGameSessionClientDE> client) noexcept
+    {
+        if (!client || !owner)
+            return Status::InvalidArgument;
+        return GameAdapter::ClockService(adapter, GameAdapter::ClockAction::BeginSessionPreparation, &request, nullptr, 0, &output, nullptr, owner,
+                                         std::move(client));
     }
 
     extern "C" Status BeginGameSessionPreparationV1(std::uint32_t version, IGameAdapter* adapter, const ClockServiceRequestV1* request,

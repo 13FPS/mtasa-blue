@@ -1,0 +1,91 @@
+/****************************************************************************
+ * PROJECT: Multi Theft Auto
+ * LICENSE: See LICENSE in the repository root
+ * PURPOSE: Admit the installed Core presenter and live readers before publishing an SDK game
+ ****************************************************************************/
+#include "CGameLoadedSessionDE.h"
+#include <game/CAESoundManager.h>
+#include <game/CModelInfo.h>
+// Legacy Core declarations normally inherit the client precompiled header.
+#ifdef _MSC_VER
+    #pragma warning(push, 0)
+#endif
+#include <SharedUtil.h>
+#include <core/CCoreInterface.h>
+#ifdef _MSC_VER
+    #pragma warning(pop)
+#endif
+
+namespace mta::game_de
+{
+    namespace
+    {
+        class AdapterClient final : public CGameLoadedSessionDE
+        {
+        public:
+            explicit AdapterClient(const NativePresentationPolicyBorrow& source) noexcept : CGameLoadedSessionDE(source) {}
+
+            ClockResult Start(CGamePreparedBorrowDE& graph, CClockDE& clock, const CLocalPlayerSelectionDE& samples,
+                              const CLocalPlayerSelectionDE::Observation& actor) noexcept override
+            {
+                if (GetCurrentThreadId() != presentation.producerThread)
+                    return ClockResult::WrongThread;
+                if (presentation.lifetime->revoked || presentation.lifetime->consumed)
+                    return ClockResult::Stopped;
+                auto* transition = dynamic_cast<CameraTransitionSource*>(&graph.Issuer());
+                auto* manager = dynamic_cast<CAESoundManager*>(&graph.Issuer());
+                if (!transition || !manager)
+                    return ClockResult::NotInitialized;
+                // The native model directory can still be loading. Do not
+                // spend the presenter's one client claim on absent stock slots.
+                const auto models = CLocalPlayerSelectionDE::Reader(samples, graph.Issuer(), actor.frontendGeneration).CheckStockModels();
+                if (models != ClockResult::Ok)
+                    return models;
+                if (timing.Bind() != Status::Ok || streaming.Bind() != Status::Ok || state.Bind() != Status::Ok)
+                    return ClockResult::UnsupportedBuild;
+                try
+                {
+                    auto* profile = presentation.core->GetCVars();
+                    if (!profile)
+                        return ClockResult::NotInitialized;
+                    const auto result = Assemble(graph, clock, samples, actor, *profile, presentation.core->GetHookedWindow(), *transition, *manager);
+                    if (result != ClockResult::Ok)
+                        return result;
+                    // Force both lazy model factories while the clock owner
+                    // can still refuse publication. A numeric skin is not a
+                    // substitute for a usable stock model wrapper.
+                    auto* sdk = Current();
+                    if (!sdk || !sdk->GetModelInfo(0) || !sdk->GetModelInfo(7))
+                        return ClockResult::NotInitialized;
+                    return ClockResult::Ok;
+                }
+                catch (...)
+                {
+                    return ClockResult::ReadFailure;
+                }
+            }
+        };
+    }
+
+    extern "C" Status BeginGameClientSessionV1(std::uint32_t version, IGameAdapter* adapter, const ClockServiceRequestV1* request, ClockServiceStateV1* output,
+                                               const NativePresentationPolicyBorrow* source) noexcept
+    {
+        if (version != SessionPreparationVersionV1 || !adapter || !request || !output || !source || source->adapter != adapter || !source->Complete() ||
+            source->producerThread != GetCurrentThreadId() || source->lifetime->revoked || source->lifetime->consumed)
+            return Status::InvalidArgument;
+        // A copied borrow must not redirect an engine callback to a different
+        // module. The adapter registry checks its Core identity before Begin.
+        const auto& api = source->functions;
+        if (api.begin != &BeginGamePresentationPolicyV1 || api.bind != &BindGamePresentationClientV1 || api.disable != &DisableGamePresentationVSyncV1 ||
+            api.retire != &RetireGamePresentationClientV1 || api.read != &ReadGamePresentationPolicyV1 || api.end != &EndGamePresentationPolicyV1)
+            return Status::InvalidArgument;
+        PresentationPolicyStateV1 installed;
+        if (api.read(PresentationPolicyVersionV1, adapter, source->core, &installed) != Status::Ok ||
+            !InstalledPresentationProvider(installed, source->providerGeneration, source->producerThread) || installed.clientActive)
+            return Status::NotInitialized;
+        std::unique_ptr<CGameSessionClientDE> client(new (std::nothrow) AdapterClient(*source));
+        if (!client)
+            return Status::Unsupported;
+        return StartGameClientSession(adapter, source->core, *request, *output, std::move(client));
+    }
+}

@@ -17,6 +17,7 @@
 #include <game/CGameStartupObservation.h>
 #include <game/CGameConstructorPreparation.h>
 #include <game/CGameSessionPreparation.h>
+#include <game/CGamePresentationPolicy.h>
 #include <game/CGameLocalInputLease.h>
 #include <game/CGameTimeService.h>
 #include <game/CGameFrontendAdmission.h>
@@ -1041,6 +1042,37 @@ namespace
                   ReadGameSessionPreparationV1(1, adapter.value, 1, &receipt) == Status::NotInitialized && unchanged(),
               "session preparation requires an initialized producer");
         Check(adapter.value->Initialize(owner.Get()) == Status::Ok, "initialize production session adapter");
+        NativePresentationPolicyBorrow presenter;
+        Check(BeginGameClientSessionV1(1, adapter.value, &request, &state, nullptr) == Status::InvalidArgument &&
+                  BeginGameClientSessionV1(1, adapter.value, &request, &state, &presenter) == Status::InvalidArgument && !state.generation,
+              "an absent presentation lease began a loaded client session");
+        presenter.adapter = adapter.value;
+        presenter.core = owner.Get();
+        presenter.producerThread = GetCurrentThreadId();
+        presenter.providerGeneration = 1;
+        presenter.lifetime = PresentationPolicyBorrowLifetime::Create();
+        presenter.ownerClient = &presenter.lifetime->client;
+        const auto module = GetModuleHandleW(L"game_de.dll");
+        const auto resolve = [module](auto& target, const char* name)
+        {
+            const auto address = GetProcAddress(module, name);
+            static_assert(sizeof(target) == sizeof(address));
+            std::memcpy(&target, &address, sizeof(target));
+        };
+        auto& api = presenter.functions;
+        resolve(api.begin, "BeginGamePresentationPolicyV1");
+        resolve(api.bind, "BindGamePresentationClientV1");
+        resolve(api.disable, "DisableGamePresentationVSyncV1");
+        resolve(api.retire, "RetireGamePresentationClientV1");
+        resolve(api.read, "ReadGamePresentationPolicyV1");
+        resolve(api.end, "EndGamePresentationPolicyV1");
+        Check(presenter.Complete() && BeginGameClientSessionV1(1, adapter.value, &request, &state, &presenter) == Status::NotInitialized && !state.generation &&
+                  !presenter.lifetime->consumed && !adapter.value->GetGameInterface(),
+              "an uninstalled presentation generation admitted a game");
+        api.read = [](std::uint32_t, IGameAdapter*, CCoreInterface*, PresentationPolicyStateV1*) noexcept -> Status { std::abort(); };
+        Check(BeginGameClientSessionV1(1, adapter.value, &request, &state, &presenter) == Status::InvalidArgument && !state.generation &&
+                  !presenter.lifetime->consumed && adapter.value->GetCapabilities() == implementedCapabilities,
+              "a foreign callback table was trusted by the adapter");
         Check(BeginGameSessionPreparationV1(2, adapter.value, &request, &state) == Status::InvalidArgument &&
                   BeginGameSessionPreparationV1(1, adapter.value, nullptr, &state) == Status::InvalidArgument &&
                   BeginGameSessionPreparationV1(1, nullptr, &request, &state) == Status::InvalidArgument &&

@@ -979,6 +979,7 @@ $sourceNames += @('Client/game_de/NativeCameraSphereVisibleAccess.h','Client/gam
         'Tests/definitive/BuildingPoolDefaultOwnerTests.inl','Tests/definitive/RowBorrowOwnerTests.inl','Tests/definitive/NativeStreamingLoadAllGraphFixture.h')
     $sourceNames += @('Client/game_de/NativePreparedGameBorrow.h','Client/game_de/CGamePreparedBorrowDE.h','Client/game_de/CGamePreparedBorrowDE.cpp',
         'Client/game_de/CGamePreparedSessionDE.h','Client/game_de/CGamePreparedSessionDE.cpp','Client/sdk/game/CGameSessionPreparation.h',
+        'Client/game_de/CGameSessionClientDE.h','Client/game_de/NativePedEntityAccess.h',
         'Client/game_de/NativeClientServiceProviders.h','Client/game_de/CGameServiceBindingDE.h','Client/game_de/NativeWorldEntityAccess.h',
         'Client/game_de/NativeAudioSessionAccess.h','Client/game_de/NativeCameraSessionAccess.h',
         'Client/game_de/NativeSettingsSessionAccess.h','Client/game_de/NativeStreamingSessionAccess.h',

@@ -4608,8 +4608,37 @@ CCommandsInterface* CCore::GetCommands()
 
 CGame* CCore::GetGame()
 {
+#ifdef MTA_WITH_DEFINITIVE_ADAPTER
+    if (GetCurrentThreadId() != m_gameAdapterOwnerThread)
+        return nullptr;
+
+    if (m_GameInterfaceOwnership == GameInterfaceOwnership::AdapterBorrowed)
+        return m_DefinitiveAdapter.IsOwnerThread() && TryPublishAdapterGameInterface() ? m_pGame : nullptr;
+
+    if (m_GameInterfaceOwnership == GameInterfaceOwnership::None && m_DefinitiveAdapter.IsOwnerThread())
+        return TryPublishAdapterGameInterface() ? m_pGame : nullptr;
+#endif
     return m_pGame;
 }
+
+#ifdef MTA_WITH_DEFINITIVE_ADAPTER
+bool CCore::TryPublishAdapterGameInterface()
+{
+    if (GetCurrentThreadId() != m_gameAdapterOwnerThread || !m_DefinitiveAdapter.IsOwnerThread())
+        return false;
+    if (m_GameInterfaceOwnership != GameInterfaceOwnership::None && m_GameInterfaceOwnership != GameInterfaceOwnership::AdapterBorrowed)
+        return false;
+
+    auto* const published = m_gameAdapterPublication.Resolve(
+        m_pGame, true, [this] { return m_DefinitiveAdapter.IsGameplayReady(); },
+        [this](CGame*& game) { return m_DefinitiveAdapter.BorrowGameInterface(game); });
+    if (!published)
+        return false;
+
+    m_GameInterfaceOwnership = GameInterfaceOwnership::AdapterBorrowed;
+    return true;
+}
+#endif
 
 CGraphicsInterface* CCore::GetGraphics()
 {
@@ -5404,11 +5433,8 @@ void CCore::CreateStartupModules()
 void CCore::CreateGame()
 {
 #ifdef MTA_WITH_DEFINITIVE_ADAPTER
-    CGame* provided = nullptr;
-    if (!m_DefinitiveAdapter.BorrowGameInterface(provided))
+    if (!TryPublishAdapterGameInterface())
         throw std::runtime_error("DE adapter game interface unavailable: " + m_DefinitiveAdapter.GetError());
-    m_pGame = provided;
-    m_GameInterfaceOwnership = GameInterfaceOwnership::AdapterBorrowed;
 #else
     m_pGame = CreateModule<CGame>(m_GameModule, "Game", "game_sa", "GetGameInterface", this);
     m_GameInterfaceOwnership = GameInterfaceOwnership::ClassicModule;
@@ -5537,17 +5563,18 @@ void CCore::DestroyGame(bool earlierPendingCustomCleanup)
 {
     WriteDebugEvent("CCore::DestroyGame");
 
-    if (m_GameInterfaceOwnership == GameInterfaceOwnership::AdapterBorrowed)
+#ifdef MTA_WITH_DEFINITIVE_ADAPTER
+    if (m_GameInterfaceOwnership == GameInterfaceOwnership::AdapterBorrowed ||
+        (m_GameInterfaceOwnership == GameInterfaceOwnership::None && m_DefinitiveAdapter.IsStarted()))
     {
         // Relinquish the borrowed view before its owner tears down. Never call
         // the classic self-deleting Terminate or unload the legacy game module.
-        m_pGame = nullptr;
+        m_gameAdapterPublication.Revoke(m_pGame);
         m_GameInterfaceOwnership = GameInterfaceOwnership::None;
-#ifdef MTA_WITH_DEFINITIVE_ADAPTER
         m_DefinitiveAdapter.Stop();
-#endif
         return;
     }
+#endif
     MtaGame::ClassicCustomAnimationTeardown::Finish(
         m_pGame, earlierPendingCustomCleanup, [this] { m_GameModule.UnloadModule(); }, [this] { m_GameModule.RetainForProcessTeardown(); });
     m_GameInterfaceOwnership = GameInterfaceOwnership::None;

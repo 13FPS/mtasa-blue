@@ -5,6 +5,7 @@
  ****************************************************************************/
 #pragma once
 #include "CLocalPlayerSampleHandleDE.h"
+#include "NativePedTransformReader.h"
 #include <atomic>
 
 namespace mta::game_de
@@ -17,23 +18,42 @@ namespace mta::game_de
     class CLocalPlayerSelectionDE final
     {
     public:
+        // A value-only observation ties one fresh script sample to the exact
+        // current native pool allocation. It carries no native lease or model
+        // lookup authority; the prepared-session callback remains passive.
+        struct Observation
+        {
+            NativePedPoolReader::Value ped{};
+            CVector                    position{};
+            std::uint32_t              frontendGeneration{}, sampleSequence{};
+        };
+
+        static bool SameActor(const Observation& first, const Observation& second) noexcept;
+
         void Publish(const DefinitiveLocalPlayer::SampleV1& sample) noexcept;
         void Clear() noexcept { Publish({}); }
 
         class Reader final : public CLocalPlayerSampleHandleDE::Source
         {
         public:
-            Reader(const CLocalPlayerSelectionDE& samples, NativeGameTimingAccess& owner, std::uint32_t frontendGeneration = 0) noexcept
-                : samples(samples), owner(owner), expectedFrontend(frontendGeneration)
+            Reader(const CLocalPlayerSelectionDE& samples, NativeGameTimingAccess& owner, std::uint32_t frontendGeneration = 0,
+                   const Observation* pinned = nullptr) noexcept
+                : samples(samples), owner(owner), expectedFrontend(frontendGeneration), hasPinnedObservation(pinned != nullptr)
             {
+                if (pinned)
+                    pinnedObservation = *pinned;
             }
             ClockResult Read(std::uint32_t& handle) const noexcept override;
             ClockResult Select(std::uint32_t& handle, std::uint32_t& frontend, std::uint32_t& sequence) const noexcept;
+            ClockResult Observe(Observation& output) const noexcept;
+            ClockResult CheckStockModels() const noexcept;
 
         private:
             const CLocalPlayerSelectionDE& samples;
             NativeGameTimingAccess&        owner;
             const std::uint32_t            expectedFrontend;
+            Observation                    pinnedObservation{};
+            const bool                     hasPinnedObservation;
         };
 
     private:

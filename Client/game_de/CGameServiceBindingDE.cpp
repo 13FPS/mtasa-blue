@@ -112,7 +112,7 @@ namespace mta::game_de
         if (!wrapper && !native)
             RequireService(ClockResult::InvalidArgument, "null entity");
         NativeWorldObservation observed{};
-        Check(Owner<NativeWorldEntityAccess>().ObserveWorldEntity(Generation(), wrapper, native, observed), "entity lookup");
+        Check(Owner<NativeWorldIdentityAccess>().ObserveWorldEntity(Generation(), wrapper, native, observed), "entity lookup");
         const auto& entity = observed.entity;
         if (entity.generation != Generation() || !entity.version || !entity.native || (native && native != entity.native) ||
             (wrapper && wrapper != entity.wrapper))

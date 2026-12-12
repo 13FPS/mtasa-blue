@@ -32,6 +32,7 @@ class CGameAdapterModule final
 {
 public:
     CGameAdapterModule() = default;
+    bool IsOwnerThread() const noexcept;
     ~CGameAdapterModule();
     CGameAdapterModule(const CGameAdapterModule&) = delete;
     CGameAdapterModule& operator=(const CGameAdapterModule&) = delete;
@@ -159,6 +160,7 @@ private:
     decltype(&mta::game_de::BeginGameConstructorPreparationV1)      m_constructorPreparationBegin = nullptr;
     decltype(&mta::game_de::ReadGameConstructorPreparationV1)       m_constructorPreparationRead = nullptr;
     decltype(&mta::game_de::BeginGameSessionPreparationV1)          m_sessionPreparationBegin = nullptr;
+    decltype(&mta::game_de::BeginGameClientSessionV1)               m_clientSessionBegin = nullptr;
     decltype(&mta::game_de::ReadGameSessionPreparationV1)           m_sessionPreparationRead = nullptr;
     decltype(&mta::game_de::ReadGameTimeStateV1)                    m_gameTimeRead = nullptr;
     decltype(&mta::game_de::UpdateGameLocalPlayerSampleV1)          m_localPlayerUpdate = nullptr;
